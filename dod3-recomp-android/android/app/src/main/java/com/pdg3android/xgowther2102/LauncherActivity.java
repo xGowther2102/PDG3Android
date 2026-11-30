@@ -2622,8 +2622,8 @@ public class LauncherActivity extends Activity {
 
         if (mLastUpdateResult != null && mLastUpdateResult.ok && mLastUpdateResult.updateAvailable) {
             String rawNotes = mLastUpdateResult.notes != null ? mLastUpdateResult.notes.trim() : "";
-            if (!rawNotes.isEmpty()) {
-                String preview = rawNotes.replaceAll("\\s+", " ");
+            String preview = MarkdownRenderer.toPlainPreview(rawNotes);
+            if (!preview.isEmpty()) {
                 TextView uNotesPreview = new TextView(this);
                 uNotesPreview.setText(getString(R.string.upd_whats_new_prefix, preview));
                 uNotesPreview.setTextColor(COL_TEXT);
@@ -3216,6 +3216,32 @@ public class LauncherActivity extends Activity {
         });
     }
 
+    private ScrollView createReleaseNotesScrollView(String rawNotes) {
+        String notes = rawNotes != null ? rawNotes.trim() : "";
+        if (notes.length() > 8000) {
+            notes = notes.substring(0, 8000).trim() + "\n...";
+        }
+        if (notes.isEmpty()) {
+            notes = getString(R.string.upd_dlg_no_notes);
+        }
+
+        ScrollView sc = new ScrollView(this);
+        sc.setBackground(makeRounded(Color.rgb(10, 10, 14), dp(8), COL_BORDER));
+        sc.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView notesTv = new TextView(this);
+        float density = getResources().getDisplayMetrics().density;
+        notesTv.setText(MarkdownRenderer.render(notes, density));
+        notesTv.setTextColor(Color.rgb(225, 223, 232));
+        notesTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        notesTv.setLineSpacing(dp(2), 1.15f);
+        notesTv.setLinkTextColor(Color.rgb(255, 138, 143));
+        notesTv.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        sc.addView(notesTv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        return sc;
+    }
+
     private void showUpdateAvailableDialog(final UpdateChecker.Result res) {
         if (mUpdateDialogShowing || res == null || !res.updateAvailable) return;
         mUpdateDialogShowing = true;
@@ -3239,14 +3265,6 @@ public class LauncherActivity extends Activity {
         sub.setPadding(0, dp(4), 0, dp(6));
         box.addView(sub);
 
-        String notes = res.notes != null ? res.notes.trim() : "";
-        if (notes.length() > 4000) {
-            notes = notes.substring(0, 4000).trim() + "...";
-        }
-        if (notes.isEmpty()) {
-            notes = getString(R.string.upd_dlg_no_notes);
-        }
-
         TextView notesHdr = new TextView(this);
         notesHdr.setText(R.string.upd_dlg_whats_new_hdr);
         notesHdr.setTextColor(COL_TEXT);
@@ -3255,17 +3273,7 @@ public class LauncherActivity extends Activity {
         notesHdr.setPadding(0, 0, 0, dp(4));
         box.addView(notesHdr);
 
-        ScrollView sc = new ScrollView(this);
-        sc.setBackground(makeRounded(Color.rgb(10, 10, 14), dp(8), COL_BORDER));
-        sc.setPadding(dp(10), dp(8), dp(10), dp(8));
-
-        TextView notesTv = new TextView(this);
-        notesTv.setText(notes);
-        notesTv.setTextColor(Color.rgb(225, 223, 232));
-        notesTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        notesTv.setTextIsSelectable(true);
-        sc.addView(notesTv, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        ScrollView sc = createReleaseNotesScrollView(res.notes);
         box.addView(sc, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -3305,8 +3313,8 @@ public class LauncherActivity extends Activity {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int dlgW = Math.min(dp(540), (int) (dm.widthPixels * 0.90f));
-            int dlgH = Math.min(dp(340), (int) (dm.heightPixels * 0.86f));
+            int dlgW = Math.min(dp(560), (int) (dm.widthPixels * 0.90f));
+            int dlgH = Math.min(dp(390), (int) (dm.heightPixels * 0.88f));
             dialog.getWindow().setLayout(dlgW, dlgH);
         }
     }
@@ -3342,25 +3350,7 @@ public class LauncherActivity extends Activity {
             box.addView(spacer);
         }
 
-        String notes = res.notes != null ? res.notes.trim() : "";
-        if (notes.length() > 4000) {
-            notes = notes.substring(0, 4000).trim() + "...";
-        }
-        if (notes.isEmpty()) {
-            notes = getString(R.string.upd_dlg_no_notes);
-        }
-
-        ScrollView sc = new ScrollView(this);
-        sc.setBackground(makeRounded(Color.rgb(10, 10, 14), dp(8), COL_BORDER));
-        sc.setPadding(dp(10), dp(8), dp(10), dp(8));
-
-        TextView notesTv = new TextView(this);
-        notesTv.setText(notes);
-        notesTv.setTextColor(Color.rgb(225, 223, 232));
-        notesTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        notesTv.setTextIsSelectable(true);
-        sc.addView(notesTv, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        ScrollView sc = createReleaseNotesScrollView(res.notes);
         box.addView(sc, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -3398,8 +3388,8 @@ public class LauncherActivity extends Activity {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int dlgW = Math.min(dp(540), (int) (dm.widthPixels * 0.90f));
-            int dlgH = Math.min(dp(340), (int) (dm.heightPixels * 0.86f));
+            int dlgW = Math.min(dp(560), (int) (dm.widthPixels * 0.90f));
+            int dlgH = Math.min(dp(390), (int) (dm.heightPixels * 0.88f));
             dialog.getWindow().setLayout(dlgW, dlgH);
         }
     }

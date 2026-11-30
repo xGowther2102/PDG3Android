@@ -1377,6 +1377,18 @@ static void eng_poll_submits(void)
 static int eng_swapchain_create(void);
 static void eng_dump_frame(u32 surface);
 
+#ifdef __ANDROID__
+static void eng_android_drop_surface(void)
+{
+    if (s_dev && (s_swap || s_surface)) {
+        vkDeviceWaitIdle(s_dev);
+        if (s_swap) { vkDestroySwapchainKHR(s_dev, s_swap, NULL); s_swap = VK_NULL_HANDLE; }
+        if (s_surface) { vkDestroySurfaceKHR(s_inst, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
+    }
+    atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
+}
+#endif
+
 static u32 s_q_max_used[ENG_FRAMES];
 static u8  s_q_inited[ENG_FRAMES];
 
@@ -1427,12 +1439,33 @@ static void eng_submit(u32 present_surface, int wait)
 
     /* Present: the surface blitted to the swap chain image. */
     u32 img_index = 0; int presenting = 0;
+#ifdef __ANDROID__
+    if (present_surface && !s_headless) {
+        if (atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+            if (s_swap || s_surface) eng_android_drop_surface();
+        } else if ((atomic_load_explicit(&s_android_surface_dirty, memory_order_acquire) || !s_surface || !s_swap)
+                   && s_hwnd && s_inst) {
+            eng_android_drop_surface();
+            if (SDL_Vulkan_CreateSurface(s_hwnd, s_inst, &s_surface) && eng_swapchain_create() == 0) {
+                atomic_store_explicit(&s_android_surface_dirty, 0, memory_order_release);
+            } else {
+                eng_android_drop_surface();
+            }
+        }
+    }
+    if (present_surface && !s_headless && s_swap && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+#else
     if (present_surface && !s_headless && s_swap) {
+#endif
         EngObj* src = eng_owner(present_surface);
         if (src) {
             VkResult ar = vkAcquireNextImageKHR(s_dev, s_swap, 2000000000ull, s_sem_acq[s_slot], VK_NULL_HANDLE, &img_index);
             if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
                 /* Leave this frame unpresented; the chain is rebuilt below. */
+#ifdef __ANDROID__
+            } else if (ar == VK_ERROR_SURFACE_LOST_KHR) {
+                eng_android_drop_surface();
+#endif
             } else if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
                 presenting = 1;
                 /* RSX_AA=fxaa first, at the frame's size; then, scaling
@@ -1573,13 +1606,18 @@ static void eng_submit(u32 present_surface, int wait)
         const VkResult pr = vkQueuePresentKHR(s_queue, &pi);
 #ifdef __ANDROID__
         /* Android returns VK_SUBOPTIMAL_KHR whenever preTransform != currentTransform (IDENTITY). */
-        if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
-#else
-        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
-#endif
+        if (pr == VK_ERROR_SURFACE_LOST_KHR) {
+            eng_android_drop_surface();
+        } else if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
             vkDeviceWaitIdle(s_dev);
             eng_swapchain_create();
         }
+#else
+        if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
+            vkDeviceWaitIdle(s_dev);
+            eng_swapchain_create();
+        }
+#endif
         if (f > ENG_INFLIGHT) fence_wait(f - ENG_INFLIGHT);
 #ifdef __ANDROID__
         {
@@ -1606,7 +1644,11 @@ static void eng_submit(u32 present_surface, int wait)
         }
 #endif
         if (s_pso_built_since_save > 0) eng_pso_cache_save(0);
+#ifdef __ANDROID__
+    } else if (present_surface && !s_headless && s_swap && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+#else
     } else if (present_surface && !s_headless && s_swap) {
+#endif
         vkDeviceWaitIdle(s_dev);
         eng_swapchain_create();
     }
@@ -2783,5 +2825,12 @@ JNIEXPORT jlong JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGet
     const uint64_t fps = (uint64_t)atomic_load_explicit(&s_hud_fps_x10, memory_order_relaxed);
     const uint64_t gpu = (uint64_t)atomic_load_explicit(&s_hud_gpu_x10, memory_order_relaxed);
     return (jlong)((fps << 32) | gpu);
+}
+
+JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetBackground(JNIEnv* env, jclass cls, jboolean bg)
+{
+    (void)env; (void)cls;
+    atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
+    atomic_store_explicit(&s_android_bg, bg ? 1 : 0, memory_order_release);
 }
 #endif

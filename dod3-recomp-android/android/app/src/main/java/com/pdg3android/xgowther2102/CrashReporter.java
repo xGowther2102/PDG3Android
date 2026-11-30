@@ -37,6 +37,7 @@ public final class CrashReporter {
     private static final String FILE_PENDING_CRASH = "pending_crash.txt";
     private static final String FILE_LATEST_REPORT = "latest_crash_report.txt";
     private static final String FILE_SESSION_MARKER = "game_session.marker";
+    private static final String FILE_BG_MARKER = "game_bg.marker";
     private static final String FILE_CLEAN_EXITS = "clean_exits.log";
 
     private static volatile boolean sInstalled = false;
@@ -77,14 +78,27 @@ public final class CrashReporter {
 
     public static void markGameSessionStart(Context context) {
         if (context == null) return;
+        markGameBackground(context, false);
         String payload = System.currentTimeMillis() + ":" + Process.myPid();
         writeInternalFile(context, FILE_SESSION_MARKER, payload);
+    }
+
+    public static void markGameBackground(Context context, boolean inBackground) {
+        if (context == null) return;
+        if (inBackground) {
+            String payload = System.currentTimeMillis() + ":" + Process.myPid();
+            writeInternalFile(context, FILE_BG_MARKER, payload);
+        } else {
+            File bg = new File(context.getFilesDir(), FILE_BG_MARKER);
+            if (bg.exists()) bg.delete();
+        }
     }
 
     public static void markCleanExit(Context context) {
         if (context == null) return;
         File marker = new File(context.getFilesDir(), FILE_SESSION_MARKER);
         if (marker.exists()) marker.delete();
+        markGameBackground(context, false);
 
         List<String> lines = new ArrayList<>();
         File cleanFile = new File(context.getFilesDir(), FILE_CLEAN_EXITS);
@@ -116,8 +130,10 @@ public final class CrashReporter {
         }
 
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        long lastAckTs = prefs.getLong(PREF_LAST_ACK_TS, 0L);
+        final long origAckTs = prefs.getLong(PREF_LAST_ACK_TS, 0L);
+        long newAckTs = origAckTs;
         List<long[]> cleanExits = loadCleanExits(context);
+        boolean wasBackground = new File(context.getFilesDir(), FILE_BG_MARKER).isFile();
 
         // 2. Android 11+ (API 30+): inspect ApplicationExitInfo for native crashes / ANRs / abnormal kills
         if (Build.VERSION.SDK_INT >= 30) {
@@ -128,19 +144,31 @@ public final class CrashReporter {
                     if (exits != null) {
                         for (ApplicationExitInfo info : exits) {
                             long ts = info.getTimestamp();
-                            if (ts <= lastAckTs) break;
+                            if (ts <= origAckTs) break;
 
                             int reason = info.getReason();
                             int status = info.getStatus();
                             String proc = info.getProcessName() != null ? info.getProcessName() : "";
 
-                            if (isRecordedCleanExit(info.getPid(), ts, cleanExits)
+                            boolean cleanMatch = isRecordedCleanExit(info.getPid(), ts, cleanExits)
                                     && (reason == ApplicationExitInfo.REASON_SIGNALED
                                     || reason == ApplicationExitInfo.REASON_EXIT_SELF
-                                    || reason == ApplicationExitInfo.REASON_USER_REQUESTED)) {
-                                if (ts > lastAckTs) {
-                                    lastAckTs = ts;
-                                    prefs.edit().putLong(PREF_LAST_ACK_TS, lastAckTs).apply();
+                                    || reason == ApplicationExitInfo.REASON_USER_REQUESTED);
+
+                            boolean bgOrUserExit = reason == ApplicationExitInfo.REASON_USER_REQUESTED
+                                    || (reason == ApplicationExitInfo.REASON_EXIT_SELF && status == 0)
+                                    || (wasBackground && (reason == ApplicationExitInfo.REASON_LOW_MEMORY
+                                    || reason == ApplicationExitInfo.REASON_SIGNALED
+                                    || reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE));
+
+                            if (cleanMatch || bgOrUserExit) {
+                                if (ts > newAckTs) {
+                                    newAckTs = ts;
+                                }
+                                if (proc.endsWith(":game") || wasBackground) {
+                                    File marker = new File(context.getFilesDir(), FILE_SESSION_MARKER);
+                                    if (marker.exists()) marker.delete();
+                                    markGameBackground(context, false);
                                 }
                                 continue;
                             }
@@ -156,6 +184,9 @@ public final class CrashReporter {
 
                             if (!isCrash) continue;
 
+                            if (newAckTs > origAckTs) {
+                                prefs.edit().putLong(PREF_LAST_ACK_TS, newAckTs).apply();
+                            }
                             String report = buildProcessExitReport(context, baseDir, info);
                             writeInternalFile(context, FILE_LATEST_REPORT, report);
                             return new PendingCrash(report, ts, false);
@@ -163,6 +194,9 @@ public final class CrashReporter {
                     }
                 }
             } catch (Throwable ignored) {}
+        }
+        if (newAckTs > origAckTs) {
+            prefs.edit().putLong(PREF_LAST_ACK_TS, newAckTs).apply();
         }
 
         // 3. Fallback for API < 30 or unreported native aborts: active game marker while :game is gone
@@ -176,8 +210,9 @@ public final class CrashReporter {
                     break;
                 }
             }
-            if (hadCleanAfterSession) {
+            if (hadCleanAfterSession || wasBackground) {
                 sessionMarker.delete();
+                markGameBackground(context, false);
                 return null;
             }
             long now = System.currentTimeMillis();
@@ -196,6 +231,7 @@ public final class CrashReporter {
         if (pending.exists()) pending.delete();
         File marker = new File(context.getFilesDir(), FILE_SESSION_MARKER);
         if (marker.exists()) marker.delete();
+        markGameBackground(context, false);
 
         if (exitTs > 0L) {
             SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

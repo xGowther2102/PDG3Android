@@ -357,6 +357,10 @@ static int s_active, s_headless, s_ready, s_vsync = 1;
 static HWND s_hwnd; static int s_window_closed;
 #else
 static SDL_Window* s_hwnd; static int s_window_closed;   /* the SDL window off Windows; the name kept */
+#ifdef __ANDROID__
+static _Atomic int s_android_bg = 0;
+static _Atomic int s_android_surface_dirty = 0;
+#endif
 #endif
 static u32 s_width, s_height, s_win_w, s_win_h;
 
@@ -1484,6 +1488,18 @@ static void eng_mouse_apply(void)
 static void eng_sdl_event(const SDL_Event* e)
 {
     switch (e->type) {
+#ifdef __ANDROID__
+    case SDL_APP_WILLENTERBACKGROUND:
+    case SDL_APP_DIDENTERBACKGROUND:
+        atomic_store_explicit(&s_android_bg, 1, memory_order_release);
+        atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
+        break;
+    case SDL_APP_WILLENTERFOREGROUND:
+    case SDL_APP_DIDENTERFOREGROUND:
+        atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
+        atomic_store_explicit(&s_android_bg, 0, memory_order_release);
+        break;
+#endif
     case SDL_QUIT: s_window_closed = 1; break;
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_CLOSE) s_window_closed = 1;

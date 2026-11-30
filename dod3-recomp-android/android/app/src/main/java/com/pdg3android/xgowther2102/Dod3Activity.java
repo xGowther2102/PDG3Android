@@ -87,6 +87,7 @@ public class Dod3Activity extends SDLActivity {
 
     private static native long nativeGetPerfStats();
     private static native boolean nativeIsDragonMode();
+    private static native void nativeSetBackground(boolean bg);
 
     private final Runnable mDragonModeTick = new Runnable() {
         @Override
@@ -562,6 +563,10 @@ public class Dod3Activity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         mResumed = true;
+        CrashReporter.markGameBackground(this, false);
+        try {
+            nativeSetBackground(false);
+        } catch (UnsatisfiedLinkError ignored) {}
         mPerfBusy = false;
         reloadPerfPrefs();
         if (mHudEnabled) {
@@ -589,6 +594,10 @@ public class Dod3Activity extends SDLActivity {
     @Override
     protected void onPause() {
         mResumed = false;
+        CrashReporter.markGameBackground(this, true);
+        try {
+            nativeSetBackground(true);
+        } catch (UnsatisfiedLinkError ignored) {}
         mUiHandler.removeCallbacks(mRehideRunnable);
         mUiHandler.removeCallbacks(mDragonModeTick);
         if (mPadView != null && mPadView.isEditMode()) {
@@ -601,8 +610,17 @@ public class Dod3Activity extends SDLActivity {
     }
 
     @Override
+    protected void onStop() {
+        CrashReporter.markGameBackground(this, true);
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         mResumed = false;
+        if (isFinishing()) {
+            CrashReporter.markCleanExit(this);
+        }
         mUiHandler.removeCallbacks(mRehideRunnable);
         mUiHandler.removeCallbacks(mDragonModeTick);
         mUiHandler.removeCallbacks(mGameplayStateRunnable);
