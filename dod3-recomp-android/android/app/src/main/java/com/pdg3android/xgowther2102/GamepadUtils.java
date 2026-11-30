@@ -7,6 +7,7 @@ import android.view.MotionEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import static com.pdg3android.xgowther2102.I18n.tr;
 
 /**
  * Filtra dispositivos virtuales o internos de OEM (por ejemplo, uinput-xiaomi)
@@ -126,11 +127,11 @@ public final class GamepadUtils {
             if (id < 0) continue;
             InputDevice dev = InputDevice.getDevice(id);
             if (!isRealPhysicalGamepad(dev)) continue;
-            String name = dev.getName() != null ? dev.getName() : "Mando genérico";
+            String name = dev.getName() != null ? dev.getName() : tr("Mando genérico", "Generic controller");
             String vidPid = String.format(Locale.US, "%04x:%04x", dev.getVendorId(), dev.getProductId());
             String lower = name.toLowerCase(Locale.ROOT);
             String tag = (dev.getVendorId() == 0x045E || lower.contains("xbox"))
-                    ? " · Mapeo Xbox One/Series activo" : "";
+                    ? tr(" · Mapeo Xbox One/Series activo", " · Xbox One/Series mapping active") : "";
             out.add(name + " [" + vidPid + "]" + tag);
         }
         return out;

@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import static com.pdg3android.xgowther2102.I18n.tr;
 
 /**
  * Consulta las versiones publicadas en GitHub Releases para PDG3Android.
@@ -62,12 +63,12 @@ public final class UpdateChecker {
             int code = conn.getResponseCode();
             if (code == 404) {
                 res.ok = false;
-                res.errorMsg = "Sin lanzamientos publicados aún en GitHub Releases.";
+                res.errorMsg = tr("Sin lanzamientos publicados aún en GitHub Releases.", "No releases published on GitHub Releases yet.");
                 return res;
             }
             if (code < 200 || code >= 300) {
                 res.ok = false;
-                res.errorMsg = "Respuesta HTTP " + code + " al consultar GitHub.";
+                res.errorMsg = tr("Respuesta HTTP ", "HTTP response ") + code + tr(" al consultar GitHub.", " while querying GitHub.");
                 return res;
             }
 
@@ -120,7 +121,7 @@ public final class UpdateChecker {
             return res;
         } catch (Exception e) {
             res.ok = false;
-            res.errorMsg = "No se pudo conectar con GitHub para comprobar actualizaciones.";
+            res.errorMsg = tr("No se pudo conectar con GitHub para comprobar actualizaciones.", "Could not connect to GitHub to check for updates.");
             return res;
         } finally {
             if (conn != null) conn.disconnect();
@@ -129,12 +130,12 @@ public final class UpdateChecker {
 
     public static File downloadApk(String urlStr, File destFile, DownloadListener listener) throws Exception {
         if (urlStr == null || urlStr.isEmpty() || destFile == null) {
-            throw new IllegalArgumentException("URL o destino inválido.");
+            throw new IllegalArgumentException(tr("URL o destino inválido.", "Invalid URL or destination."));
         }
         File dir = destFile.getParentFile();
         if (dir != null) {
             if (!dir.exists() && !dir.mkdirs()) {
-                throw new IOException("No se pudo crear el directorio temporal.");
+                throw new IOException(tr("No se pudo crear el directorio temporal.", "Could not create the temporary directory."));
             }
             File[] existing = dir.listFiles();
             if (existing != null) {
@@ -165,11 +166,11 @@ public final class UpdateChecker {
                     String loc = nextConn.getHeaderField("Location");
                     nextConn.disconnect();
                     if (loc == null || loc.isEmpty()) {
-                        throw new IOException("Redirección vacía al descargar actualización.");
+                        throw new IOException(tr("Redirección vacía al descargar actualización.", "Empty redirect while downloading the update."));
                     }
                     currentUrl = new URL(currentUrl, loc);
                     if (hop == 6) {
-                        throw new IOException("Demasiadas redirecciones al descargar el APK.");
+                        throw new IOException(tr("Demasiadas redirecciones al descargar el APK.", "Too many redirects while downloading the APK."));
                     }
                     continue;
                 }
@@ -177,11 +178,11 @@ public final class UpdateChecker {
                 break;
             }
             if (conn == null) {
-                throw new IOException("No se pudo abrir la conexión de descarga.");
+                throw new IOException(tr("No se pudo abrir la conexión de descarga.", "Could not open the download connection."));
             }
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new IOException("Error HTTP " + status + " al descargar el APK.");
+                throw new IOException(tr("Error HTTP ", "HTTP error ") + status + tr(" al descargar el APK.", " while downloading the APK."));
             }
 
             long totalBytes = conn.getContentLengthLong();
@@ -212,12 +213,12 @@ public final class UpdateChecker {
             }
 
             if (partFile.length() <= 1024L) {
-                throw new IOException("El archivo descargado está vacío o incompleto.");
+                throw new IOException(tr("El archivo descargado está vacío o incompleto.", "The downloaded file is empty or incomplete."));
             }
             byte[] magic = new byte[4];
             try (FileInputStream fis = new FileInputStream(partFile)) {
                 if (fis.read(magic) < 4 || magic[0] != 0x50 || magic[1] != 0x4B || magic[2] != 0x03 || magic[3] != 0x04) {
-                    throw new IOException("El archivo descargado no es un paquete APK válido.");
+                    throw new IOException(tr("El archivo descargado no es un paquete APK válido.", "The downloaded file is not a valid APK package."));
                 }
             }
 
@@ -226,7 +227,7 @@ public final class UpdateChecker {
                 destFile.delete();
             }
             if (!partFile.renameTo(destFile)) {
-                throw new IOException("No se pudo finalizar el archivo APK descargado.");
+                throw new IOException(tr("No se pudo finalizar el archivo APK descargado.", "Could not finalize the downloaded APK file."));
             }
             return destFile;
         } finally {

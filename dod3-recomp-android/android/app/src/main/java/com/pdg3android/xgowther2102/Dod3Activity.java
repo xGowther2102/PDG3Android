@@ -37,6 +37,7 @@ import java.io.FileReader;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import static com.pdg3android.xgowther2102.I18n.tr;
 
 public class Dod3Activity extends SDLActivity {
 
@@ -695,14 +696,14 @@ public class Dod3Activity extends SDLActivity {
         card.setBackground(cardBg);
 
         TextView title = new TextView(this);
-        title.setText("Salir al Launcher");
+        title.setText(tr("Salir al Launcher", "Exit to Launcher"));
         title.setTextColor(Color.rgb(245, 243, 240));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         card.addView(title);
 
         TextView msg = new TextView(this);
-        msg.setText("Se cerrará la sesión actual de Drakengard 3 para regresar al launcher de PDG3Android.\n\nRecomendación: guardar partida antes de salir.");
+        msg.setText(tr("Se cerrará la sesión actual de Drakengard 3 para regresar al launcher de PDG3Android.\n\nRecomendación: guardar partida antes de salir.", "The current Drakengard 3 session will close and you will return to the PDG3Android launcher.\n\nTip: save your game before exiting."));
         msg.setTextColor(Color.rgb(200, 198, 208));
         msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         msg.setPadding(0, Math.round(8 * d), 0, Math.round(16 * d));
@@ -713,7 +714,7 @@ public class Dod3Activity extends SDLActivity {
         btnRow.setGravity(Gravity.END);
 
         TextView btnResume = new TextView(this);
-        btnResume.setText("Seguir jugando");
+        btnResume.setText(tr("Seguir jugando", "Keep playing"));
         btnResume.setTextColor(Color.WHITE);
         btnResume.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnResume.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -730,7 +731,7 @@ public class Dod3Activity extends SDLActivity {
         btnRow.addView(btnResume, rLp);
 
         TextView btnExit = new TextView(this);
-        btnExit.setText("Salir al launcher");
+        btnExit.setText(tr("Salir al launcher", "Exit to launcher"));
         btnExit.setTextColor(Color.WHITE);
         btnExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnExit.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);

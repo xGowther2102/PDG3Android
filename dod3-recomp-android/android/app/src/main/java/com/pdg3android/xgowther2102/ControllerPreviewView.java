@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
+import static com.pdg3android.xgowther2102.I18n.tr;
 
 /**
  * Interactive visual controller silhouette and button mapping preview for the Launcher.
@@ -223,14 +224,14 @@ public class ControllerPreviewView extends View {
         // 5. Bottom action legend for Drakengard 3
         String line1, line2;
         if (mStyle.equals("xbox")) {
-            line1 = "X Ataque  ·  Y Ataque fuerte  ·  A Saltar  ·  B Guardia";
-            line2 = "RB Esquivar  ·  LB Fijar objetivo  ·  LT / RT Armas  ·  LS+RS Intoner";
+            line1 = tr("X Ataque  ·  Y Ataque fuerte  ·  A Saltar  ·  B Guardia", "X Attack  ·  Y Strong attack  ·  A Jump  ·  B Guard");
+            line2 = tr("RB Esquivar  ·  LB Fijar objetivo  ·  LT / RT Armas  ·  LS+RS Intoner", "RB Dodge  ·  LB Lock on  ·  LT / RT Weapons  ·  LS+RS Intoner");
         } else if (mStyle.equals("switch")) {
-            line1 = "Y Ataque  ·  X Ataque fuerte  ·  B Saltar  ·  A Guardia";
-            line2 = "R Esquivar  ·  L Fijar objetivo  ·  ZL / ZR Armas  ·  L3+R3 Intoner";
+            line1 = tr("Y Ataque  ·  X Ataque fuerte  ·  B Saltar  ·  A Guardia", "Y Attack  ·  X Strong attack  ·  B Jump  ·  A Guard");
+            line2 = tr("R Esquivar  ·  L Fijar objetivo  ·  ZL / ZR Armas  ·  L3+R3 Intoner", "R Dodge  ·  L Lock on  ·  ZL / ZR Weapons  ·  L3+R3 Intoner");
         } else {
-            line1 = "□ Ataque  ·  △ Ataque fuerte  ·  ✕ Saltar  ·  ○ Guardia";
-            line2 = "R1 Esquivar  ·  L1 Fijar objetivo  ·  L2 / R2 Armas  ·  L3+R3 Intoner";
+            line1 = tr("□ Ataque  ·  △ Ataque fuerte  ·  ✕ Saltar  ·  ○ Guardia", "□ Attack  ·  △ Strong attack  ·  ✕ Jump  ·  ○ Guard");
+            line2 = tr("R1 Esquivar  ·  L1 Fijar objetivo  ·  L2 / R2 Armas  ·  L3+R3 Intoner", "R1 Dodge  ·  L1 Lock on  ·  L2 / R2 Weapons  ·  L3+R3 Intoner");
         }
         float legY1 = h * 0.86f;
         float legY2 = h * 0.96f;
