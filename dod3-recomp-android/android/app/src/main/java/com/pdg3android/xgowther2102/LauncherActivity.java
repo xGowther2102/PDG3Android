@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -25,9 +26,11 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -133,17 +136,19 @@ public class LauncherActivity extends Activity {
     private volatile File mPendingInstallApk = null;
 
     private static class GfxPreset {
-        final String id, label, desc;
+        final String id;
+        final int labelRes, descRes;
         final String scale, fps, vsync, aa, aniso, shadows, drawDist, treeLod, particles;
-        final boolean postfx, dof, motionBlur, distortion;
+        final boolean postfx, dof, motionBlur, distortion, lowQuality;
 
-        GfxPreset(String id, String label, String desc,
+        GfxPreset(String id, int labelRes, int descRes,
                   String scale, String fps, String vsync, String aa, String aniso,
                   String shadows, String drawDist, String treeLod, String particles,
-                  boolean postfx, boolean dof, boolean motionBlur, boolean distortion) {
+                  boolean postfx, boolean dof, boolean motionBlur, boolean distortion,
+                  boolean lowQuality) {
             this.id = id;
-            this.label = label;
-            this.desc = desc;
+            this.labelRes = labelRes;
+            this.descRes = descRes;
             this.scale = scale;
             this.fps = fps;
             this.vsync = vsync;
@@ -157,25 +162,21 @@ public class LauncherActivity extends Activity {
             this.dof = dof;
             this.motionBlur = motionBlur;
             this.distortion = distortion;
+            this.lowQuality = lowQuality;
         }
     }
 
     private static final GfxPreset[] GFX_PRESETS = new GfxPreset[] {
-        new GfxPreset("recommended", "Recomendado",
-                "720p nativo · 60 FPS · VSync Off · Sin AA · AF 4x · Sombras Baja · Partículas Media · Efectos Off",
-                "1", "60", "0", "", "4", "low", "", "", "medium", false, false, false, false),
-        new GfxPreset("low", "Baja",
-                "540p · 60 FPS · VSync Off · Sin AA · AF 1x · Sombras Off · Partículas Baja (Máxima fluidez en combate)",
-                "0.75", "60", "0", "", "1", "off", "", "", "low", false, false, false, false),
-        new GfxPreset("medium", "Media",
-                "720p · 60 FPS · VSync Off · Sin AA · AF 4x · Sombras Original · Partículas Media · Post-FX On",
-                "1", "60", "0", "", "4", "", "", "", "medium", true, false, false, false),
-        new GfxPreset("high", "Alta",
-                "900p · 60 FPS · VSync Off · FXAA · AF 8x · Sombras Alto · Distancia 2x · Partículas Original",
-                "1.25", "60", "0", "fxaa", "8", "high", "2", "2", "", true, true, false, true),
-        new GfxPreset("ultra", "Muy Alta",
-                "1080p · 60 FPS · VSync Off · FXAA · AF 16x · Sombras Ultra · Distancia 3x · Partículas Original · Efectos On",
-                "1.5", "60", "0", "fxaa", "16", "ultra", "3", "3", "", true, true, true, true),
+        new GfxPreset("recommended", R.string.preset_recommended_label, R.string.preset_recommended_desc,
+                "1", "60", "0", "", "4", "low", "", "", "medium", false, false, false, false, false),
+        new GfxPreset("low", R.string.preset_low_label, R.string.preset_low_desc,
+                "0.67", "", "0", "", "1", "off", "0.7", "0.6", "low", false, false, false, false, true),
+        new GfxPreset("medium", R.string.preset_medium_label, R.string.preset_medium_desc,
+                "0.75", "", "0", "", "2", "low", "", "", "medium", false, false, false, false, false),
+        new GfxPreset("high", R.string.preset_high_label, R.string.preset_high_desc,
+                "1.25", "60", "0", "fxaa", "8", "high", "2", "2", "", true, true, false, true, false),
+        new GfxPreset("ultra", R.string.preset_ultra_label, R.string.preset_ultra_desc,
+                "1.5", "60", "0", "fxaa", "16", "ultra", "3", "3", "", true, true, true, true, false),
     };
 
     private static class PkgMeta {
@@ -305,11 +306,11 @@ public class LauncherActivity extends Activity {
 
     private String friendlyModLabel(String fname) {
         String u = fname.toUpperCase();
-        if (u.equals("DRAKENGARD_ES_BLUS31197_V2.PKG")) return "Traducción ES — Parche y Textos";
-        if (u.equals("DRAKENGARD_ES_BLUS31197DATA_V3.PKG")) return "Traducción ES — Menús y Datos";
-        if (u.equals("DRAKENGARD_DLC_ES_BLUS31197_NPUB31251_V2.PKG")) return "Traducción ES — Capítulos DLC";
-        if (u.equals("MOVIES.ZIP")) return "Traducción ES — Cinemáticas (.BIK)";
-        if (u.contains("_ES_") || u.contains("ES_BLUS") || u.contains("ESP")) return "Traducción ES — Paquete";
+        if (u.equals("DRAKENGARD_ES_BLUS31197_V2.PKG")) return getString(R.string.mod_label_es_patch);
+        if (u.equals("DRAKENGARD_ES_BLUS31197DATA_V3.PKG")) return getString(R.string.mod_label_es_data);
+        if (u.equals("DRAKENGARD_DLC_ES_BLUS31197_NPUB31251_V2.PKG")) return getString(R.string.mod_label_es_dlc);
+        if (u.equals("MOVIES.ZIP")) return getString(R.string.mod_label_es_movies);
+        if (u.contains("_ES_") || u.contains("ES_BLUS") || u.contains("ESP")) return getString(R.string.mod_label_es_pkg);
         return fname;
     }
 
@@ -378,7 +379,7 @@ public class LauncherActivity extends Activity {
                     if (depth == 0 && s.isoFile == null) {
                         s.isoFile = f;
                     } else if (depth > 0) {
-                        s.misplacedNotes.add("Mover ISO (" + f.getName() + ") a /sdcard/Drakengard3/");
+                        s.misplacedNotes.add(getString(R.string.misplaced_iso, f.getName()));
                     }
                 } else if (n.endsWith(".PKG")) {
                     PkgMeta meta = readPkgMeta(f);
@@ -388,7 +389,7 @@ public class LauncherActivity extends Activity {
                         if (depth == 0 && s.updatePkg == null) {
                             s.updatePkg = f;
                         } else if (depth > 0) {
-                            s.misplacedNotes.add("Mover Update 1.01 (" + f.getName() + ") a /sdcard/Drakengard3/");
+                            s.misplacedNotes.add(getString(R.string.misplaced_update, f.getName()));
                         }
                     } else if (!meta.debug && cidU.contains("NPUB31251")) {
                         if (inDlcDir) {
@@ -399,7 +400,7 @@ public class LauncherActivity extends Activity {
                             d.name = friendly != null ? friendly : f.getName();
                             s.dlcs.add(d);
                         } else {
-                            s.misplacedNotes.add("Mover DLC (" + f.getName() + ") a /sdcard/Drakengard3/dlc/");
+                            s.misplacedNotes.add(getString(R.string.misplaced_dlc, f.getName()));
                         }
                     } else if (meta.debug || inModsDir) {
                         if (inModsDir) {
@@ -414,7 +415,7 @@ public class LauncherActivity extends Activity {
                                 if (m.isSpanish) s.activeSpanishCount++;
                             }
                         } else {
-                            s.misplacedNotes.add("Mover Mod (" + f.getName() + ") a /sdcard/Drakengard3/mods/");
+                            s.misplacedNotes.add(getString(R.string.misplaced_mod, f.getName()));
                         }
                     }
                 } else if (n.endsWith(".ZIP")) {
@@ -430,11 +431,22 @@ public class LauncherActivity extends Activity {
                             if (m.isSpanish) s.activeSpanishCount++;
                         }
                     } else if (n.contains("MOVIES")) {
-                        s.misplacedNotes.add("Mover " + f.getName() + " a /sdcard/Drakengard3/mods/");
+                        s.misplacedNotes.add(getString(R.string.misplaced_movies, f.getName()));
                     }
                 }
             }
         }
+    }
+
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("active_tab", mActiveTab);
     }
 
     @Override
@@ -456,12 +468,13 @@ public class LauncherActivity extends Activity {
             if (dirty) mIni.save();
         }
 
+        int initialTab = (savedInstanceState != null) ? savedInstanceState.getInt("active_tab", 0) : 0;
         buildRootUI();
-        selectTab(0);
+        selectTab(initialTab);
         if (needsMandatorySetup(getScan())) {
             showSetupGuide(false);
         }
-        if (mPrefs.getBoolean("auto_update_check", true)) {
+        if (savedInstanceState == null && mPrefs.getBoolean("auto_update_check", true)) {
             checkUpdatesAsync(false);
         }
     }
@@ -638,7 +651,7 @@ public class LauncherActivity extends Activity {
         headerRow.addView(hdrCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         sidebar.addView(headerRow, hlp);
 
-        mStatusChipGame = makeStatusChip("Verificando...");
+        mStatusChipGame = makeStatusChip(getString(R.string.status_checking));
         mStatusChipGame.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         mStatusChipGame.setSingleLine(true);
         mStatusChipGame.setEllipsize(TextUtils.TruncateAt.END);
@@ -651,7 +664,7 @@ public class LauncherActivity extends Activity {
         divLp.bottomMargin = dp(6);
         sidebar.addView(div, divLp);
 
-        // 6 Dedicated Nav Tabs inside ScrollView so ▶ JUGAR never overflows
+        // Dedicated Nav Tabs inside ScrollView so PLAY button never overflows
         ScrollView navScroll = new ScrollView(this);
         navScroll.setVerticalScrollBarEnabled(false);
         LinearLayout navList = new LinearLayout(this);
@@ -659,7 +672,15 @@ public class LauncherActivity extends Activity {
         navScroll.addView(navList, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
 
-        String[] tabNames = { "Inicio", "Gráficos", "Sistema y Controles", "Mods", "Archivos", "Trucos", "Información" };
+        String[] tabNames = {
+            getString(R.string.tab_home),
+            getString(R.string.tab_graphics),
+            getString(R.string.tab_system),
+            getString(R.string.tab_mods),
+            getString(R.string.tab_files),
+            getString(R.string.tab_cheats),
+            getString(R.string.tab_info)
+        };
         mNavButtons = new TextView[tabNames.length];
         for (int i = 0; i < tabNames.length; i++) {
             final int idx = i;
@@ -681,11 +702,11 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView btnPlay = new TextView(this);
-        btnPlay.setText("▶  JUGAR");
+        btnPlay.setText(R.string.btn_play);
         btnPlay.setGravity(Gravity.CENTER);
         btnPlay.setTextColor(Color.WHITE);
         btnPlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        btnPlay.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        btnPlay.setTypeface(Typeface.SERIF, Typeface.BOLD);
         btnPlay.setPadding(dp(10), dp(9), dp(10), dp(9));
         btnPlay.setBackground(makeRounded(COL_ACCENT, dp(10), Color.argb(90, 255, 160, 160)));
         btnPlay.setOnClickListener(v -> launchGame());
@@ -708,6 +729,7 @@ public class LauncherActivity extends Activity {
 
         buildSetupOverlay(root);
 
+        applyLauncherFont(root);
         setContentView(root);
         refreshStatusChips();
     }
@@ -743,14 +765,14 @@ public class LauncherActivity extends Activity {
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView tMain = new TextView(this);
-        tMain.setText("Guía de Instalación · PDG3Android");
+        tMain.setText(R.string.setup_title);
         tMain.setTextColor(COL_TEXT);
         tMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         tMain.setTypeface(Typeface.SERIF, Typeface.BOLD);
         titleCol.addView(tMain);
 
         TextView tSub = new TextView(this);
-        tSub.setText("Asistente paso a paso para permiso, archivos obligatorios, DLCs y mods");
+        tSub.setText(R.string.setup_subtitle);
         tSub.setTextColor(COL_MUTED);
         tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         titleCol.addView(tSub);
@@ -792,7 +814,7 @@ public class LauncherActivity extends Activity {
         stLp.rightMargin = dp(10);
         bottomBar.addView(mSetupStatusView, stLp);
 
-        mSetupBackBtn = makeActionButton("← Anterior");
+        mSetupBackBtn = makeActionButton(getString(R.string.setup_btn_back));
         ((LinearLayout.LayoutParams) mSetupBackBtn.getLayoutParams()).rightMargin = dp(8);
         mSetupBackBtn.setOnClickListener(v -> {
             if (mSetupStep > 0) {
@@ -802,7 +824,7 @@ public class LauncherActivity extends Activity {
         });
         bottomBar.addView(mSetupBackBtn);
 
-        TextView btnVerify = makeActionButton("↻ Verificar");
+        TextView btnVerify = makeActionButton(getString(R.string.setup_btn_verify));
         ((LinearLayout.LayoutParams) btnVerify.getLayoutParams()).rightMargin = dp(8);
         btnVerify.setOnClickListener(v -> {
             mCachedScan = null;
@@ -810,7 +832,7 @@ public class LauncherActivity extends Activity {
         });
         bottomBar.addView(btnVerify);
 
-        mSetupFinishBtn = makeAccentButton("Siguiente →");
+        mSetupFinishBtn = makeAccentButton(getString(R.string.setup_btn_next));
         mSetupFinishBtn.setOnClickListener(v -> handleSetupPrimaryAction());
         bottomBar.addView(mSetupFinishBtn);
 
@@ -839,10 +861,10 @@ public class LauncherActivity extends Activity {
         if (mSetupStepperRow == null) return;
         mSetupStepperRow.removeAllViews();
         String[] labels = {
-            "1. Permisos",
-            "2. Base obligatoria",
-            "3. DLCs (" + s.dlcs.size() + ")",
-            "4. Mods y fin"
+            getString(R.string.setup_step1_pill),
+            getString(R.string.setup_step2_pill),
+            getString(R.string.setup_step3_pill, s.dlcs.size()),
+            getString(R.string.setup_step4_pill)
         };
         boolean[] done = {
             permOk,
@@ -875,9 +897,9 @@ public class LauncherActivity extends Activity {
                     mSetupStep = idx;
                     populateSetupOverlay();
                 } else if (!permOk) {
-                    Toast.makeText(this, "Completar Paso 1 (permiso de almacenamiento) primero.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.setup_toast_step1_first), Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(this, "Completar Paso 2 (.iso y Update 1.01) para continuar.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.setup_toast_step2_first), Toast.LENGTH_SHORT).show();
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -898,7 +920,7 @@ public class LauncherActivity extends Activity {
         LinearLayout warnCard = makeRowCard();
         warnCard.setBackground(makeRounded(Color.argb(170, 58, 38, 12), dp(10), COL_WARN));
         TextView wt = new TextView(this);
-        wt.setText("Archivos fuera de su ruta correspondiente");
+        wt.setText(R.string.misplaced_title);
         wt.setTextColor(COL_WARN);
         wt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         wt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -908,7 +930,7 @@ public class LauncherActivity extends Activity {
             addInfoLine(warnCard, "•", matching.get(i));
         }
         if (matching.size() > limit) {
-            addInfoLine(warnCard, "•", "Y " + (matching.size() - limit) + " archivo(s) adicional(es)");
+            addInfoLine(warnCard, "•", getString(R.string.misplaced_more, matching.size() - limit));
         }
         mSetupCardsContainer.addView(warnCard);
     }
@@ -938,14 +960,14 @@ public class LauncherActivity extends Activity {
             LinearLayout left1 = new LinearLayout(this);
             left1.setOrientation(LinearLayout.VERTICAL);
             TextView t1 = new TextView(this);
-            t1.setText("Paso 1 de 4 · Permiso y estructura de carpetas (Obligatorio)");
+            t1.setText(R.string.setup_s1_title);
             t1.setTextColor(COL_TEXT);
             t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             t1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             left1.addView(t1);
 
             TextView s1 = new TextView(this);
-            s1.setText("Autorizar acceso al almacenamiento para crear y validar las carpetas en /sdcard/Drakengard3/.");
+            s1.setText(R.string.setup_s1_desc);
             s1.setTextColor(COL_MUTED);
             s1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             s1.setPadding(0, dp(2), 0, dp(6));
@@ -953,30 +975,30 @@ public class LauncherActivity extends Activity {
             hdr1.addView(left1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             if (!permOk) {
-                TextView btnPerm = makeAccentButton("Conceder permiso");
+                TextView btnPerm = makeAccentButton(getString(R.string.setup_btn_grant_perm));
                 btnPerm.setOnClickListener(v -> requestStoragePermission());
                 hdr1.addView(btnPerm);
             }
             card1.addView(hdr1);
 
             addStatusLine(card1, permOk,
-                    "Acceso a todos los archivos",
-                    permOk ? "Permiso concedido y carpetas preparadas"
-                           : "Pendiente — requerido para leer /sdcard/Drakengard3/");
+                    getString(R.string.setup_s1_perm_title),
+                    permOk ? getString(R.string.setup_s1_perm_ok)
+                           : getString(R.string.setup_s1_perm_pending));
             mSetupCardsContainer.addView(card1);
 
             LinearLayout mapCard = makeRowCard();
             TextView mt = new TextView(this);
-            mt.setText("Distribución obligatoria de rutas");
+            mt.setText(R.string.setup_s1_layout_title);
             mt.setTextColor(COL_TEXT);
             mt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             mt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             mt.setPadding(0, 0, 0, dp(4));
             mapCard.addView(mt);
-            addInfoLine(mapCard, "Base (.iso y Update 1.01 .pkg)", "/sdcard/Drakengard3/");
-            addInfoLine(mapCard, "DLCs oficiales (.pkg)", "/sdcard/Drakengard3/dlc/");
-            addInfoLine(mapCard, "Mods y Traducción ES (.pkg / .zip)", "/sdcard/Drakengard3/mods/");
-            addInfoLine(mapCard, "Registros y diagnóstico (.txt)", "/sdcard/Drakengard3/logs/");
+            addInfoLine(mapCard, getString(R.string.setup_s1_layout_base_k), "/sdcard/Drakengard3/");
+            addInfoLine(mapCard, getString(R.string.setup_s1_layout_dlc_k), "/sdcard/Drakengard3/dlc/");
+            addInfoLine(mapCard, getString(R.string.setup_s1_layout_mods_k), "/sdcard/Drakengard3/mods/");
+            addInfoLine(mapCard, getString(R.string.setup_s1_layout_logs_k), "/sdcard/Drakengard3/logs/");
             mSetupCardsContainer.addView(mapCard);
 
         } else if (mSetupStep == 1) {
@@ -989,34 +1011,34 @@ public class LauncherActivity extends Activity {
             LinearLayout left2 = new LinearLayout(this);
             left2.setOrientation(LinearLayout.VERTICAL);
             TextView t2 = new TextView(this);
-            t2.setText("Paso 2 de 4 · Archivos obligatorios (BLUS31197)");
+            t2.setText(R.string.setup_s2_title);
             t2.setTextColor(COL_TEXT);
             t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             t2.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             left2.addView(t2);
 
             TextView s2 = new TextView(this);
-            s2.setText("Ubicar la imagen ISO y la actualización 1.01 directamente en /sdcard/Drakengard3/ (sin descomprimir).");
+            s2.setText(R.string.setup_s2_desc);
             s2.setTextColor(COL_MUTED);
             s2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             s2.setPadding(0, dp(2), 0, dp(6));
             left2.addView(s2);
             hdr2.addView(left2, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView btnImportBase = makeAccentButton("＋ Importar ISO / 1.01");
+            TextView btnImportBase = makeAccentButton(getString(R.string.setup_btn_import_base));
             btnImportBase.setOnClickListener(v -> openFilePicker(REQ_PICK_BASE));
             hdr2.addView(btnImportBase);
             card2.addView(hdr2);
 
             addStatusLine(card2, isoOk,
-                    "Disco USA desencriptado (.iso BLUS31197)",
+                    getString(R.string.setup_s2_iso_title),
                     isoOk ? (s.isoFile.getName() + " (" + formatBytes(s.isoFile.length()) + ")")
-                          : "Falta — copiar el archivo .iso en /sdcard/Drakengard3/");
+                          : getString(R.string.setup_s2_iso_missing));
             addStatusLine(card2, updOk,
-                    "Actualización oficial 1.01 (.pkg DOD3PATCH)",
+                    getString(R.string.setup_s2_upd_title),
                     s.updatePkg != null ? (s.updatePkg.getName() + " (" + formatBytes(s.updatePkg.length()) + ")")
-                                        : (s.hasCachedEboot ? "EBOOT_101.ELF verificado en caché"
-                                                            : "Falta — copiar el archivo .pkg 1.01 en /sdcard/Drakengard3/"));
+                                        : (s.hasCachedEboot ? getString(R.string.setup_s2_upd_cached)
+                                                            : getString(R.string.setup_s2_upd_missing)));
             mSetupCardsContainer.addView(card2);
 
             addStepMisplacedCard(s.misplacedNotes, "DRAKENGARD3/");
@@ -1031,33 +1053,33 @@ public class LauncherActivity extends Activity {
             LinearLayout dlcLeft = new LinearLayout(this);
             dlcLeft.setOrientation(LinearLayout.VERTICAL);
             TextView dt = new TextView(this);
-            dt.setText("Paso 3 de 4 · DLCs oficiales (Opcional)");
+            dt.setText(R.string.setup_s3_title);
             dt.setTextColor(COL_TEXT);
             dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             dt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             dlcLeft.addView(dt);
 
             TextView ds = new TextView(this);
-            ds.setText("Ruta dedicada: /sdcard/Drakengard3/dlc/ · " + s.dlcs.size() + " / 20 paquetes detectados");
+            ds.setText(getString(R.string.setup_s3_desc, s.dlcs.size()));
             ds.setTextColor(s.dlcs.isEmpty() ? COL_MUTED : COL_OK);
             ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             ds.setPadding(0, dp(2), 0, dp(6));
             dlcLeft.addView(ds);
             dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView btnDlc = makeAccentButton("＋ Importar DLC (.pkg)");
+            TextView btnDlc = makeAccentButton(getString(R.string.setup_btn_import_dlc));
             btnDlc.setOnClickListener(v -> openFilePicker(REQ_PICK_DLC));
             dlcHdr.addView(btnDlc);
             card3.addView(dlcHdr);
 
-            addInfoLine(card3, "Nota", "Incluye prólogos de Intoners, voces japonesas, atuendos y música. Puede omitirse e instalarse después.");
+            addInfoLine(card3, getString(R.string.setup_s3_note_label), getString(R.string.setup_s3_note));
             int showCount = Math.min(5, s.dlcs.size());
             for (int i = 0; i < showCount; i++) {
                 DlcEntry d = s.dlcs.get(i);
                 addStatusLine(card3, true, d.name, formatBytes(d.file.length()) + " · " + d.file.getName());
             }
             if (s.dlcs.size() > showCount) {
-                addInfoLine(card3, "+", (s.dlcs.size() - showCount) + " paquete(s) DLC adicional(es) listos en dlc/");
+                addInfoLine(card3, "+", getString(R.string.setup_s3_more, s.dlcs.size() - showCount));
             }
             mSetupCardsContainer.addView(card3);
 
@@ -1073,35 +1095,37 @@ public class LauncherActivity extends Activity {
             LinearLayout modLeft = new LinearLayout(this);
             modLeft.setOrientation(LinearLayout.VERTICAL);
             TextView mt = new TextView(this);
-            mt.setText("Paso 4 de 4 · Mods opcionales y verificación final");
+            mt.setText(R.string.setup_s4_title);
             mt.setTextColor(COL_TEXT);
             mt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             mt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             modLeft.addView(mt);
 
             TextView ms = new TextView(this);
-            ms.setText("Ruta dedicada: /sdcard/Drakengard3/mods/ · " + s.activeModsCount + " / " + s.mods.size() + " activos");
+            ms.setText(getString(R.string.setup_s4_desc, s.activeModsCount, s.mods.size()));
             ms.setTextColor(s.mods.isEmpty() ? COL_MUTED : COL_OK);
             ms.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             ms.setPadding(0, dp(2), 0, dp(6));
             modLeft.addView(ms);
             modHdr.addView(modLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView btnMod = makeAccentButton("＋ Importar Mod (.pkg / .zip)");
+            TextView btnMod = makeAccentButton(getString(R.string.setup_btn_import_mod));
             btnMod.setOnClickListener(v -> openFilePicker(REQ_PICK_MOD));
             modHdr.addView(btnMod);
             card4.addView(modHdr);
 
             int modShow = Math.min(5, s.mods.size());
             if (modShow == 0) {
-                addInfoLine(card4, "Estado", "Ningún mod en /sdcard/Drakengard3/mods/ (ej. paquetes de Traducción ES o MOVIES.ZIP).");
+                addInfoLine(card4, getString(R.string.setup_s4_empty_label), getString(R.string.setup_s4_empty));
             } else {
                 for (int i = 0; i < modShow; i++) {
                     ModEntry m = s.mods.get(i);
-                    addStatusLine(card4, m.enabled, m.label, (m.enabled ? "Activo · " : "Desactivado · ") + m.file.getName());
+                    addStatusLine(card4, m.enabled, m.label,
+                            getString(m.enabled ? R.string.setup_mod_active_prefix : R.string.setup_mod_disabled_prefix,
+                                    m.file.getName()));
                 }
                 if (s.mods.size() > modShow) {
-                    addInfoLine(card4, "+", (s.mods.size() - modShow) + " mod(s) adicional(es) detectado(s)");
+                    addInfoLine(card4, "+", getString(R.string.setup_s4_more, s.mods.size() - modShow));
                 }
             }
             mSetupCardsContainer.addView(card4);
@@ -1110,16 +1134,19 @@ public class LauncherActivity extends Activity {
 
             LinearLayout sumCard = makeRowCard();
             TextView st = new TextView(this);
-            st.setText("Resumen de instalación");
+            st.setText(R.string.setup_summary_title);
             st.setTextColor(COL_TEXT);
             st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             st.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             st.setPadding(0, 0, 0, dp(4));
             sumCard.addView(st);
-            addStatusLine(sumCard, permOk, "Permiso de almacenamiento", permOk ? "Correcto" : "Pendiente");
-            addStatusLine(sumCard, mandatoryOk, "Juego base + Update 1.01", mandatoryOk ? "Listos en /sdcard/Drakengard3/" : "Incompleto");
-            addInfoLine(sumCard, "DLCs en dlc/", s.dlcs.size() + " paquetes");
-            addInfoLine(sumCard, "Mods en mods/", s.activeModsCount + " activos / " + s.mods.size() + " detectados");
+            addStatusLine(sumCard, permOk, getString(R.string.setup_summary_perm),
+                    getString(permOk ? R.string.setup_summary_ok : R.string.setup_summary_pending));
+            addStatusLine(sumCard, mandatoryOk, getString(R.string.setup_summary_base),
+                    getString(mandatoryOk ? R.string.setup_summary_base_ok : R.string.setup_summary_base_missing));
+            addInfoLine(sumCard, getString(R.string.setup_summary_dlc_k), getString(R.string.setup_summary_dlc_v, s.dlcs.size()));
+            addInfoLine(sumCard, getString(R.string.setup_summary_mods_k),
+                    getString(R.string.setup_summary_mods_v, s.activeModsCount, s.mods.size()));
             mSetupCardsContainer.addView(sumCard);
         }
 
@@ -1129,19 +1156,18 @@ public class LauncherActivity extends Activity {
 
         if (mSetupStatusView != null) {
             if (mSetupStep == 0) {
-                mSetupStatusView.setText(permOk ? "✓ Paso 1 completo: permiso listo" : "✗ Paso 1: permiso requerido");
+                mSetupStatusView.setText(permOk ? R.string.setup_status_s1_ok : R.string.setup_status_s1_req);
                 mSetupStatusView.setTextColor(permOk ? COL_OK : COL_WARN);
             } else if (mSetupStep == 1) {
-                mSetupStatusView.setText(mandatoryOk ? "✓ Paso 2 completo: ISO y 1.01 listos"
-                        : "✗ Paso 2: faltan ISO o .pkg 1.01 en /sdcard/Drakengard3/");
+                mSetupStatusView.setText(mandatoryOk ? R.string.setup_status_s2_ok : R.string.setup_status_s2_missing);
                 mSetupStatusView.setTextColor(mandatoryOk ? COL_OK : COL_WARN);
             } else if (mSetupStep == 2) {
-                mSetupStatusView.setText("Paso 3 (opcional): " + s.dlcs.size() + " / 20 DLCs detectados");
+                mSetupStatusView.setText(getString(R.string.setup_status_s3, s.dlcs.size()));
                 mSetupStatusView.setTextColor(s.dlcs.isEmpty() ? COL_MUTED : COL_OK);
             } else {
                 mSetupStatusView.setText(mandatoryOk
-                        ? ("✓ Listo (" + s.dlcs.size() + " DLCs · " + s.activeModsCount + " mods)")
-                        : "✗ Completar archivos obligatorios");
+                        ? getString(R.string.setup_status_s4_ok, s.dlcs.size(), s.activeModsCount)
+                        : getString(R.string.setup_status_s4_missing));
                 mSetupStatusView.setTextColor(mandatoryOk ? COL_OK : COL_WARN);
             }
         }
@@ -1152,9 +1178,9 @@ public class LauncherActivity extends Activity {
                     || (mSetupStep == 2)
                     || (mSetupStep == 3 && mandatoryOk);
             if (mSetupStep < 3) {
-                mSetupFinishBtn.setText("Siguiente →");
+                mSetupFinishBtn.setText(R.string.setup_btn_next);
             } else {
-                mSetupFinishBtn.setText(mSetupManualOpen ? "CERRAR Y VOLVER" : "FINALIZAR E INICIAR");
+                mSetupFinishBtn.setText(mSetupManualOpen ? R.string.setup_btn_close : R.string.setup_btn_finish);
             }
             if (stepCanAdvance) {
                 mSetupFinishBtn.setTextColor(Color.WHITE);
@@ -1164,12 +1190,13 @@ public class LauncherActivity extends Activity {
                 mSetupFinishBtn.setBackground(makeRounded(Color.argb(130, 55, 55, 68), dp(8), COL_BORDER));
             }
         }
+        applyLauncherFont(mSetupOverlay);
     }
 
     private void handleSetupPrimaryAction() {
         if (mSetupStep == 0) {
             if (!hasStoragePermission()) {
-                Toast.makeText(this, "Se requiere conceder permiso de almacenamiento primero.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, getString(R.string.setup_toast_perm_req), Toast.LENGTH_LONG).show();
                 requestStoragePermission();
                 return;
             }
@@ -1183,11 +1210,11 @@ public class LauncherActivity extends Activity {
             ArchiveScan s = mCachedScan;
             if (!isMandatoryReady(s)) {
                 if (s.isoFile == null && s.updatePkg == null && !s.hasCachedEboot) {
-                    Toast.makeText(this, "Colocar la .iso y el .pkg Update 1.01 dentro de /sdcard/Drakengard3/.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.setup_toast_both_missing), Toast.LENGTH_LONG).show();
                 } else if (s.isoFile == null) {
-                    Toast.makeText(this, "Falta el archivo .iso (BLUS31197) dentro de /sdcard/Drakengard3/.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.setup_toast_iso_missing), Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(this, "Falta el paquete oficial Update 1.01 (.pkg) dentro de /sdcard/Drakengard3/.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.setup_toast_upd_missing), Toast.LENGTH_LONG).show();
                 }
                 populateSetupOverlay();
                 return;
@@ -1207,7 +1234,7 @@ public class LauncherActivity extends Activity {
     private void handleSetupFinish() {
         if (!hasStoragePermission()) {
             mSetupStep = 0;
-            Toast.makeText(this, "Se requiere conceder permiso de almacenamiento primero.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.setup_toast_perm_req), Toast.LENGTH_LONG).show();
             requestStoragePermission();
             populateSetupOverlay();
             return;
@@ -1217,7 +1244,7 @@ public class LauncherActivity extends Activity {
         ArchiveScan s = mCachedScan;
         if (!isMandatoryReady(s)) {
             mSetupStep = 1;
-            Toast.makeText(this, "Faltan archivos obligatorios (.iso o .pkg 1.01) en /sdcard/Drakengard3/.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.setup_toast_mandatory_missing), Toast.LENGTH_LONG).show();
             populateSetupOverlay();
             return;
         }
@@ -1240,20 +1267,20 @@ public class LauncherActivity extends Activity {
     private void refreshStatusChips() {
         if (mStatusChipGame == null) return;
         if (!hasStoragePermission()) {
-            mStatusChipGame.setText("● Permiso requerido");
+            mStatusChipGame.setText(R.string.chip_perm_req);
             mStatusChipGame.setTextColor(COL_WARN);
             return;
         }
         ArchiveScan s = getScan();
         boolean readyDirect = (s.isoFile != null) && (s.updatePkg != null || s.hasCachedEboot);
         if (readyDirect) {
-            mStatusChipGame.setText("● ISO + 1.01 · " + s.dlcs.size() + " DLCs");
+            mStatusChipGame.setText(getString(R.string.chip_ready_direct, s.dlcs.size()));
             mStatusChipGame.setTextColor(COL_OK);
         } else if (s.hasLegacyUnpacked) {
-            mStatusChipGame.setText("● BLUS31197 1.01 listo");
+            mStatusChipGame.setText(R.string.chip_ready_legacy);
             mStatusChipGame.setTextColor(COL_OK);
         } else {
-            mStatusChipGame.setText("● Faltan ISO / 1.01");
+            mStatusChipGame.setText(R.string.chip_missing_base);
             mStatusChipGame.setTextColor(COL_WARN);
         }
     }
@@ -1277,6 +1304,7 @@ public class LauncherActivity extends Activity {
             case 5: buildCheatsTab(); break;
             case 6: buildInfoTab(); break;
         }
+        applyLauncherFont(mContentContainer);
     }
 
     private String getAppVersion() {
@@ -1294,14 +1322,14 @@ public class LauncherActivity extends Activity {
         // 1. Hero card
         LinearLayout hero = makeRowCard();
         TextView ht = new TextView(this);
-        ht.setText("PDG3Android · Drakengard 3");
+        ht.setText(R.string.home_title);
         ht.setTextColor(COL_TEXT);
         ht.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         ht.setTypeface(Typeface.SERIF, Typeface.BOLD);
         hero.addView(ht);
 
         TextView hs = new TextView(this);
-        hs.setText("Port nativo Android · Vulkan · Montaje directo ISO/PKG");
+        hs.setText(R.string.home_subtitle);
         hs.setTextColor(COL_MUTED);
         hs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         hs.setPadding(0, dp(2), 0, dp(10));
@@ -1311,24 +1339,24 @@ public class LauncherActivity extends Activity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView btnStart = makeAccentButton("▶  INICIAR JUEGO");
+        TextView btnStart = makeAccentButton(getString(R.string.home_btn_launch));
         ((LinearLayout.LayoutParams) btnStart.getLayoutParams()).rightMargin = dp(8);
         btnStart.setOnClickListener(v -> launchGame());
         actions.addView(btnStart);
 
-        TextView btnGfx = makeActionButton("Gráficos");
+        TextView btnGfx = makeActionButton(getString(R.string.tab_graphics));
         btnGfx.setPadding(dp(11), dp(8), dp(11), dp(8));
         ((LinearLayout.LayoutParams) btnGfx.getLayoutParams()).rightMargin = dp(6);
         btnGfx.setOnClickListener(v -> selectTab(1));
         actions.addView(btnGfx);
 
-        TextView btnMods = makeActionButton("Mods");
+        TextView btnMods = makeActionButton(getString(R.string.tab_mods));
         btnMods.setPadding(dp(11), dp(8), dp(11), dp(8));
         ((LinearLayout.LayoutParams) btnMods.getLayoutParams()).rightMargin = dp(6);
         btnMods.setOnClickListener(v -> selectTab(3));
         actions.addView(btnMods);
 
-        TextView btnFiles = makeActionButton("Archivos");
+        TextView btnFiles = makeActionButton(getString(R.string.tab_files));
         btnFiles.setPadding(dp(11), dp(8), dp(11), dp(8));
         btnFiles.setOnClickListener(v -> selectTab(4));
         actions.addView(btnFiles);
@@ -1342,7 +1370,7 @@ public class LauncherActivity extends Activity {
         // 3. System Status summary card
         LinearLayout statusCard = makeRowCard();
         TextView stHdr = new TextView(this);
-        stHdr.setText("Estado del Sistema");
+        stHdr.setText(R.string.home_sys_status_title);
         stHdr.setTextColor(COL_TEXT);
         stHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         stHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1350,9 +1378,9 @@ public class LauncherActivity extends Activity {
         statusCard.addView(stHdr);
 
         if (!hasStoragePermission()) {
-            addStatusLine(statusCard, false, "Permiso de archivos requerido",
-                    "Se requiere permiso de acceso a /sdcard/Drakengard3/ para leer ISO, DLCs y mods");
-            TextView btnPerm = makeActionButton("Solicitar permiso de archivos");
+            addStatusLine(statusCard, false, getString(R.string.home_perm_title),
+                    getString(R.string.home_perm_desc));
+            TextView btnPerm = makeActionButton(getString(R.string.btn_request_perm));
             ((LinearLayout.LayoutParams) btnPerm.getLayoutParams()).topMargin = dp(6);
             btnPerm.setOnClickListener(v -> requestStoragePermission());
             statusCard.addView(btnPerm);
@@ -1361,38 +1389,38 @@ public class LauncherActivity extends Activity {
             boolean readyDirect = (s.isoFile != null) && (s.updatePkg != null || s.hasCachedEboot);
             boolean gameOk = readyDirect || s.hasLegacyUnpacked;
             String gameDetail = readyDirect
-                    ? ("ISO + Update 1.01 listos · " + s.dlcs.size() + " / 20 DLCs")
-                    : (s.hasLegacyUnpacked ? "BLUS31197 1.01 listo · " + s.dlcs.size() + " DLCs"
-                                           : "Falta .iso o Update 1.01 .pkg en /sdcard/Drakengard3/");
-            addStatusLine(statusCard, gameOk, "Juego base y DLCs", gameDetail);
+                    ? getString(R.string.home_game_detail_direct, s.dlcs.size())
+                    : (s.hasLegacyUnpacked ? getString(R.string.home_game_detail_legacy, s.dlcs.size())
+                                           : getString(R.string.home_game_detail_missing));
+            addStatusLine(statusCard, gameOk, getString(R.string.home_base_dlc_title), gameDetail);
 
             String modDetail = s.mods.isEmpty()
-                    ? "Ninguno instalado en /sdcard/Drakengard3/mods/"
+                    ? getString(R.string.home_mods_none)
                     : (s.activeModsCount > 0
-                        ? (s.activeModsCount + " / " + s.mods.size() + " activos"
-                            + (s.activeSpanishCount > 0 ? " (Traducción ES)" : ""))
-                        : (s.mods.size() + " instalados (pausados)"));
-            addStatusLine(statusCard, s.activeModsCount > 0, "Mods opcionales", modDetail);
+                        ? (getString(R.string.home_mods_active, s.activeModsCount, s.mods.size())
+                            + (s.activeSpanishCount > 0 ? getString(R.string.home_mods_es_tag) : ""))
+                        : getString(R.string.home_mods_paused, s.mods.size()));
+            addStatusLine(statusCard, s.activeModsCount > 0, getString(R.string.home_mods_title), modDetail);
 
             File sc = new File(mBaseDir, "cache/spirv");
             int spvCount = (sc.isDirectory() && sc.list() != null) ? sc.list().length : 0;
             File vkCache = new File(mBaseDir, "cache/vk_pipeline.bin");
             String cacheDetail = vkCache.isFile()
-                    ? (spvCount + " shaders SPIR-V · Pipeline Vulkan " + formatBytes(vkCache.length()))
-                    : (spvCount + " shaders SPIR-V · Pipeline Vulkan se creará al iniciar");
-            addStatusLine(statusCard, spvCount > 0 || vkCache.isFile(), "Caché gráfica", cacheDetail);
+                    ? getString(R.string.home_cache_ready, spvCount, formatBytes(vkCache.length()))
+                    : getString(R.string.home_cache_pending, spvCount);
+            addStatusLine(statusCard, spvCount > 0 || vkCache.isFile(), getString(R.string.home_cache_title), cacheDetail);
 
             String curPreset = detectGraphicsPreset();
             String scale = normalizeScale(mIni.get("RSX_SCALE", "1"));
             String fpsRaw = mIni.get("DOD3_FPS", "");
             String fpsLbl = fpsRaw.isEmpty() ? "30 FPS"
-                    : (fpsRaw.equalsIgnoreCase("adaptive") ? "Adaptativo"
-                    : (fpsRaw.equalsIgnoreCase("uncapped") ? "Sin límite" : fpsRaw + " FPS"));
-            String aaLbl = mIni.get("RSX_AA", "").equalsIgnoreCase("fxaa") ? "FXAA" : "Sin AA";
+                    : (fpsRaw.equalsIgnoreCase("adaptive") ? getString(R.string.home_fps_adaptive)
+                    : (fpsRaw.equalsIgnoreCase("uncapped") ? getString(R.string.home_fps_uncapped) : fpsRaw + " FPS"));
+            String aaLbl = mIni.get("RSX_AA", "").equalsIgnoreCase("fxaa") ? "FXAA" : getString(R.string.home_aa_none);
             String aniso = mIni.get("RSX_ANISO", "4");
             addStatusLine(statusCard, true,
-                    "Perfil gráfico activo: " + presetLabel(curPreset),
-                    "Resolución " + scale + "x · " + fpsLbl + " · " + aaLbl + " · AF " + aniso + "x");
+                    getString(R.string.home_profile_title, presetLabel(curPreset)),
+                    getString(R.string.home_profile_detail, scale, fpsLbl, aaLbl, aniso));
         }
         mContentContainer.addView(statusCard);
     }
@@ -1418,6 +1446,7 @@ public class LauncherActivity extends Activity {
         boolean dof       = mIni.getBool("DOD3_DOF", true);
         boolean blur      = mIni.getBool("DOD3_MOTION_BLUR", true);
         boolean distortion = mIni.getBool("DOD3_DISTORTION", true);
+        boolean lowQuality = mIni.getBool("DOD3_LOW_QUALITY", false);
 
         for (GfxPreset p : GFX_PRESETS) {
             if (p.scale.equals(scale)
@@ -1432,7 +1461,8 @@ public class LauncherActivity extends Activity {
                     && p.postfx == postfx
                     && p.dof == dof
                     && p.motionBlur == blur
-                    && p.distortion == distortion) {
+                    && p.distortion == distortion
+                    && p.lowQuality == lowQuality) {
                 return p.id;
             }
         }
@@ -1441,16 +1471,16 @@ public class LauncherActivity extends Activity {
 
     private String presetLabel(String id) {
         for (GfxPreset p : GFX_PRESETS) {
-            if (p.id.equals(id)) return p.label;
+            if (p.id.equals(id)) return getString(p.labelRes);
         }
-        return "Personalizado";
+        return getString(R.string.preset_custom_label);
     }
 
     private String presetDescription(String id) {
         for (GfxPreset p : GFX_PRESETS) {
-            if (p.id.equals(id)) return p.desc;
+            if (p.id.equals(id)) return getString(p.descRes);
         }
-        return "Ajuste manual en la pestaña Gráficos";
+        return getString(R.string.preset_custom_desc);
     }
 
     private void applyGraphicsPreset(String id, boolean fromHome) {
@@ -1478,6 +1508,7 @@ public class LauncherActivity extends Activity {
         mIni.setInMemory("DOD3_DOF", target.dof ? "" : "0");
         mIni.setInMemory("DOD3_MOTION_BLUR", target.motionBlur ? "" : "0");
         mIni.setInMemory("DOD3_DISTORTION", target.distortion ? "" : "0");
+        mIni.setInMemory("DOD3_LOW_QUALITY", target.lowQuality ? "1" : "");
         mIni.setInMemory("RSX_SKIP_OCCLUSION", "1");
         mIni.save();
 
@@ -1497,7 +1528,7 @@ public class LauncherActivity extends Activity {
     private void addGraphicsPresetCard(final boolean fromHome) {
         LinearLayout card = makeRowCard();
         TextView tv = new TextView(this);
-        tv.setText("Perfil Gráfico Rápido");
+        tv.setText(R.string.preset_card_title);
         tv.setTextColor(COL_TEXT);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1514,8 +1545,12 @@ public class LauncherActivity extends Activity {
 
         mPresetButtons.clear();
         String[][] rows = {
-            { "recommended", "Recomendado", "low", "Baja", "medium", "Media" },
-            { "high", "Alta", "ultra", "Muy Alta", "custom", "Personalizado" }
+            { "recommended", getString(R.string.preset_recommended_label),
+              "low", getString(R.string.preset_low_label),
+              "medium", getString(R.string.preset_medium_label) },
+            { "high", getString(R.string.preset_high_label),
+              "ultra", getString(R.string.preset_ultra_label),
+              "custom", getString(R.string.preset_custom_label) }
         };
         for (int r = 0; r < rows.length; r++) {
             LinearLayout row = new LinearLayout(this);
@@ -1549,117 +1584,138 @@ public class LauncherActivity extends Activity {
 
     // ==================== TAB 1: GRAPHICS ====================
     private void buildGraphicsTab() {
-        addSectionHeader("Gráficos y Rendimiento", "Ajustes guardados al instante en dod3.ini");
+        addSectionHeader(getString(R.string.gfx_sec_title), getString(R.string.gfx_sec_sub));
         addGraphicsPresetCard(false);
 
-        addChoiceRow("Resolución interna", "Escala sobre 1280×720 (0.75x o 1.0x según rendimiento)",
-                new String[] { "0.5x (360p)", "0.75x (540p)", "1.0x (720p)", "1.25x (900p)", "1.5x (1080p)" },
-                new String[] { "0.5", "0.75", "1", "1.25", "1.5" },
+        addChoiceRow(getString(R.string.gfx_res_title), getString(R.string.gfx_res_desc),
+                new String[] { "0.5x (360p)", "0.67x (480p)", "0.75x (540p)", "1.0x (720p)", "1.25x (900p)", "1.5x (1080p)" },
+                new String[] { "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
                 normalizeScale(mIni.get("RSX_SCALE", "1")),
                 val -> { mIni.set("RSX_SCALE", val); refreshPresetBanner(); });
 
-        addChoiceRow("Límite de FPS", "30 FPS es el modo consola; 60 FPS funciona tras la optimización SPIR-V",
-                new String[] { "30 FPS", "60 FPS", "Adaptativo", "Sin límite" },
+        addChoiceRow(getString(R.string.gfx_fps_title), getString(R.string.gfx_fps_desc),
+                new String[] { "30 FPS", "60 FPS", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
                 new String[] { "", "60", "adaptive", "uncapped" },
                 mIni.get("DOD3_FPS", ""),
                 val -> { mIni.set("DOD3_FPS", val); refreshPresetBanner(); });
 
-        addChoiceRow("Relación de aspecto", "Auto llena la pantalla 20:9; 16:9 mantiene el encuadre original",
-                new String[] { "16:9", "Auto", "21:9" },
+        addChoiceRow(getString(R.string.gfx_aspect_title), getString(R.string.gfx_aspect_desc),
+                new String[] { "16:9", getString(R.string.opt_auto), "21:9" },
                 new String[] { "", "auto", "21:9" },
                 mIni.get("DOD3_ASPECT", ""),
                 val -> mIni.set("DOD3_ASPECT", val));
 
-        addSwitchRow("V-Sync", "Sincroniza con la pantalla para evitar tearing",
+        addSwitchRow(getString(R.string.gfx_vsync_title), getString(R.string.gfx_vsync_desc),
                 mIni.getBool("RSX_VSYNC", true),
                 on -> { mIni.set("RSX_VSYNC", on ? "1" : "0"); refreshPresetBanner(); });
 
-        addChoiceRow("Anti-Aliasing", "FXAA suaviza bordes con costo mínimo",
-                new String[] { "Off", "FXAA" },
+        addChoiceRow(getString(R.string.gfx_aa_title), getString(R.string.gfx_aa_desc),
+                new String[] { getString(R.string.opt_off), "FXAA" },
                 new String[] { "", "fxaa" },
                 mIni.get("RSX_AA", ""),
                 val -> { mIni.set("RSX_AA", val); refreshPresetBanner(); });
 
-        addChoiceRow("Filtrado Anisotrópico", "Nitidez en texturas lejanas",
+        addChoiceRow(getString(R.string.gfx_af_title), getString(R.string.gfx_af_desc),
                 new String[] { "1x", "2x", "4x", "8x", "16x" },
                 new String[] { "1", "2", "4", "8", "16" },
                 mIni.get("RSX_ANISO", "4"),
                 val -> { mIni.set("RSX_ANISO", val); refreshPresetBanner(); });
 
-        addChoiceRow("Campo de visión (FOV)", "Grados extra en la cámara de combate",
-                new String[] { "Original", "+10°", "+15°", "+20°" },
+        addChoiceRow(getString(R.string.gfx_fov_title), getString(R.string.gfx_fov_desc),
+                new String[] { getString(R.string.opt_original), "+10°", "+15°", "+20°" },
                 new String[] { "", "10", "15", "20" },
                 mIni.get("DOD3_FOV", ""),
                 val -> mIni.set("DOD3_FOV", val));
 
-        addChoiceRow("Calidad de sombras", "Off o Baja aumentan el rendimiento en combates con múltiples enemigos",
-                new String[] { "Off", "Baja", "Original", "Alto", "Ultra" },
+        addChoiceRow(getString(R.string.gfx_shadows_title), getString(R.string.gfx_shadows_desc),
+                new String[] {
+                    getString(R.string.opt_off),
+                    getString(R.string.opt_low),
+                    getString(R.string.opt_original),
+                    getString(R.string.opt_high),
+                    getString(R.string.opt_ultra)
+                },
                 new String[] { "off", "low", "", "high", "ultra" },
                 mIni.get("DOD3_SHADOWS", ""),
                 val -> { mIni.set("DOD3_SHADOWS", val); refreshPresetBanner(); });
 
-        addChoiceRow("Distancia de dibujado", "Alcance de objetos, props y detalles del escenario",
-                new String[] { "Original", "2x", "3x", "5x", "10x" },
-                new String[] { "", "2", "3", "5", "10" },
+        addChoiceRow(getString(R.string.gfx_draw_title), getString(R.string.gfx_draw_desc),
+                new String[] { "0.5x", "0.7x", getString(R.string.opt_original), "2x", "3x", "5x", "10x" },
+                new String[] { "0.5", "0.7", "", "2", "3", "5", "10" },
                 mIni.get("DOD3_DRAW_DISTANCE", ""),
                 val -> { mIni.set("DOD3_DRAW_DISTANCE", val); refreshPresetBanner(); });
 
-        addChoiceRow("Detalle de vegetación", "Distancia a la que los árboles mantienen máximo detalle",
-                new String[] { "Original", "2x", "3x", "5x", "10x" },
-                new String[] { "", "2", "3", "5", "10" },
+        addChoiceRow(getString(R.string.gfx_tree_title), getString(R.string.gfx_tree_desc),
+                new String[] { "0.4x", "0.6x", getString(R.string.opt_original), "2x", "3x", "5x", "10x" },
+                new String[] { "0.4", "0.6", "", "2", "3", "5", "10" },
                 mIni.get("DOD3_TREE_LOD", ""),
                 val -> { mIni.set("DOD3_TREE_LOD", val); refreshPresetBanner(); });
 
-        addSwitchRow("Post-Procesado (Bloom / Color)", "Desactivar da FPS extra en escenas pesadas",
+        addSwitchRow(getString(R.string.gfx_postfx_title), getString(R.string.gfx_postfx_desc),
                 mIni.getBool("DOD3_POSTFX", true),
                 on -> { mIni.set("DOD3_POSTFX", on ? "" : "0"); refreshPresetBanner(); });
 
-        addSwitchRow("Profundidad de campo (DoF)", "Desenfoque de fondo en combate y cinemáticas",
+        addSwitchRow(getString(R.string.gfx_dof_title), getString(R.string.gfx_dof_desc),
                 mIni.getBool("DOD3_DOF", true),
                 on -> { mIni.set("DOD3_DOF", on ? "" : "0"); refreshPresetBanner(); });
 
-        addSwitchRow("Desenfoque de movimiento", "Motion blur de cámara",
+        addSwitchRow(getString(R.string.gfx_mblur_title), getString(R.string.gfx_mblur_desc),
                 mIni.getBool("DOD3_MOTION_BLUR", true),
                 on -> { mIni.set("DOD3_MOTION_BLUR", on ? "" : "0"); refreshPresetBanner(); });
 
-        addSwitchRow("Distorsión de partículas y combate", "Desactivar reduce carga GPU en magia, fuego y explosiones",
+        addSwitchRow(getString(R.string.gfx_distort_title), getString(R.string.gfx_distort_desc),
                 mIni.getBool("DOD3_DISTORTION", true),
                 on -> { mIni.set("DOD3_DISTORTION", on ? "" : "0"); refreshPresetBanner(); });
 
-        addChoiceRow("Partículas, fuego y explosiones", "Reduce complejidad de fuego, humo, blur radial y explosiones en combate",
-                new String[] { "Baja", "Media", "Original" },
+        addChoiceRow(getString(R.string.gfx_particles_title), getString(R.string.gfx_particles_desc),
+                new String[] { getString(R.string.opt_low), getString(R.string.opt_medium), getString(R.string.opt_original) },
                 new String[] { "low", "medium", "" },
                 mIni.get("DOD3_PARTICLES", "").toLowerCase(),
                 val -> { mIni.set("DOD3_PARTICLES", val); refreshPresetBanner(); });
 
-        addChoiceRow("Sangre en pantalla", "Salpicaduras de sangre durante el combate",
-                new String[] { "Original", "Solo borde", "Off" },
+        addSwitchRow(getString(R.string.gfx_low_qual_title), getString(R.string.gfx_low_qual_desc),
+                mIni.getBool("DOD3_LOW_QUALITY", false),
+                on -> { mIni.set("DOD3_LOW_QUALITY", on ? "1" : ""); refreshPresetBanner(); });
+
+        addChoiceRow(getString(R.string.gfx_blood_title), getString(R.string.gfx_blood_desc),
+                new String[] { getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },
                 new String[] { "", "border", "0" },
                 mIni.get("DOD3_SCREEN_BLOOD", ""),
                 val -> mIni.set("DOD3_SCREEN_BLOOD", val));
 
-        addSectionHeader("Medidor de Rendimiento en Juego",
-                "Métricas en tiempo real de FPS, CPU, GPU, RAM y temperatura");
+        addSectionHeader(getString(R.string.perf_sec_title), getString(R.string.perf_sec_sub));
 
-        addSwitchRow("Mostrar medidor de rendimiento",
-                "Muestra la barra de métricas en pantalla durante la partida",
+        addSwitchRow(getString(R.string.perf_show_title),
+                getString(R.string.perf_show_desc),
                 mPrefs.getBoolean("fps_hud", true),
                 on -> mPrefs.edit().putBoolean("fps_hud", on).apply());
 
-        addChoiceRow("Estilo del medidor", "Nivel de detalle de la barra superior",
-                new String[] { "Solo FPS", "Estándar", "Detallado" },
+        addChoiceRow(getString(R.string.perf_style_title), getString(R.string.perf_style_desc),
+                new String[] {
+                    getString(R.string.perf_style_fps),
+                    getString(R.string.perf_style_std),
+                    getString(R.string.perf_style_det)
+                },
                 new String[] { "0", "1", "2" },
                 String.valueOf(Math.max(0, Math.min(2, mPrefs.getInt("perf_style", Dod3Activity.PERF_STYLE_BAR)))),
                 val -> mPrefs.edit().putInt("perf_style", Integer.parseInt(val)).apply());
 
-        addChoiceRow("Posición en pantalla", "Ubicación superior de la barra de rendimiento",
-                new String[] { "Izquierda", "Centro", "Derecha" },
+        addChoiceRow(getString(R.string.perf_pos_title), getString(R.string.perf_pos_desc),
+                new String[] {
+                    getString(R.string.perf_pos_left),
+                    getString(R.string.perf_pos_center),
+                    getString(R.string.perf_pos_right)
+                },
                 new String[] { "0", "1", "2" },
                 String.valueOf(Math.max(0, Math.min(2, mPrefs.getInt("perf_pos", Dod3Activity.PERF_POS_LEFT)))),
                 val -> mPrefs.edit().putInt("perf_pos", Integer.parseInt(val)).apply());
 
-        addChoiceRow("Tamaño de texto", "Escala tipográfica del medidor",
-                new String[] { "Pequeño", "Normal", "Grande" },
+        addChoiceRow(getString(R.string.perf_size_title), getString(R.string.perf_size_desc),
+                new String[] {
+                    getString(R.string.perf_size_small),
+                    getString(R.string.perf_size_normal),
+                    getString(R.string.perf_size_large)
+                },
                 new String[] { "0", "1", "2" },
                 String.valueOf(Math.max(0, Math.min(2, mPrefs.getInt("perf_size", 1)))),
                 val -> mPrefs.edit().putInt("perf_size", Integer.parseInt(val)).apply());
@@ -1667,7 +1723,7 @@ public class LauncherActivity extends Activity {
         int curPerfBg = Math.max(0, Math.min(100, mPrefs.getInt("perf_bg_opacity", 65)));
         LinearLayout perfOpCard = makeRowCard();
         TextView perfOpLbl = new TextView(this);
-        perfOpLbl.setText("Opacidad del fondo: " + curPerfBg + "%");
+        perfOpLbl.setText(getString(R.string.perf_bg_opacity, curPerfBg));
         perfOpLbl.setTextColor(COL_TEXT);
         perfOpLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         perfOpLbl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1679,7 +1735,7 @@ public class LauncherActivity extends Activity {
         perfOpBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 int v = Math.max(0, Math.min(100, Math.round(p / 5f) * 5));
-                perfOpLbl.setText("Opacidad del fondo: " + v + "%");
+                perfOpLbl.setText(getString(R.string.perf_bg_opacity, v));
                 mPrefs.edit().putInt("perf_bg_opacity", v).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -1690,14 +1746,14 @@ public class LauncherActivity extends Activity {
 
         LinearLayout metricsCard = makeRowCard();
         TextView metricsTitle = new TextView(this);
-        metricsTitle.setText("Métricas visibles");
+        metricsTitle.setText(R.string.perf_metrics_title);
         metricsTitle.setTextColor(COL_TEXT);
         metricsTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         metricsTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         metricsCard.addView(metricsTitle);
 
         TextView metricsDesc = new TextView(this);
-        metricsDesc.setText("Elementos incluidos en los modos Estándar y Detallado");
+        metricsDesc.setText(R.string.perf_metrics_desc);
         metricsDesc.setTextColor(COL_MUTED);
         metricsDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         metricsDesc.setPadding(0, dp(1), 0, dp(6));
@@ -1739,18 +1795,18 @@ public class LauncherActivity extends Activity {
     }
 
     private List<String> listConnectedControllers() {
-        return GamepadUtils.listConnectedControllers();
+        return GamepadUtils.listConnectedControllers(this);
     }
 
     private String resolveControllerPreviewStyle() {
-        String tpl = mPrefs.getString("pad_template", "auto");
-        if (tpl.equals("ps3") || tpl.equals("ps4") || tpl.equals("ps5")
+        String tpl = mPrefs.getString("pad_template", "actions");
+        if (tpl.equals("actions") || tpl.equals("ps3") || tpl.equals("ps4") || tpl.equals("ps5")
                 || tpl.equals("xbox") || tpl.equals("switch")) {
             return tpl;
         }
         String prompts = mIni.get("DOD3_PROMPTS", "").trim().toLowerCase();
-        if (prompts.equals("ps3") || prompts.equals("ps4") || prompts.equals("ps5")
-                || prompts.equals("xbox") || prompts.equals("switch")) {
+        if (prompts.equals("actions") || prompts.equals("ps3") || prompts.equals("ps4")
+                || prompts.equals("ps5") || prompts.equals("xbox") || prompts.equals("switch")) {
             return prompts;
         }
         return detectConnectedPadFamily();
@@ -1761,18 +1817,33 @@ public class LauncherActivity extends Activity {
         String style = resolveControllerPreviewStyle();
         mCtrlPreview.setStyle(style);
         if (mCtrlPreviewTitle != null) {
-            mCtrlPreviewTitle.setText("Plantilla y Mapa de Controles — "
-                    + ControllerPreviewView.friendlyStyleName(style));
+            mCtrlPreviewTitle.setText(getString(R.string.sys_preview_title,
+                    ControllerPreviewView.friendlyStyleName(this, style)));
         }
     }
 
     private void buildSystemTab() {
-        addSectionHeader("Sistema y Controles", "Mando Bluetooth/USB, plantillas visuales, idioma y motor Vulkan");
+        addSectionHeader(getString(R.string.sys_sec_title), getString(R.string.sys_sec_sub));
+
+        addChoiceRow(getString(R.string.sys_app_lang_title), getString(R.string.sys_app_lang_desc),
+                new String[] {
+                    getString(R.string.sys_app_lang_auto),
+                    getString(R.string.sys_app_lang_en),
+                    getString(R.string.sys_app_lang_es)
+                },
+                new String[] { LocaleHelper.LANG_AUTO, LocaleHelper.LANG_EN, LocaleHelper.LANG_ES },
+                LocaleHelper.getSavedLanguage(this),
+                val -> {
+                    if (!val.equals(LocaleHelper.getSavedLanguage(this))) {
+                        LocaleHelper.setSavedLanguage(this, val);
+                        recreate();
+                    }
+                });
 
         // Connected hardware controllers card
         LinearLayout hwCard = makeRowCard();
         TextView hwTitle = new TextView(this);
-        hwTitle.setText("Mando físico (Bluetooth / USB)");
+        hwTitle.setText(R.string.sys_hw_title);
         hwTitle.setTextColor(COL_TEXT);
         hwTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         hwTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1781,33 +1852,33 @@ public class LauncherActivity extends Activity {
 
         List<String> pads = listConnectedControllers();
         if (pads.isEmpty()) {
-            addStatusLine(hwCard, false, "Sin mando físico conectado",
-                    "Compatible con Xbox One/Series, DualShock 4, DualSense, Switch Pro y controles táctiles");
+            addStatusLine(hwCard, false, getString(R.string.sys_hw_none_title),
+                    getString(R.string.sys_hw_none_desc));
         } else {
             for (String p : pads) {
-                addStatusLine(hwCard, true, "Mando detectado (Jugador 1)", p);
+                addStatusLine(hwCard, true, getString(R.string.sys_hw_detected), p);
             }
         }
         mContentContainer.addView(hwCard);
 
-        addChoiceRow("Iconos de botones en pantalla", "Estilo de botones mostrados en HUD y tutoriales",
-                new String[] { "Auto", "PS3", "PS4", "PS5", "Xbox", "Switch" },
-                new String[] { "", "ps3", "ps4", "ps5", "xbox", "switch" },
+        addChoiceRow(getString(R.string.sys_prompts_title), getString(R.string.sys_prompts_desc),
+                new String[] { getString(R.string.opt_auto), getString(R.string.opt_action_icons), "PS3", "PS4", "PS5", "Xbox", "Switch" },
+                new String[] { "", "actions", "ps3", "ps4", "ps5", "xbox", "switch" },
                 mIni.get("DOD3_PROMPTS", ""),
                 val -> { mIni.set("DOD3_PROMPTS", val); updateControllerPreview(); });
 
-        addChoiceRow("Plantilla de control táctil", "Silueta y disposición del overlay táctil (simétrica PS o asimétrica Xbox/Switch)",
-                new String[] { "Seguir iconos", "PS3", "PS4", "PS5", "Xbox", "Switch" },
-                new String[] { "auto", "ps3", "ps4", "ps5", "xbox", "switch" },
-                mPrefs.getString("pad_template", "auto"),
+        addChoiceRow(getString(R.string.sys_pad_tpl_title), getString(R.string.sys_pad_tpl_desc),
+                new String[] { getString(R.string.opt_action_icons), getString(R.string.sys_pad_tpl_match), "PS3", "PS4", "PS5", "Xbox", "Switch" },
+                new String[] { "actions", "auto", "ps3", "ps4", "ps5", "xbox", "switch" },
+                mPrefs.getString("pad_template", "actions"),
                 val -> { mPrefs.edit().putString("pad_template", val).apply(); updateControllerPreview(); });
 
         // Visual controller template & button mapping preview card
         LinearLayout prevCard = makeRowCard();
         String initialStyle = resolveControllerPreviewStyle();
         mCtrlPreviewTitle = new TextView(this);
-        mCtrlPreviewTitle.setText("Plantilla y Mapa de Controles — "
-                + ControllerPreviewView.friendlyStyleName(initialStyle));
+        mCtrlPreviewTitle.setText(getString(R.string.sys_preview_title,
+                ControllerPreviewView.friendlyStyleName(this, initialStyle)));
         mCtrlPreviewTitle.setTextColor(COL_TEXT);
         mCtrlPreviewTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         mCtrlPreviewTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1820,14 +1891,14 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(180)));
         mContentContainer.addView(prevCard);
 
-        addSwitchRow("Mostrar controles táctiles al iniciar", "Se pueden ocultar en cualquier momento con el botón PAD",
+        addSwitchRow(getString(R.string.sys_pad_vis_title), getString(R.string.sys_pad_vis_desc),
                 mPrefs.getBoolean("pad_visible", true),
                 on -> mPrefs.edit().putBoolean("pad_visible", on).apply());
 
         int curAlpha = mPrefs.getInt("pad_opacity", 75);
         LinearLayout opRow = makeRowCard();
         TextView opLbl = new TextView(this);
-        opLbl.setText("Opacidad de controles táctiles: " + curAlpha + "%");
+        opLbl.setText(getString(R.string.sys_pad_opacity, curAlpha));
         opLbl.setTextColor(COL_TEXT);
         opLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         opLbl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -1839,7 +1910,7 @@ public class LauncherActivity extends Activity {
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 int v = p + 30;
-                opLbl.setText("Opacidad de controles táctiles: " + v + "%");
+                opLbl.setText(getString(R.string.sys_pad_opacity, v));
                 mPrefs.edit().putInt("pad_opacity", v).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -1848,46 +1919,71 @@ public class LauncherActivity extends Activity {
         opRow.addView(sb);
         mContentContainer.addView(opRow);
 
-        addChoiceRow("Velocidad de cámara", "Consola mantiene el giro consistente a 30 o 60 FPS",
-                new String[] { "Consola", "Original" },
+        LinearLayout customizeCard = makeRowCard();
+        TextView custTitle = new TextView(this);
+        custTitle.setText(R.string.sys_pad_customize_title);
+        custTitle.setTextColor(COL_TEXT);
+        custTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        custTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        customizeCard.addView(custTitle);
+
+        TextView custDesc = new TextView(this);
+        custDesc.setText(R.string.sys_pad_customize_desc);
+        custDesc.setTextColor(COL_MUTED);
+        custDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        custDesc.setPadding(0, dp(2), 0, dp(8));
+        customizeCard.addView(custDesc);
+
+        TextView btnCustomize = makeActionButton(getString(R.string.sys_pad_customize_btn));
+        btnCustomize.setOnClickListener(v -> {
+            Intent ed = new Intent(this, PadLayoutEditorActivity.class);
+            ed.putExtra("pad_template", mPrefs.getString("pad_template", "actions"));
+            ed.putExtra("pad_opacity", mPrefs.getInt("pad_opacity", 75));
+            startActivity(ed);
+        });
+        customizeCard.addView(btnCustomize);
+        mContentContainer.addView(customizeCard);
+
+        addChoiceRow(getString(R.string.sys_cam_title), getString(R.string.sys_cam_desc),
+                new String[] { getString(R.string.sys_cam_console), getString(R.string.opt_original) },
                 new String[] { "", "original" },
                 mIni.get("DOD3_CAMERA_SPEED", ""),
                 val -> mIni.set("DOD3_CAMERA_SPEED", val));
 
-        addChoiceRow("Idioma base del disco", "Textos y subtítulos base (la traducción opcional al Español se gestiona en Mods)",
-                new String[] { "Inglés", "Francés" },
+        addChoiceRow(getString(R.string.sys_disc_lang_title), getString(R.string.sys_disc_lang_desc),
+                new String[] { getString(R.string.sys_disc_lang_en), getString(R.string.sys_disc_lang_fr) },
                 new String[] { "", "fr" },
                 mIni.get("DOD3_LANGUAGE", ""),
                 val -> mIni.set("DOD3_LANGUAGE", val));
 
-        addSwitchRow("Saltar intros y logos", "Entra directo a la pantalla de título",
+        addSwitchRow(getString(R.string.sys_skip_intro_title), getString(R.string.sys_skip_intro_desc),
                 mIni.getBool("DOD3_SKIP_INTRO", true),
                 on -> mIni.set("DOD3_SKIP_INTRO", on ? "1" : "0"));
 
-        addSwitchRow("Notificaciones de trofeos", "Muestra avisos en la esquina superior derecha al ganar un trofeo",
+        addSwitchRow(getString(R.string.sys_trophies_title), getString(R.string.sys_trophies_desc),
                 mIni.getBool("DOD3_TROPHY_POPUPS", true),
                 on -> mIni.set("DOD3_TROPHY_POPUPS", on ? "" : "0"));
 
-        addSwitchRow("Omitir Occlusion Queries (Adreno)", "Elimina stalls de sincronización GPU en móviles (recomendado)",
+        addSwitchRow(getString(R.string.sys_occ_title), getString(R.string.sys_occ_desc),
                 mIni.getBool("RSX_SKIP_OCCLUSION", true),
                 on -> mIni.set("RSX_SKIP_OCCLUSION", on ? "1" : "0"));
 
         LinearLayout cacheCard = makeRowCard();
         TextView t = new TextView(this);
-        t.setText("Caché de shaders SPIR-V y pipelines Vulkan");
+        t.setText(R.string.sys_cache_title);
         t.setTextColor(COL_TEXT);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         cacheCard.addView(t);
 
         TextView d = new TextView(this);
-        d.setText("Los shaders SPIR-V optimizados y los pipelines Vulkan compilados se guardan en disco para acelerar los arranques.");
+        d.setText(R.string.sys_cache_desc);
         d.setTextColor(COL_MUTED);
         d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         d.setPadding(0, dp(2), 0, dp(8));
         cacheCard.addView(d);
 
-        TextView btnClear = makeActionButton("Limpiar caché SPIR-V / Vulkan");
+        TextView btnClear = makeActionButton(getString(R.string.sys_cache_btn));
         btnClear.setOnClickListener(v -> {
             File sc = new File(mBaseDir, "cache/spirv");
             int removed = 0;
@@ -1899,7 +1995,7 @@ public class LauncherActivity extends Activity {
             File vkTmp = new File(mBaseDir, "cache/vk_pipeline.bin.tmp");
             if (vkTmp.isFile()) vkTmp.delete();
             refreshStatusChips();
-            Toast.makeText(this, "Caché limpiada (" + removed + " archivos)", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.sys_cache_toast, removed), Toast.LENGTH_SHORT).show();
         });
         cacheCard.addView(btnClear);
         mContentContainer.addView(cacheCard);
@@ -1907,7 +2003,7 @@ public class LauncherActivity extends Activity {
 
     // ==================== TAB 2: MODS (OPTIONAL) ====================
     private void buildModsTab() {
-        addSectionHeader("Mods Opcionales", "Gestión, activación e instalación de mods (.pkg / .zip) como la Traducción al Español");
+        addSectionHeader(getString(R.string.mods_sec_title), getString(R.string.mods_sec_sub));
         if (!ensurePermissionCard()) return;
 
         ArchiveScan s = getScan();
@@ -1920,20 +2016,20 @@ public class LauncherActivity extends Activity {
         LinearLayout topLeft = new LinearLayout(this);
         topLeft.setOrientation(LinearLayout.VERTICAL);
         TextView tt = new TextView(this);
-        tt.setText("Carpeta de mods: /sdcard/Drakengard3/mods/");
+        tt.setText(R.string.mods_dir_title);
         tt.setTextColor(COL_TEXT);
         tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         topLeft.addView(tt);
 
         TextView td = new TextView(this);
-        td.setText("Cada archivo .pkg de depuración o .zip de cinemáticas en mods/ se monta al vuelo sin descomprimir.");
+        td.setText(R.string.mods_dir_desc);
         td.setTextColor(COL_MUTED);
         td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         topLeft.addView(td);
         topCard.addView(topLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnAddMod = makeAccentButton("＋ Instalar mod (.pkg / .zip)");
+        TextView btnAddMod = makeAccentButton(getString(R.string.mods_btn_install));
         btnAddMod.setOnClickListener(v -> openFilePicker(REQ_PICK_MOD));
         topCard.addView(btnAddMod);
         mContentContainer.addView(topCard);
@@ -1941,7 +2037,7 @@ public class LauncherActivity extends Activity {
         if (s.mods.isEmpty()) {
             LinearLayout empty = makeRowCard();
             TextView tv = new TextView(this);
-            tv.setText("No hay mods instalados.\nDisponible el botón \"＋ Instalar mod\" o copiar archivos .pkg/.zip en /sdcard/Drakengard3/mods/ (como la traducción opcional al Español).");
+            tv.setText(R.string.mods_empty);
             tv.setTextColor(COL_MUTED);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             empty.addView(tv);
@@ -1985,8 +2081,8 @@ public class LauncherActivity extends Activity {
 
         final TextView bOff = new TextView(this);
         final TextView bOn  = new TextView(this);
-        configureTogglePill(bOff, "Off", !m.enabled);
-        configureTogglePill(bOn, "On", m.enabled);
+        configureTogglePill(bOff, getString(R.string.opt_off), !m.enabled);
+        configureTogglePill(bOn, getString(R.string.opt_on), m.enabled);
 
         LinearLayout.LayoutParams pOffLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -2013,7 +2109,7 @@ public class LauncherActivity extends Activity {
         actions.addView(bOn, pOnLp);
 
         TextView bDel = new TextView(this);
-        bDel.setText("Eliminar");
+        bDel.setText(R.string.btn_delete);
         bDel.setTextColor(Color.rgb(255, 138, 128));
         bDel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         bDel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2028,27 +2124,27 @@ public class LauncherActivity extends Activity {
 
     private void confirmDeleteMod(final ModEntry m) {
         new AlertDialog.Builder(this)
-                .setTitle("Eliminar mod")
-                .setMessage("¿Eliminar el archivo \"" + m.file.getName() + "\" de /sdcard/Drakengard3/mods/?")
-                .setPositiveButton("Eliminar", (d, w) -> {
+                .setTitle(R.string.mods_del_title)
+                .setMessage(getString(R.string.mods_del_msg, m.file.getName()))
+                .setPositiveButton(R.string.btn_delete, (d, w) -> {
                     File flag = new File(mBaseDir, "cache/mods_off/" + m.file.getName() + ".off");
                     if (flag.exists()) flag.delete();
                     if (m.file.delete()) {
                         syncSpanishMenuLanguage();
                         refreshStatusChips();
                         selectTab(3);
-                        Toast.makeText(this, "Mod eliminado", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, getString(R.string.mods_del_ok), Toast.LENGTH_SHORT).show();
                     } else {
-                        Toast.makeText(this, "No se pudo eliminar " + m.file.getName(), Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, getString(R.string.mods_del_fail, m.file.getName()), Toast.LENGTH_SHORT).show();
                     }
                 })
-                .setNegativeButton("Cancelar", null)
+                .setNegativeButton(R.string.btn_cancel, null)
                 .show();
     }
 
     // ==================== TAB 3: GAME FILES & DLCs ====================
     private void buildFilesTab() {
-        addSectionHeader("Archivos del Juego", "Requisitos del proyecto (GitHub / Launcher PC): lectura directa sin descomprimir");
+        addSectionHeader(getString(R.string.files_sec_title), getString(R.string.files_sec_sub));
         if (!ensurePermissionCard()) return;
 
         ArchiveScan s = getScan();
@@ -2060,18 +2156,18 @@ public class LauncherActivity extends Activity {
         LinearLayout gLeft = new LinearLayout(this);
         gLeft.setOrientation(LinearLayout.VERTICAL);
         TextView gt = new TextView(this);
-        gt.setText("Guía de Instalación y Rutas");
+        gt.setText(R.string.files_guide_title);
         gt.setTextColor(COL_TEXT);
         gt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         gt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         gLeft.addView(gt);
         TextView gs = new TextView(this);
-        gs.setText("Asistente interactivo con las carpetas exactas para ISO, 1.01, DLCs y Mods.");
+        gs.setText(R.string.files_guide_desc);
         gs.setTextColor(COL_MUTED);
         gs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         gLeft.addView(gs);
         guideCard.addView(gLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView btnGuide = makeActionButton("Guía de instalación");
+        TextView btnGuide = makeActionButton(getString(R.string.files_btn_guide));
         btnGuide.setOnClickListener(v -> showSetupGuide(true));
         guideCard.addView(btnGuide);
         mContentContainer.addView(guideCard);
@@ -2080,7 +2176,7 @@ public class LauncherActivity extends Activity {
             LinearLayout warnCard = makeRowCard();
             warnCard.setBackground(makeRounded(Color.argb(170, 58, 38, 12), dp(10), COL_WARN));
             TextView wt = new TextView(this);
-            wt.setText("Archivos fuera de su ruta correspondiente");
+            wt.setText(R.string.misplaced_title);
             wt.setTextColor(COL_WARN);
             wt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             wt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2101,40 +2197,40 @@ public class LauncherActivity extends Activity {
         LinearLayout reqLeft = new LinearLayout(this);
         reqLeft.setOrientation(LinearLayout.VERTICAL);
         TextView rt = new TextView(this);
-        rt.setText("Archivos Requeridos (BLUS31197)");
+        rt.setText(R.string.files_req_title);
         rt.setTextColor(COL_TEXT);
         rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         rt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         reqLeft.addView(rt);
 
         TextView rs = new TextView(this);
-        rs.setText("Obligatorios para arrancar según README de dod3-recomp (región USA).");
+        rs.setText(R.string.files_req_desc);
         rs.setTextColor(COL_MUTED);
         rs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         reqLeft.addView(rs);
         reqHdr.addView(reqLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnAddBase = makeAccentButton("＋ Añadir ISO / 1.01");
+        TextView btnAddBase = makeAccentButton(getString(R.string.files_btn_add_base));
         btnAddBase.setOnClickListener(v -> openFilePicker(REQ_PICK_BASE));
         reqHdr.addView(btnAddBase);
         reqCard.addView(reqHdr);
 
         addStatusLine(reqCard, s.isoFile != null,
-                "Disco USA (.iso desencriptada BLUS31197)",
+                getString(R.string.files_iso_title),
                 s.isoFile != null ? (s.isoFile.getName() + " (" + formatBytes(s.isoFile.length()) + ")")
-                                  : "Falta — copiar el archivo .iso en /sdcard/Drakengard3/");
+                                  : getString(R.string.setup_s2_iso_missing));
 
         boolean updOk = (s.updatePkg != null || s.hasCachedEboot);
         addStatusLine(reqCard, updOk,
-                "Actualización oficial 1.01 (.pkg)",
+                getString(R.string.files_upd_title),
                 s.updatePkg != null ? (s.updatePkg.getName() + " (" + formatBytes(s.updatePkg.length()) + ")")
-                                    : (s.hasCachedEboot ? "EBOOT_101.ELF en caché (recomendado tener también el .pkg 1.01)"
-                                                        : "Falta UP0082-BLUS31197_00-DOD3PATCH0000000-A0101-V0101-PE.pkg"));
+                                    : (s.hasCachedEboot ? getString(R.string.files_upd_cached)
+                                                        : getString(R.string.files_upd_missing)));
 
         addStatusLine(reqCard, s.hasCachedEboot,
-                "Ejecutable descifrado (caché automática)",
+                getString(R.string.files_eboot_title),
                 s.hasCachedEboot ? ("EBOOT_101.ELF (" + formatBytes(new File(mBaseDir, "cache/EBOOT_101.ELF").length()) + ")")
-                                 : "Se extraerá automáticamente al primer inicio desde el .pkg 1.01");
+                                 : getString(R.string.files_eboot_pending));
 
         mContentContainer.addView(reqCard);
 
@@ -2147,27 +2243,27 @@ public class LauncherActivity extends Activity {
         LinearLayout dlcLeft = new LinearLayout(this);
         dlcLeft.setOrientation(LinearLayout.VERTICAL);
         TextView dt = new TextView(this);
-        dt.setText("DLCs Oficiales Opcionales (UP0082-NPUB31251)");
+        dt.setText(R.string.files_dlc_title);
         dt.setTextColor(COL_TEXT);
         dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         dt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         dlcLeft.addView(dt);
 
         TextView ds = new TextView(this);
-        ds.setText("Detectados en /sdcard/Drakengard3/dlc/: " + s.dlcs.size() + " / 20 packs (no requieren licencias RAP/EDAT)");
+        ds.setText(getString(R.string.files_dlc_desc, s.dlcs.size()));
         ds.setTextColor(s.dlcs.isEmpty() ? COL_MUTED : COL_OK);
         ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         ds.setPadding(0, dp(2), 0, dp(6));
         dlcLeft.addView(ds);
         dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btnAddDlc = makeActionButton("＋ Añadir DLC (.pkg)");
+        TextView btnAddDlc = makeActionButton(getString(R.string.files_btn_add_dlc));
         btnAddDlc.setOnClickListener(v -> openFilePicker(REQ_PICK_DLC));
         dlcHdr.addView(btnAddDlc);
         dlcCard.addView(dlcHdr);
 
         if (s.dlcs.isEmpty()) {
-            addInfoLine(dlcCard, "Estado", "Ningún DLC añadido todavía (prólogos, voces japonesas, trajes y música son opcionales)");
+            addInfoLine(dlcCard, getString(R.string.setup_s4_empty_label), getString(R.string.files_dlc_empty));
         } else {
             for (DlcEntry d : s.dlcs) {
                 addStatusLine(dlcCard, true, d.name, formatBytes(d.file.length()) + "  ·  " + d.file.getName());
@@ -2177,16 +2273,16 @@ public class LauncherActivity extends Activity {
 
         // 3. Local folders card
         LinearLayout dirsCard = makeRowCard();
-        addInfoLine(dirsCard, "Carpeta principal", mBaseDir.getAbsolutePath());
-        addInfoLine(dirsCard, "Partidas guardadas", new File(mBaseDir, "gamedata").getAbsolutePath());
-        addInfoLine(dirsCard, "Caché (EBOOT / SPIR-V / PSO)", new File(mBaseDir, "cache").getAbsolutePath());
-        addInfoLine(dirsCard, "Registros (.txt)", new File(mBaseDir, "logs").getAbsolutePath());
+        addInfoLine(dirsCard, getString(R.string.files_dir_main), mBaseDir.getAbsolutePath());
+        addInfoLine(dirsCard, getString(R.string.files_dir_saves), new File(mBaseDir, "gamedata").getAbsolutePath());
+        addInfoLine(dirsCard, getString(R.string.files_dir_cache), new File(mBaseDir, "cache").getAbsolutePath());
+        addInfoLine(dirsCard, getString(R.string.files_dir_logs), new File(mBaseDir, "logs").getAbsolutePath());
         mContentContainer.addView(dirsCard);
 
         // 4. Crash logs & diagnostic export card
         LinearLayout logCard = makeRowCard();
         TextView lt = new TextView(this);
-        lt.setText("Registros y diagnóstico");
+        lt.setText(R.string.files_logs_title);
         lt.setTextColor(COL_TEXT);
         lt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         lt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2195,9 +2291,7 @@ public class LauncherActivity extends Activity {
         String latestReport = CrashReporter.readLatestReport(this);
         boolean hasReport = latestReport != null && !latestReport.trim().isEmpty();
         TextView ls = new TextView(this);
-        ls.setText(hasReport
-                ? "Último informe disponible para copiar o exportar a /sdcard/Drakengard3/logs/."
-                : "Sin cierres inesperados registrados. Es posible exportar un diagnóstico actual en .txt.");
+        ls.setText(hasReport ? R.string.files_logs_has_report : R.string.files_logs_empty);
         ls.setTextColor(COL_MUTED);
         ls.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         ls.setPadding(0, dp(2), 0, dp(10));
@@ -2207,30 +2301,30 @@ public class LauncherActivity extends Activity {
         logBtns.setOrientation(LinearLayout.HORIZONTAL);
         logBtns.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView btnViewCrash = makeActionButton("Ver último error");
+        TextView btnViewCrash = makeActionButton(getString(R.string.files_btn_view_crash));
         ((LinearLayout.LayoutParams) btnViewCrash.getLayoutParams()).rightMargin = dp(8);
         btnViewCrash.setOnClickListener(v -> {
             String rep = CrashReporter.readLatestReport(this);
             if (rep == null || rep.trim().isEmpty()) {
-                Toast.makeText(this, "No hay cierres inesperados registrados.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.files_toast_no_crash), Toast.LENGTH_SHORT).show();
             } else {
                 showCrashReportDialog(rep, 0L, false);
             }
         });
         logBtns.addView(btnViewCrash);
 
-        TextView btnSaveDiag = makeAccentButton("Guardar registro (.txt)");
+        TextView btnSaveDiag = makeAccentButton(getString(R.string.files_btn_save_diag));
         btnSaveDiag.setOnClickListener(v -> {
-            Toast.makeText(this, "Recopilando registro de diagnóstico...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.files_toast_collecting), Toast.LENGTH_SHORT).show();
             mBgExec.execute(() -> {
                 String snap = CrashReporter.buildDiagnosticSnapshot(this, mBaseDir);
                 File saved = CrashReporter.saveReportToTxt(this, mBaseDir, snap, "diag");
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (saved != null) {
-                        Toast.makeText(this, "Guardado en:\n" + saved.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, getString(R.string.toast_saved_to, saved.getAbsolutePath()), Toast.LENGTH_LONG).show();
                     } else {
-                        Toast.makeText(this, "No se pudo guardar el archivo .txt.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, getString(R.string.files_toast_save_diag_fail), Toast.LENGTH_LONG).show();
                     }
                 });
             });
@@ -2244,20 +2338,20 @@ public class LauncherActivity extends Activity {
         if (hasStoragePermission()) return true;
         LinearLayout permCard = makeRowCard();
         TextView pt = new TextView(this);
-        pt.setText("Permiso de almacenamiento requerido");
+        pt.setText(R.string.perm_card_title);
         pt.setTextColor(COL_WARN);
         pt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         pt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         permCard.addView(pt);
 
         TextView pd = new TextView(this);
-        pd.setText("Se requiere permiso de acceso a todos los archivos en /sdcard/Drakengard3/.");
+        pd.setText(R.string.perm_card_desc);
         pd.setTextColor(COL_MUTED);
         pd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         pd.setPadding(0, dp(4), 0, dp(10));
         permCard.addView(pd);
 
-        TextView btnPerm = makeActionButton("Solicitar permiso de archivos");
+        TextView btnPerm = makeActionButton(getString(R.string.btn_request_perm));
         btnPerm.setOnClickListener(v -> requestStoragePermission());
         permCard.addView(btnPerm);
         mContentContainer.addView(permCard);
@@ -2266,25 +2360,25 @@ public class LauncherActivity extends Activity {
 
     // ==================== TAB 4: CHEATS ====================
     private void buildCheatsTab() {
-        addSectionHeader("Trucos (Cheats)", "Mismas opciones del launcher de PC (aplican al iniciar)");
+        addSectionHeader(getString(R.string.cheats_sec_title), getString(R.string.cheats_sec_sub));
 
-        addSwitchRow("Salud infinita", "Mantiene llena la salud de Zero y del dragón",
+        addSwitchRow(getString(R.string.cheat_health_title), getString(R.string.cheat_health_desc),
                 mIni.getBool("DOD3_CHEAT_HEALTH", false),
                 on -> mIni.set("DOD3_CHEAT_HEALTH", on ? "1" : ""));
 
-        addSwitchRow("Medidor Intoner lleno", "Llena la barra de sangre Intoner y la mantiene al máximo",
+        addSwitchRow(getString(R.string.cheat_intoner_title), getString(R.string.cheat_intoner_desc),
                 mIni.getBool("DOD3_CHEAT_INTONER", false),
                 on -> mIni.set("DOD3_CHEAT_INTONER", on ? "1" : ""));
 
-        addSwitchRow("Objetos infinitos", "Los objetos consumibles no se gastan al usarlos",
+        addSwitchRow(getString(R.string.cheat_items_title), getString(R.string.cheat_items_desc),
                 mIni.getBool("DOD3_CHEAT_ITEMS", false),
                 on -> mIni.set("DOD3_CHEAT_ITEMS", on ? "1" : ""));
 
-        addSwitchRow("Congelar temporizadores", "Los límites de tiempo en misiones no disminuyen",
+        addSwitchRow(getString(R.string.cheat_time_title), getString(R.string.cheat_time_desc),
                 mIni.getBool("DOD3_CHEAT_TIME", false),
                 on -> mIni.set("DOD3_CHEAT_TIME", on ? "1" : ""));
 
-        addSwitchRow("Auto-Play canción final (Rama D)", "Pulsa cada nota a tiempo automáticamente en la batalla final",
+        addSwitchRow(getString(R.string.cheat_song_title), getString(R.string.cheat_song_desc),
                 mIni.getBool("DOD3_SONG_AUTOPLAY", false),
                 on -> mIni.set("DOD3_SONG_AUTOPLAY", on ? "1" : ""));
     }
@@ -2292,7 +2386,7 @@ public class LauncherActivity extends Activity {
     // ==================== TAB 6: INFORMATION & CREDITS ====================
     private void buildInfoTab() {
         String ver = getAppVersion();
-        addSectionHeader("Información del Proyecto", "PDG3Android v" + ver + " · Proyect Drakengard 3 Android");
+        addSectionHeader(getString(R.string.info_sec_title), getString(R.string.info_sec_sub, ver));
 
         // 1. Project Showcase Banner & General App Info Card (above Zero)
         LinearLayout projectCard = new LinearLayout(this);
@@ -2353,7 +2447,7 @@ public class LauncherActivity extends Activity {
         projectCard.addView(titleBar);
 
         TextView projSub = new TextView(this);
-        projSub.setText("Proyect Drakengard 3 Android");
+        projSub.setText(R.string.info_project_sub);
         projSub.setTextColor(COL_ACCENT2);
         projSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         projSub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2361,7 +2455,7 @@ public class LauncherActivity extends Activity {
         projectCard.addView(projSub);
 
         TextView creatorLine = new TextView(this);
-        creatorLine.setText("xGowther2102 · Creador del Proyecto");
+        creatorLine.setText(R.string.info_creator_line);
         creatorLine.setTextColor(Color.rgb(242, 220, 224));
         creatorLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         creatorLine.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2369,7 +2463,7 @@ public class LauncherActivity extends Activity {
         projectCard.addView(creatorLine);
 
         TextView appDesc = new TextView(this);
-        appDesc.setText("Adaptación nativa de Drakengard 3 para Android mediante recompilación estática a ARM64 y renderizado Vulkan nativo. Incluye lectura directa de ISO, actualización, DLCs y mods desde almacenamiento local, perfiles gráficos configurables, controles táctiles y compatibilidad con mandos externos.");
+        appDesc.setText(R.string.info_app_desc);
         appDesc.setTextColor(Color.rgb(220, 218, 226));
         appDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         appDesc.setLineSpacing(dp(2), 1.0f);
@@ -2385,11 +2479,7 @@ public class LauncherActivity extends Activity {
         ibLp.bottomMargin = dp(10);
 
         TextView metaTv = new TextView(this);
-        metaTv.setText("• Proyecto: Proyect Drakengard 3 Android\n"
-                + "• Creador: xGowther2102\n"
-                + "• Versión: v" + ver + "\n"
-                + "• Paquete: " + getPackageName() + "\n"
-                + "• Motor y API: Recompilación estática ARM64 · Vulkan Nativo · SDL2");
+        metaTv.setText(getString(R.string.info_meta, ver, getPackageName()));
         metaTv.setTextColor(Color.rgb(208, 206, 216));
         metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         metaTv.setLineSpacing(dp(2), 1.0f);
@@ -2398,7 +2488,11 @@ public class LauncherActivity extends Activity {
 
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] tags = { "Vulkan Nativo", "ARM64 Nativo", "ISO / PKG Directo" };
+        String[] tags = {
+            getString(R.string.info_tag_vulkan),
+            getString(R.string.info_tag_arm64),
+            getString(R.string.info_tag_vfs)
+        };
         for (int i = 0; i < tags.length; i++) {
             TextView ch = new TextView(this);
             ch.setText(tags[i]);
@@ -2435,7 +2529,7 @@ public class LauncherActivity extends Activity {
         zLeft.setOrientation(LinearLayout.VERTICAL);
 
         TextView heroRole = new TextView(this);
-        heroRole.setText("PROTAGONISTA · ZERO");
+        heroRole.setText(R.string.info_zero_role);
         heroRole.setTextColor(COL_ACCENT2);
         heroRole.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         heroRole.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2450,14 +2544,14 @@ public class LauncherActivity extends Activity {
         zLeft.addView(heroName);
 
         TextView heroSub = new TextView(this);
-        heroSub.setText("Intoner · Portadora de la Flor Blanca");
+        heroSub.setText(R.string.info_zero_sub);
         heroSub.setTextColor(COL_MUTED);
         heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         heroSub.setPadding(0, 0, 0, dp(6));
         zLeft.addView(heroSub);
 
         TextView zeroBio = new TextView(this);
-        zeroBio.setText("Zero es la protagonista central de Drakengard 3: una Intoner marcada por una flor blanca en su ojo derecho, cuya travesía y combates junto al dragón Mikhail dan origen al conflicto de toda la historia. Esta adaptación preserva su campaña principal, prólogos DLC y voces originales de forma nativa en Android.");
+        zeroBio.setText(R.string.info_zero_bio);
         zeroBio.setTextColor(Color.rgb(220, 218, 226));
         zeroBio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         zeroBio.setLineSpacing(dp(2), 1.0f);
@@ -2489,14 +2583,14 @@ public class LauncherActivity extends Activity {
         // 2b. GitHub Releases update checker card (below Zero)
         LinearLayout updCard = makeRowCard();
         TextView ut = new TextView(this);
-        ut.setText("Actualizaciones (GitHub Releases)");
+        ut.setText(R.string.upd_card_title);
         ut.setTextColor(COL_TEXT);
         ut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         ut.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         updCard.addView(ut);
 
         TextView uVer = new TextView(this);
-        uVer.setText("Versión instalada: v" + ver);
+        uVer.setText(getString(R.string.upd_installed_ver, ver));
         uVer.setTextColor(COL_MUTED);
         uVer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         uVer.setPadding(0, dp(2), 0, dp(4));
@@ -2504,22 +2598,22 @@ public class LauncherActivity extends Activity {
 
         TextView uStatus = new TextView(this);
         if (mUpdateChecking) {
-            uStatus.setText("Comprobando última versión en GitHub...");
+            uStatus.setText(R.string.upd_checking);
             uStatus.setTextColor(COL_MUTED);
         } else if (mLastUpdateResult != null && mLastUpdateResult.ok) {
             if (mLastUpdateResult.updateAvailable) {
-                uStatus.setText("✓ Nueva versión disponible: " + mLastUpdateResult.latestTag
-                        + " (" + mLastUpdateResult.releaseTitle + ")");
+                uStatus.setText(getString(R.string.upd_available,
+                        mLastUpdateResult.latestTag, mLastUpdateResult.releaseTitle));
                 uStatus.setTextColor(COL_OK);
             } else {
-                uStatus.setText("✓ Aplicación al día (última en GitHub: " + mLastUpdateResult.latestTag + ")");
+                uStatus.setText(getString(R.string.upd_up_to_date, mLastUpdateResult.latestTag));
                 uStatus.setTextColor(COL_OK);
             }
         } else if (mLastUpdateResult != null && !mLastUpdateResult.errorMsg.isEmpty()) {
             uStatus.setText("• " + mLastUpdateResult.errorMsg);
             uStatus.setTextColor(COL_WARN);
         } else {
-            uStatus.setText("Comprobar si existe una versión más reciente en GitHub Releases.");
+            uStatus.setText(R.string.upd_prompt);
             uStatus.setTextColor(COL_MUTED);
         }
         uStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -2531,7 +2625,7 @@ public class LauncherActivity extends Activity {
             if (!rawNotes.isEmpty()) {
                 String preview = rawNotes.replaceAll("\\s+", " ");
                 TextView uNotesPreview = new TextView(this);
-                uNotesPreview.setText("Qué hay de nuevo: " + preview);
+                uNotesPreview.setText(getString(R.string.upd_whats_new_prefix, preview));
                 uNotesPreview.setTextColor(COL_TEXT);
                 uNotesPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                 uNotesPreview.setMaxLines(2);
@@ -2549,7 +2643,7 @@ public class LauncherActivity extends Activity {
         arLp.bottomMargin = dp(10);
 
         TextView autoLbl = new TextView(this);
-        autoLbl.setText("Buscar actualizaciones automáticamente al iniciar");
+        autoLbl.setText(R.string.upd_auto_check);
         autoLbl.setTextColor(COL_TEXT);
         autoLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         autoRow.addView(autoLbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -2557,8 +2651,8 @@ public class LauncherActivity extends Activity {
         boolean autoOn = mPrefs.getBoolean("auto_update_check", true);
         final TextView bAutoOff = new TextView(this);
         final TextView bAutoOn  = new TextView(this);
-        configureTogglePill(bAutoOff, "Off", !autoOn);
-        configureTogglePill(bAutoOn, "On", autoOn);
+        configureTogglePill(bAutoOff, getString(R.string.opt_off), !autoOn);
+        configureTogglePill(bAutoOn, getString(R.string.opt_on), autoOn);
         LinearLayout.LayoutParams aoLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         aoLp.rightMargin = dp(6);
@@ -2583,7 +2677,8 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         r1Lp.bottomMargin = dp(8);
 
-        TextView btnCheckUpd = makeActionButton(mUpdateChecking ? "Comprobando..." : "Buscar actualización");
+        TextView btnCheckUpd = makeActionButton(getString(
+                mUpdateChecking ? R.string.upd_btn_checking : R.string.upd_btn_check));
         btnCheckUpd.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnCheckUpd.getLayoutParams()).rightMargin = dp(8);
         btnCheckUpd.setOnClickListener(v -> checkUpdatesAsync(true));
@@ -2592,8 +2687,8 @@ public class LauncherActivity extends Activity {
         if (mLastUpdateResult != null && mLastUpdateResult.ok && mLastUpdateResult.updateAvailable) {
             final UpdateChecker.Result updRes = mLastUpdateResult;
             TextView btnDl = makeAccentButton(updRes.hasApkAsset
-                    ? "Descargar e instalar"
-                    : "Descargar " + updRes.latestTag);
+                    ? getString(R.string.upd_btn_dl_install)
+                    : getString(R.string.upd_btn_dl_tag, updRes.latestTag));
             btnDl.setSingleLine(true);
             btnDl.setOnClickListener(v -> startApkDownloadAndInstall(updRes));
             updRow1.addView(btnDl);
@@ -2606,14 +2701,14 @@ public class LauncherActivity extends Activity {
 
         if (mLastUpdateResult != null && mLastUpdateResult.ok) {
             final UpdateChecker.Result notesRes = mLastUpdateResult;
-            TextView btnNotes = makeActionButton("Qué hay de nuevo");
+            TextView btnNotes = makeActionButton(getString(R.string.upd_btn_whats_new));
             btnNotes.setSingleLine(true);
             ((LinearLayout.LayoutParams) btnNotes.getLayoutParams()).rightMargin = dp(8);
             btnNotes.setOnClickListener(v -> showReleaseNotesDialog(notesRes));
             updRow2.addView(btnNotes);
         }
 
-        TextView btnRel = makeActionButton("Abrir Releases");
+        TextView btnRel = makeActionButton(getString(R.string.upd_btn_open_releases));
         btnRel.setSingleLine(true);
         btnRel.setOnClickListener(v -> {
             String page = (mLastUpdateResult != null && !mLastUpdateResult.pageUrl.isEmpty())
@@ -2631,27 +2726,23 @@ public class LauncherActivity extends Activity {
         // 3. General architecture card
         LinearLayout genCard = makeRowCard();
         TextView gt = new TextView(this);
-        gt.setText("Arquitectura y componentes generales");
+        gt.setText(R.string.arch_card_title);
         gt.setTextColor(COL_TEXT);
         gt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         gt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         gt.setPadding(0, 0, 0, dp(4));
         genCard.addView(gt);
 
-        addStatusLine(genCard, true, "Recompilación estática PPU / SPU a ARM64",
-                "Traducción de ejecutables PS3 a C++ nativo ejecutado directamente sobre la CPU sin interpretación JIT");
-        addStatusLine(genCard, true, "Renderizado Vulkan Nativo + SPIR-V + PSO Cache",
-                "Compilación en caché persistente, caché de Descriptor Sets por cuadro y shaders de post-procesado");
-        addStatusLine(genCard, true, "Sistema de archivos virtual directo (VFS)",
-                "Lectura al vuelo desde ISO desencriptada, Update 1.01, DLCs .pkg y mods .pkg/.zip en /sdcard/Drakengard3/");
-        addStatusLine(genCard, true, "Entrada híbrida SDL2 + plantillas táctiles",
-                "Compatibilidad con mandos Bluetooth/USB mediante gamecontrollerdb.txt y superposición táctil adaptativa");
+        addStatusLine(genCard, true, getString(R.string.arch_recomp_t), getString(R.string.arch_recomp_d));
+        addStatusLine(genCard, true, getString(R.string.arch_vk_t), getString(R.string.arch_vk_d));
+        addStatusLine(genCard, true, getString(R.string.arch_vfs_t), getString(R.string.arch_vfs_d));
+        addStatusLine(genCard, true, getString(R.string.arch_input_t), getString(R.string.arch_input_d));
         mContentContainer.addView(genCard);
 
         // 3. Main repository & dependency repositories
         LinearLayout repoCard = makeRowCard();
         TextView rt = new TextView(this);
-        rt.setText("Repositorios y créditos técnicos");
+        rt.setText(R.string.repo_card_title);
         rt.setTextColor(COL_TEXT);
         rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         rt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2659,35 +2750,27 @@ public class LauncherActivity extends Activity {
         repoCard.addView(rt);
 
         TextView rs = new TextView(this);
-        rs.setText("Proyecto principal de recompilación y dependencias de código abierto (pulsar para abrir enlace)");
+        rs.setText(R.string.repo_card_sub);
         rs.setTextColor(COL_MUTED);
         rs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         rs.setPadding(0, 0, 0, dp(8));
         repoCard.addView(rs);
 
-        addRepoRow(repoCard, "dod3-recomp (Repositorio principal)",
-                "Lifting estático de Drakengard 3, parches del motor Unreal Engine 3 y launcher base",
+        addRepoRow(repoCard, getString(R.string.repo_dod3_t), getString(R.string.repo_dod3_d),
                 "https://github.com/soyjxck/dod3-recomp", true);
-        addRepoRow(repoCard, "ps3recomp (Fork principal del runtime)",
-                "Implementación HLE de syscalls LV2, VFS virtual, audio y backend Vulkan/SPIR-V",
+        addRepoRow(repoCard, getString(R.string.repo_ps3fork_t), getString(R.string.repo_ps3fork_d),
                 "https://github.com/soyjxck/ps3recomp", false);
-        addRepoRow(repoCard, "ps3recomp (Proyecto original)",
-                "Arquitectura base del recompilador estático de PlayStation 3 (sp00nznet)",
+        addRepoRow(repoCard, getString(R.string.repo_ps3orig_t), getString(R.string.repo_ps3orig_d),
                 "https://github.com/sp00nznet/ps3recomp", false);
-        addRepoRow(repoCard, "SDL2 & SDL_GameControllerDB",
-                "Capa multimedia Android y mapeos comunitarios de mandos Xbox, PlayStation y Switch",
+        addRepoRow(repoCard, "SDL2 & SDL_GameControllerDB", getString(R.string.repo_sdl_d),
                 "https://github.com/libsdl-org/SDL", false);
-        addRepoRow(repoCard, "SDL_GameControllerDB",
-                "Base de definiciones para controles DirectInput / Bluetooth en Android",
+        addRepoRow(repoCard, "SDL_GameControllerDB", getString(R.string.repo_gcdb_d),
                 "https://github.com/mdqinc/SDL_GameControllerDB", false);
-        addRepoRow(repoCard, "glslang · SPIRV-Tools · SPIRV-Cross",
-                "Traducción de shaders RSX/HLSL a bytecode SPIR-V para Vulkan",
+        addRepoRow(repoCard, "glslang · SPIRV-Tools · SPIRV-Cross", getString(R.string.repo_glsl_d),
                 "https://github.com/KhronosGroup/glslang", false);
-        addRepoRow(repoCard, "ps3libraries",
-                "Referencia de librerías y utilidades del ecosistema homebrew PS3",
+        addRepoRow(repoCard, "ps3libraries", getString(R.string.repo_ps3lib_d),
                 "https://github.com/ps3dev/ps3libraries", false);
-        addRepoRow(repoCard, "zlib & minimp3",
-                "Descompresión nativa EdgeZlib y decodificación de pistas de audio MP3",
+        addRepoRow(repoCard, "zlib & minimp3", getString(R.string.repo_zlib_d),
                 "https://github.com/lieff/minimp3", false);
 
         mContentContainer.addView(repoCard);
@@ -2734,7 +2817,7 @@ public class LauncherActivity extends Activity {
         row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView badge = new TextView(this);
-        badge.setText(primary ? "PRINCIPAL" : "ABRIR ↗");
+        badge.setText(primary ? R.string.repo_badge_primary : R.string.repo_badge_open);
         badge.setTextColor(Color.WHITE);
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         badge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -2778,19 +2861,19 @@ public class LauncherActivity extends Activity {
         final String fname = queryDisplayName(uri);
         final String lower = fname.toLowerCase();
         if (requestCode == REQ_PICK_BASE && !lower.endsWith(".iso") && !lower.endsWith(".pkg")) {
-            Toast.makeText(this, "Para la base solo se admiten archivos .iso o .pkg (Update 1.01).", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.picker_err_base), Toast.LENGTH_LONG).show();
             return;
         }
         if (requestCode == REQ_PICK_DLC && !lower.endsWith(".pkg")) {
-            Toast.makeText(this, "Los DLCs oficiales deben estar en formato .pkg.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.picker_err_dlc), Toast.LENGTH_LONG).show();
             return;
         }
         if (requestCode == REQ_PICK_MOD && !lower.endsWith(".pkg") && !lower.endsWith(".zip")) {
-            Toast.makeText(this, "Los mods solo se admiten en formato .pkg o .zip.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.picker_err_mod), Toast.LENGTH_LONG).show();
             return;
         }
 
-        Toast.makeText(this, "Copiando " + fname + " en " + destDir.getName() + "/...", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, getString(R.string.picker_copying, fname, destDir.getName()), Toast.LENGTH_LONG).show();
 
         mBgExec.execute(() -> {
             boolean ok = false;
@@ -2812,7 +2895,7 @@ public class LauncherActivity extends Activity {
                     PkgMeta meta = readPkgMeta(tmp);
                     if (!meta.valid) {
                         ok = false;
-                        errMsg = "El archivo seleccionado no es un paquete PS3 (.pkg) válido.";
+                        errMsg = getString(R.string.picker_invalid_pkg);
                     }
                 }
                 if (ok) {
@@ -2838,9 +2921,9 @@ public class LauncherActivity extends Activity {
                             selectTab(mActiveTab);
                         }
                     });
-                    Toast.makeText(this, "Instalado: " + fname, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, getString(R.string.picker_installed, fname), Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(this, failReason != null ? failReason : ("Error al copiar " + fname), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, failReason != null ? failReason : getString(R.string.picker_copy_err, fname), Toast.LENGTH_LONG).show();
                 }
             });
         });
@@ -2853,18 +2936,34 @@ public class LauncherActivity extends Activity {
         } catch (Exception ignored) {}
         if (name == null || name.isEmpty()) {
             String p = uri.getLastPathSegment();
-            name = (p != null && !p.isEmpty()) ? new File(p).getName() : "archivo.pkg";
+            name = (p != null && !p.isEmpty()) ? new File(p).getName() : getString(R.string.picker_fallback_filename);
         }
         return name.replaceAll("[/\\\\]", "_");
     }
 
     // ==================== UI HELPERS ====================
+    private static void applyLauncherFont(View root) {
+        if (root instanceof TextView) {
+            TextView tv = (TextView) root;
+            Typeface cur = tv.getTypeface();
+            if (cur != Typeface.MONOSPACE) {
+                int style = (cur != null && cur.isBold()) ? Typeface.BOLD : Typeface.NORMAL;
+                tv.setTypeface(Typeface.SERIF, style);
+            }
+        } else if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                applyLauncherFont(vg.getChildAt(i));
+            }
+        }
+    }
+
     private void addSectionHeader(String title, String sub) {
         TextView tv = new TextView(this);
         tv.setText(title);
         tv.setTextColor(COL_TEXT);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
         mContentContainer.addView(tv);
 
         TextView ts = new TextView(this);
@@ -2924,7 +3023,10 @@ public class LauncherActivity extends Activity {
             pills.addView(p, plp);
             btns[i] = p;
         }
-        card.addView(pills);
+        HorizontalScrollView pillsScroll = new HorizontalScrollView(this);
+        pillsScroll.setHorizontalScrollBarEnabled(false);
+        pillsScroll.addView(pills);
+        card.addView(pillsScroll);
         mContentContainer.addView(card);
     }
 
@@ -2973,8 +3075,8 @@ public class LauncherActivity extends Activity {
         toggleBox.setOrientation(LinearLayout.HORIZONTAL);
         final TextView bOff = new TextView(this);
         final TextView bOn  = new TextView(this);
-        configureTogglePill(bOff, "Off", !initial);
-        configureTogglePill(bOn, "On", initial);
+        configureTogglePill(bOff, getString(R.string.opt_off), !initial);
+        configureTogglePill(bOn, getString(R.string.opt_on), initial);
 
         LinearLayout.LayoutParams pOffLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -3090,7 +3192,7 @@ public class LauncherActivity extends Activity {
         if (manual && mActiveTab == 6) selectTab(6);
         final String curVer = getAppVersion();
         mNetExec.execute(() -> {
-            UpdateChecker.Result res = UpdateChecker.checkLatest(curVer);
+            UpdateChecker.Result res = UpdateChecker.checkLatest(this, curVer);
             mLastUpdateResult = res;
             mUpdateChecking = false;
             if (res.ok) {
@@ -3105,7 +3207,7 @@ public class LauncherActivity extends Activity {
                     }
                 } else if (manual && res.ok) {
                     Toast.makeText(this,
-                            "La versión v" + curVer + " está al día (GitHub: " + res.latestTag + ").",
+                            getString(R.string.upd_toast_up_to_date, curVer, res.latestTag),
                             Toast.LENGTH_SHORT).show();
                 } else if (manual && !res.errorMsg.isEmpty()) {
                     Toast.makeText(this, res.errorMsg, Toast.LENGTH_LONG).show();
@@ -3124,14 +3226,14 @@ public class LauncherActivity extends Activity {
         box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
 
         TextView title = new TextView(this);
-        title.setText("Nueva versión disponible");
+        title.setText(R.string.upd_dlg_title);
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         box.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Instalada: v" + getAppVersion() + "  →  Disponible: " + res.latestTag);
+        sub.setText(getString(R.string.upd_dlg_sub, getAppVersion(), res.latestTag));
         sub.setTextColor(COL_TEXT);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         sub.setPadding(0, dp(4), 0, dp(6));
@@ -3142,11 +3244,11 @@ public class LauncherActivity extends Activity {
             notes = notes.substring(0, 4000).trim() + "...";
         }
         if (notes.isEmpty()) {
-            notes = "Sin notas de versión publicadas en GitHub Releases.";
+            notes = getString(R.string.upd_dlg_no_notes);
         }
 
         TextView notesHdr = new TextView(this);
-        notesHdr.setText("Qué hay de nuevo:");
+        notesHdr.setText(R.string.upd_dlg_whats_new_hdr);
         notesHdr.setTextColor(COL_TEXT);
         notesHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         notesHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -3168,7 +3270,7 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView hint = new TextView(this);
-        hint.setText("Si se cancela, la actualización seguirá disponible en la pestaña Información.");
+        hint.setText(R.string.upd_dlg_later_hint);
         hint.setTextColor(COL_MUTED);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         hint.setPadding(0, dp(6), 0, dp(10));
@@ -3178,12 +3280,13 @@ public class LauncherActivity extends Activity {
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.END);
 
-        TextView btnLater = makeActionButton("Más tarde");
+        TextView btnLater = makeActionButton(getString(R.string.upd_btn_later));
         btnLater.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnLater.getLayoutParams()).rightMargin = dp(8);
         btns.addView(btnLater);
 
-        TextView btnInstall = makeAccentButton(res.hasApkAsset ? "Descargar e instalar" : "Abrir Releases");
+        TextView btnInstall = makeAccentButton(getString(
+                res.hasApkAsset ? R.string.upd_btn_dl_install : R.string.upd_btn_open_releases));
         btnInstall.setSingleLine(true);
         btns.addView(btnInstall);
         box.addView(btns);
@@ -3191,6 +3294,7 @@ public class LauncherActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box)
                 .create();
+        applyLauncherFont(box);
         btnLater.setOnClickListener(v -> dialog.dismiss());
         btnInstall.setOnClickListener(v -> {
             dialog.dismiss();
@@ -3216,7 +3320,7 @@ public class LauncherActivity extends Activity {
         box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
 
         TextView title = new TextView(this);
-        title.setText("Qué hay de nuevo · " + res.latestTag);
+        title.setText(getString(R.string.upd_notes_title, res.latestTag));
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
@@ -3231,7 +3335,7 @@ public class LauncherActivity extends Activity {
             box.addView(sub);
         } else {
             TextView spacer = new TextView(this);
-            spacer.setText("Notas de lanzamiento publicadas en GitHub Releases");
+            spacer.setText(R.string.upd_notes_sub_default);
             spacer.setTextColor(COL_MUTED);
             spacer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             spacer.setPadding(0, dp(3), 0, dp(8));
@@ -3243,7 +3347,7 @@ public class LauncherActivity extends Activity {
             notes = notes.substring(0, 4000).trim() + "...";
         }
         if (notes.isEmpty()) {
-            notes = "Sin notas de versión publicadas en GitHub Releases.";
+            notes = getString(R.string.upd_dlg_no_notes);
         }
 
         ScrollView sc = new ScrollView(this);
@@ -3267,18 +3371,20 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnBarLp.topMargin = dp(10);
 
-        TextView btnClose = makeActionButton("Cerrar");
+        TextView btnClose = makeActionButton(getString(R.string.btn_close));
         btnClose.setSingleLine(true);
         btns.addView(btnClose);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box)
                 .create();
+        applyLauncherFont(box);
         btnClose.setOnClickListener(v -> dialog.dismiss());
 
         if (res.updateAvailable) {
             ((LinearLayout.LayoutParams) btnClose.getLayoutParams()).rightMargin = dp(8);
-            TextView btnInstall = makeAccentButton(res.hasApkAsset ? "Descargar e instalar" : "Abrir Releases");
+            TextView btnInstall = makeAccentButton(getString(
+                    res.hasApkAsset ? R.string.upd_btn_dl_install : R.string.upd_btn_open_releases));
             btnInstall.setSingleLine(true);
             btnInstall.setOnClickListener(v -> {
                 dialog.dismiss();
@@ -3326,7 +3432,7 @@ public class LauncherActivity extends Activity {
         box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
 
         TextView title = new TextView(this);
-        title.setText("Descargando actualización");
+        title.setText(R.string.upd_dl_title);
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
@@ -3349,7 +3455,7 @@ public class LauncherActivity extends Activity {
         box.addView(bar, barLp);
 
         TextView progressTv = new TextView(this);
-        progressTv.setText("Conectando con GitHub...");
+        progressTv.setText(R.string.upd_dl_connecting);
         progressTv.setTextColor(COL_TEXT);
         progressTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         progressTv.setPadding(0, 0, 0, dp(10));
@@ -3358,7 +3464,7 @@ public class LauncherActivity extends Activity {
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setGravity(Gravity.END);
-        TextView btnCancel = makeActionButton("Cancelar");
+        TextView btnCancel = makeActionButton(getString(R.string.btn_cancel));
         btnCancel.setSingleLine(true);
         btns.addView(btnCancel);
         box.addView(btns);
@@ -3367,11 +3473,12 @@ public class LauncherActivity extends Activity {
                 .setView(box)
                 .setCancelable(false)
                 .create();
+        applyLauncherFont(box);
         dlg.setCanceledOnTouchOutside(false);
         btnCancel.setOnClickListener(v -> {
             mUpdateDownloadCancelled = true;
             btnCancel.setEnabled(false);
-            progressTv.setText("Cancelando descarga...");
+            progressTv.setText(R.string.upd_dl_cancelling);
         });
         dlg.show();
         if (dlg.getWindow() != null) {
@@ -3384,7 +3491,7 @@ public class LauncherActivity extends Activity {
         final File destFile = new File(ApkFileProvider.getUpdatesDir(this), safeName);
         mNetExec.execute(() -> {
             try {
-                File downloaded = UpdateChecker.downloadApk(res.downloadUrl, destFile, new UpdateChecker.DownloadListener() {
+                File downloaded = UpdateChecker.downloadApk(this, res.downloadUrl, destFile, new UpdateChecker.DownloadListener() {
                     @Override
                     public void onProgress(long downloadedBytes, long totalBytes) {
                         runOnUiThread(() -> {
@@ -3398,7 +3505,7 @@ public class LauncherActivity extends Activity {
                                 progressTv.setText(String.format(Locale.US, "%.1f MB / %.1f MB (%d%%)", dlMb, totMb, pct));
                             } else {
                                 bar.setIndeterminate(true);
-                                progressTv.setText(String.format(Locale.US, "%.1f MB descargados...", dlMb));
+                                progressTv.setText(getString(R.string.upd_dl_mb_progress, dlMb));
                             }
                         });
                     }
@@ -3412,7 +3519,7 @@ public class LauncherActivity extends Activity {
                     if (dlg.isShowing()) dlg.dismiss();
                     if (isFinishing() || isDestroyed()) return;
                     if (downloaded == null || mUpdateDownloadCancelled) {
-                        Toast.makeText(this, "Descarga cancelada. Disponible en la pestaña Información.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, getString(R.string.upd_dl_cancelled_toast), Toast.LENGTH_SHORT).show();
                         return;
                     }
                     installDownloadedApk(downloaded);
@@ -3422,8 +3529,8 @@ public class LauncherActivity extends Activity {
                     if (dlg.isShowing()) dlg.dismiss();
                     if (isFinishing() || isDestroyed()) return;
                     String msg = (e.getMessage() != null && !e.getMessage().isEmpty())
-                            ? e.getMessage() : "Error al descargar la actualización.";
-                    Toast.makeText(this, "Error al descargar: " + msg, Toast.LENGTH_LONG).show();
+                            ? e.getMessage() : getString(R.string.upd_dl_error_default);
+                    Toast.makeText(this, getString(R.string.upd_dl_error_toast, msg), Toast.LENGTH_LONG).show();
                 });
             }
         });
@@ -3431,13 +3538,13 @@ public class LauncherActivity extends Activity {
 
     private void installDownloadedApk(File apkFile) {
         if (apkFile == null || !apkFile.isFile()) {
-            Toast.makeText(this, "Archivo APK no encontrado.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.upd_apk_missing), Toast.LENGTH_SHORT).show();
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
             mPendingInstallApk = apkFile;
             Toast.makeText(this,
-                    "Habilitar permiso de instalación para PDG3Android y volver atrás para continuar.",
+                    getString(R.string.upd_apk_perm_toast),
                     Toast.LENGTH_LONG).show();
             try {
                 Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -3445,7 +3552,7 @@ public class LauncherActivity extends Activity {
                 startActivity(permIntent);
             } catch (Exception e) {
                 mPendingInstallApk = null;
-                Toast.makeText(this, "No se pudo abrir ajustes de instalación.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, getString(R.string.upd_apk_perm_open_err), Toast.LENGTH_LONG).show();
             }
             return;
         }
@@ -3460,7 +3567,7 @@ public class LauncherActivity extends Activity {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         } catch (Exception e) {
-            Toast.makeText(this, "No se pudo iniciar el instalador de Android.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.upd_apk_installer_err), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -3485,16 +3592,14 @@ public class LauncherActivity extends Activity {
         box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
 
         TextView title = new TextView(this);
-        title.setText(requireAck ? "Cierre inesperado detectado" : "Informe de error y diagnóstico");
+        title.setText(requireAck ? R.string.crash_dlg_title_ack : R.string.crash_dlg_title_diag);
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         box.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText(requireAck
-                ? "La ejecución anterior finalizó de forma repentina. Es posible copiar el informe o guardarlo en .txt."
-                : "Detalle registrado en la última incidencia capturada.");
+        sub.setText(requireAck ? R.string.crash_dlg_sub_ack : R.string.crash_dlg_sub_diag);
         sub.setTextColor(COL_MUTED);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         sub.setPadding(0, dp(3), 0, dp(10));
@@ -3522,19 +3627,19 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnBarLp.topMargin = dp(10);
 
-        TextView btnCopy = makeActionButton("Copiar error");
+        TextView btnCopy = makeActionButton(getString(R.string.crash_btn_copy));
         btnCopy.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnCopy.getLayoutParams()).rightMargin = dp(8);
         btnCopy.setOnClickListener(v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("PDG3Android Error", report));
-                Toast.makeText(this, "Error copiado al portapapeles.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.crash_toast_copied), Toast.LENGTH_SHORT).show();
             }
         });
         btns.addView(btnCopy);
 
-        TextView btnSave = makeActionButton("Guardar en .txt");
+        TextView btnSave = makeActionButton(getString(R.string.crash_btn_save));
         btnSave.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnSave.getLayoutParams()).rightMargin = dp(8);
         btnSave.setOnClickListener(v -> mBgExec.execute(() -> {
@@ -3542,15 +3647,15 @@ public class LauncherActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (saved != null) {
-                    Toast.makeText(this, "Guardado en:\n" + saved.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.toast_saved_to, saved.getAbsolutePath()), Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(this, "No se pudo guardar el informe .txt.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, getString(R.string.crash_toast_save_fail), Toast.LENGTH_LONG).show();
                 }
             });
         }));
         btns.addView(btnSave);
 
-        TextView btnClose = makeAccentButton("Cerrar");
+        TextView btnClose = makeAccentButton(getString(R.string.btn_close));
         btnClose.setSingleLine(true);
         btns.addView(btnClose);
         box.addView(btns, btnBarLp);
@@ -3558,6 +3663,7 @@ public class LauncherActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box)
                 .create();
+        applyLauncherFont(box);
         btnClose.setOnClickListener(v -> dialog.dismiss());
         dialog.setOnDismissListener(d -> {
             mCrashDialogShowing = false;
@@ -3575,21 +3681,21 @@ public class LauncherActivity extends Activity {
 
     private void launchGame() {
         if (!hasStoragePermission()) {
-            Toast.makeText(this, "Se requiere permiso de acceso a /sdcard/Drakengard3/", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, getString(R.string.launch_err_perm), Toast.LENGTH_LONG).show();
             requestStoragePermission();
             return;
         }
         mCachedScan = scanArchives();
         ArchiveScan s = mCachedScan;
         if (!isMandatoryReady(s)) {
-            Toast.makeText(this, "Copiar el archivo .iso de Drakengard 3 y el .pkg de Update 1.01 en:\n" + mBaseDir.getAbsolutePath(),
+            Toast.makeText(this, getString(R.string.launch_err_missing, mBaseDir.getAbsolutePath()),
                     Toast.LENGTH_LONG).show();
             showSetupGuide(false);
             return;
         }
         CrashReporter.markGameSessionStart(this);
         Intent i = new Intent(this, Dod3Activity.class);
-        i.putExtra("pad_template", mPrefs.getString("pad_template", "auto"));
+        i.putExtra("pad_template", mPrefs.getString("pad_template", "actions"));
         i.putExtra("pad_visible", mPrefs.getBoolean("pad_visible", true));
         i.putExtra("pad_opacity", mPrefs.getInt("pad_opacity", 75));
         i.putExtra("fps_hud", mPrefs.getBoolean("fps_hud", true));

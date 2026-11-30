@@ -110,6 +110,8 @@ void dod3_song_autoplay_install();  /* src/patches/song_autoplay.cpp */
 void dod3_cheats_install();         /* src/patches/cheats.cpp */
 void dod3_dragon_cursor_install();  /* src/patches/dragon_cursor.cpp */
 void dod3_pawn_step_install();      /* src/patches/pawn_step.cpp */
+void dod3_camera_push_install();    /* src/patches/camera_push.cpp */
+void dod3_text_reveal_install();    /* src/patches/text_reveal.cpp */
 void dod3_archive_native_install(); /* src/patches/archive_native.cpp */
 void dod3_dlc_prepare();            /* src/kernel/dlc.cpp: the installed DLC's file lists */
 void dod3_mods_prepare();           /* src/kernel/mods.cpp: the mods' files, the DLC chapters' voices */
@@ -2306,6 +2308,16 @@ int main(int argc, char** argv)
      * resolution, at any scale. With 640x360 left alone as well (400) a seam
      * runs down the foliage of the open levels, so that one still scales. */
     dod3_setenv("RSX_SCALE_MIN", "200", 0);
+#ifdef __ANDROID__
+    /* Scene-feedback copy optimizations (soyjxck/ps3recomp PR #1): reduce
+     * framebuffer copy bandwidth and barrier stalls in particle-heavy combat. */
+    dod3_setenv("RSX_SNAPSHOT_ALPHA_REUSE", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_DIRTY_RECTS", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_BOUNDS_BOX", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_READER_CULL", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_SCOPED_BARRIERS", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_IMAGE_BARRIERS", "1", 0);
+#endif
     /* Our own version of the title's depth-of-field and bloom composite
      * (fp-struct a3e8d0b0476b7c09), shaders/override (RSX_FP_OVERRIDE_DIR),
      * in place of its translation for two settings:
@@ -2441,6 +2453,8 @@ int main(int argc, char** argv)
     dod3_cheats_install();          /* the launcher's Cheats tab (DOD3_CHEAT_*) */
     dod3_dragon_cursor_install();   /* the mouse moves the dragon's shooting cursor */
     dod3_pawn_step_install();       /* gravity in a part step, weighted as its move is */
+    dod3_camera_push_install();     /* the push away from a boxed-in camera, by the frame's time */
+    dod3_text_reveal_install();     /* text uncovered a letter at a time, by the frame's time */
     dod3_archive_native_install();  /* the package loader's reads, natively */
     dod3_kbm_install();
     dod3_prompts_install();

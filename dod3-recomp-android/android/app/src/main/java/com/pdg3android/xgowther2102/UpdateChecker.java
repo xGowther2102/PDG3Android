@@ -1,5 +1,7 @@
 package com.pdg3android.xgowther2102;
 
+import android.content.Context;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -47,7 +49,15 @@ public final class UpdateChecker {
 
     private UpdateChecker() {}
 
-    public static Result checkLatest(String currentVersion) {
+    private static String msg(Context r, int resId, String fallback, Object... args) {
+        if (r != null) {
+            return (args.length > 0) ? r.getString(resId, args) : r.getString(resId);
+        }
+        return (args.length > 0) ? String.format(Locale.US, fallback, args) : fallback;
+    }
+
+    public static Result checkLatest(Context ctx, String currentVersion) {
+        Context r = LocaleHelper.wrap(ctx);
         Result res = new Result();
         HttpURLConnection conn = null;
         try {
@@ -62,12 +72,12 @@ public final class UpdateChecker {
             int code = conn.getResponseCode();
             if (code == 404) {
                 res.ok = false;
-                res.errorMsg = "Sin lanzamientos publicados aún en GitHub Releases.";
+                res.errorMsg = msg(r, R.string.upd_err_no_releases, "No releases published on GitHub yet.");
                 return res;
             }
             if (code < 200 || code >= 300) {
                 res.ok = false;
-                res.errorMsg = "Respuesta HTTP " + code + " al consultar GitHub.";
+                res.errorMsg = msg(r, R.string.upd_err_http_check, "HTTP %1$d error while checking GitHub.", code);
                 return res;
             }
 
@@ -120,21 +130,22 @@ public final class UpdateChecker {
             return res;
         } catch (Exception e) {
             res.ok = false;
-            res.errorMsg = "No se pudo conectar con GitHub para comprobar actualizaciones.";
+            res.errorMsg = msg(r, R.string.upd_err_connect_check, "Could not connect to GitHub to check for updates.");
             return res;
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
-    public static File downloadApk(String urlStr, File destFile, DownloadListener listener) throws Exception {
+    public static File downloadApk(Context ctx, String urlStr, File destFile, DownloadListener listener) throws Exception {
+        Context r = LocaleHelper.wrap(ctx);
         if (urlStr == null || urlStr.isEmpty() || destFile == null) {
-            throw new IllegalArgumentException("URL o destino inválido.");
+            throw new IllegalArgumentException(msg(r, R.string.upd_err_invalid_target, "Invalid URL or destination path."));
         }
         File dir = destFile.getParentFile();
         if (dir != null) {
             if (!dir.exists() && !dir.mkdirs()) {
-                throw new IOException("No se pudo crear el directorio temporal.");
+                throw new IOException(msg(r, R.string.upd_err_temp_dir, "Could not create temporary download directory."));
             }
             File[] existing = dir.listFiles();
             if (existing != null) {
@@ -165,11 +176,11 @@ public final class UpdateChecker {
                     String loc = nextConn.getHeaderField("Location");
                     nextConn.disconnect();
                     if (loc == null || loc.isEmpty()) {
-                        throw new IOException("Redirección vacía al descargar actualización.");
+                        throw new IOException(msg(r, R.string.upd_err_empty_redirect, "Empty redirect while downloading update."));
                     }
                     currentUrl = new URL(currentUrl, loc);
                     if (hop == 6) {
-                        throw new IOException("Demasiadas redirecciones al descargar el APK.");
+                        throw new IOException(msg(r, R.string.upd_err_too_many_redirects, "Too many redirects while downloading APK."));
                     }
                     continue;
                 }
@@ -177,11 +188,11 @@ public final class UpdateChecker {
                 break;
             }
             if (conn == null) {
-                throw new IOException("No se pudo abrir la conexión de descarga.");
+                throw new IOException(msg(r, R.string.upd_err_open_conn, "Could not open download connection."));
             }
             int status = conn.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new IOException("Error HTTP " + status + " al descargar el APK.");
+                throw new IOException(msg(r, R.string.upd_err_http_dl, "HTTP %1$d error while downloading APK.", status));
             }
 
             long totalBytes = conn.getContentLengthLong();
@@ -212,12 +223,12 @@ public final class UpdateChecker {
             }
 
             if (partFile.length() <= 1024L) {
-                throw new IOException("El archivo descargado está vacío o incompleto.");
+                throw new IOException(msg(r, R.string.upd_err_empty_file, "Downloaded file is empty or incomplete."));
             }
             byte[] magic = new byte[4];
             try (FileInputStream fis = new FileInputStream(partFile)) {
                 if (fis.read(magic) < 4 || magic[0] != 0x50 || magic[1] != 0x4B || magic[2] != 0x03 || magic[3] != 0x04) {
-                    throw new IOException("El archivo descargado no es un paquete APK válido.");
+                    throw new IOException(msg(r, R.string.upd_err_invalid_apk, "Downloaded file is not a valid APK package."));
                 }
             }
 
@@ -226,7 +237,7 @@ public final class UpdateChecker {
                 destFile.delete();
             }
             if (!partFile.renameTo(destFile)) {
-                throw new IOException("No se pudo finalizar el archivo APK descargado.");
+                throw new IOException(msg(r, R.string.upd_err_finalize_apk, "Could not finalize downloaded APK file."));
             }
             return destFile;
         } finally {

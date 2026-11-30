@@ -214,12 +214,13 @@ public final class CrashReporter {
     }
 
     public static String buildDiagnosticSnapshot(Context context, File baseDir) {
+        Context r = LocaleHelper.wrap(context);
         StringBuilder sb = new StringBuilder();
-        sb.append("=== PDG3Android · Registro de Diagnóstico ===\n");
-        appendEnvironmentHeader(context, sb, getCurrentProcessName(context));
-        appendIniSummary(sb, baseDir);
-        appendLogTail(sb, baseDir, 80);
-        appendLogcatTail(sb, 100);
+        sb.append(r.getString(R.string.crash_hdr_diag));
+        appendEnvironmentHeader(r, sb, getCurrentProcessName(r));
+        appendIniSummary(r, sb, baseDir);
+        appendLogTail(r, sb, baseDir, 80);
+        appendLogcatTail(r, sb, 100);
         return sb.toString();
     }
 
@@ -259,39 +260,41 @@ public final class CrashReporter {
     }
 
     private static String buildUncaughtJavaReport(Context ctx, Thread thread, Throwable ex) {
+        Context r = LocaleHelper.wrap(ctx);
         StringBuilder sb = new StringBuilder();
-        sb.append("=== PDG3Android · Cierre Inesperado (Java) ===\n");
-        appendEnvironmentHeader(ctx, sb, getCurrentProcessName(ctx));
-        sb.append("Hilo: ").append(thread != null ? thread.getName() : "desconocido").append('\n');
+        sb.append(r.getString(R.string.crash_hdr_java));
+        appendEnvironmentHeader(r, sb, getCurrentProcessName(r));
+        String threadName = (thread != null) ? thread.getName() : r.getString(R.string.crash_unknown_thread);
+        sb.append(r.getString(R.string.crash_label_thread, threadName));
 
         StringWriter sw = new StringWriter();
         PrintWriter pw = new PrintWriter(sw);
         if (ex != null) ex.printStackTrace(pw);
         pw.flush();
-        sb.append("\n--- Traza de Excepción ---\n").append(sw.toString()).append('\n');
+        sb.append(r.getString(R.string.crash_sec_exception)).append(sw.toString()).append('\n');
 
         File baseDir = new File("/sdcard/Drakengard3");
-        appendIniSummary(sb, baseDir);
-        appendLogTail(sb, baseDir, 60);
-        appendLogcatTail(sb, 60);
+        appendIniSummary(r, sb, baseDir);
+        appendLogTail(r, sb, baseDir, 60);
+        appendLogcatTail(r, sb, 60);
         return sb.toString();
     }
 
     private static String buildProcessExitReport(Context ctx, File baseDir, ApplicationExitInfo info) {
+        Context r = LocaleHelper.wrap(ctx);
         StringBuilder sb = new StringBuilder();
-        sb.append("=== PDG3Android · Cierre Inesperado de Proceso ===\n");
+        sb.append(r.getString(R.string.crash_hdr_process));
         String proc = Build.VERSION.SDK_INT >= 30 && info.getProcessName() != null
-                ? info.getProcessName() : ctx.getPackageName();
-        appendEnvironmentHeader(ctx, sb, proc);
+                ? info.getProcessName() : r.getPackageName();
+        appendEnvironmentHeader(r, sb, proc);
         if (Build.VERSION.SDK_INT >= 30) {
-            sb.append("Fecha salida: ").append(formatTime(info.getTimestamp())).append('\n');
-            sb.append("Motivo: ").append(reasonLabel(info.getReason())).append('\n');
-            sb.append("Estado / Señal: ").append(info.getStatus()).append('\n');
+            sb.append(r.getString(R.string.crash_label_exit_time, formatTime(info.getTimestamp())));
+            sb.append(r.getString(R.string.crash_label_reason, reasonLabel(r, info.getReason())));
+            sb.append(r.getString(R.string.crash_label_status_signal, info.getStatus()));
             if (info.getDescription() != null && !info.getDescription().isEmpty()) {
-                sb.append("Detalle: ").append(info.getDescription()).append('\n');
+                sb.append(r.getString(R.string.crash_label_detail, info.getDescription()));
             }
-            sb.append("PSS / RSS aprox.: ").append(info.getPss() / 1024L).append(" MB / ")
-                    .append(info.getRss() / 1024L).append(" MB\n");
+            sb.append(r.getString(R.string.crash_label_pss_rss, info.getPss() / 1024L, info.getRss() / 1024L));
 
             try (InputStream is = info.getTraceInputStream()) {
                 if (is != null) {
@@ -300,34 +303,35 @@ public final class CrashReporter {
                         if (isReadableText(raw)) {
                             String trace = new String(raw, StandardCharsets.UTF_8).trim();
                             if (!trace.isEmpty()) {
-                                sb.append("\n--- Traza del Sistema ---\n").append(trace).append('\n');
+                                sb.append(r.getString(R.string.crash_sec_sys_trace)).append(trace).append('\n');
                             }
                         } else {
-                            sb.append("\n--- Traza del Sistema ---\n")
-                                    .append("(Traza binaria protobuf omitida; consultar la traza nativa en Logcat de crash abajo.)\n");
+                            sb.append(r.getString(R.string.crash_sec_sys_trace))
+                                    .append(r.getString(R.string.crash_protobuf_omitted));
                         }
                     }
                 }
             } catch (Throwable ignored) {}
         }
-        appendCrashLogcatTail(sb, 100);
-        appendIniSummary(sb, baseDir);
-        appendLogTail(sb, baseDir, 60);
-        appendLogcatTail(sb, 80);
+        appendCrashLogcatTail(r, sb, 100);
+        appendIniSummary(r, sb, baseDir);
+        appendLogTail(r, sb, baseDir, 60);
+        appendLogcatTail(r, sb, 80);
         return sb.toString();
     }
 
     private static String buildUnexpectedExitFallback(Context ctx, File baseDir, long sessionTs) {
+        Context r = LocaleHelper.wrap(ctx);
         StringBuilder sb = new StringBuilder();
-        sb.append("=== PDG3Android · Cierre Inesperado en Juego ===\n");
-        appendEnvironmentHeader(ctx, sb, ctx.getPackageName() + ":game");
+        sb.append(r.getString(R.string.crash_hdr_game));
+        appendEnvironmentHeader(r, sb, r.getPackageName() + ":game");
         if (sessionTs > 0) {
-            sb.append("Inicio de sesión: ").append(formatTime(sessionTs)).append('\n');
+            sb.append(r.getString(R.string.crash_label_session_start, formatTime(sessionTs)));
         }
-        sb.append("Motivo: La sesión del juego finalizó de forma repentina sin confirmación de salida.\n");
-        appendIniSummary(sb, baseDir);
-        appendLogTail(sb, baseDir, 80);
-        appendLogcatTail(sb, 100);
+        sb.append(r.getString(R.string.crash_unexpected_game_exit_reason));
+        appendIniSummary(r, sb, baseDir);
+        appendLogTail(r, sb, baseDir, 80);
+        appendLogcatTail(r, sb, 100);
         return sb.toString();
     }
 
@@ -343,20 +347,19 @@ public final class CrashReporter {
         } catch (Throwable ignored) {}
         String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
-        sb.append("Fecha informe: ").append(formatTime(System.currentTimeMillis())).append('\n');
-        sb.append("Aplicación: PDG3Android v").append(ver).append(" (build ").append(code).append(")\n");
-        sb.append("Paquete: ").append(ctx.getPackageName()).append('\n');
-        sb.append("Proceso: ").append(processName).append('\n');
-        sb.append("Sistema: Android ").append(Build.VERSION.RELEASE)
-                .append(" (API ").append(Build.VERSION.SDK_INT).append(") · ABI ").append(abi).append('\n');
+        sb.append(ctx.getString(R.string.crash_label_report_time, formatTime(System.currentTimeMillis())));
+        sb.append(ctx.getString(R.string.crash_label_app, ver, code));
+        sb.append(ctx.getString(R.string.crash_label_package, ctx.getPackageName()));
+        sb.append(ctx.getString(R.string.crash_label_process, processName));
+        sb.append(ctx.getString(R.string.crash_label_system, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, abi));
     }
 
-    private static void appendIniSummary(StringBuilder sb, File baseDir) {
+    private static void appendIniSummary(Context ctx, StringBuilder sb, File baseDir) {
         if (baseDir == null) return;
         File iniFile = new File(baseDir, "dod3.ini");
         if (!iniFile.isFile() || !iniFile.canRead()) return;
         IniStore ini = new IniStore(iniFile);
-        sb.append("\n--- Configuración activa (dod3.ini) ---\n");
+        sb.append(ctx.getString(R.string.crash_sec_ini));
         String[] keys = {
                 "RSX_SCALE", "DOD3_FPS", "RSX_VSYNC", "RSX_AA", "RSX_ANISO",
                 "DOD3_SHADOWS", "DOD3_DRAW_DISTANCE", "DOD3_TREE_LOD",
@@ -369,17 +372,17 @@ public final class CrashReporter {
         }
     }
 
-    private static void appendLogTail(StringBuilder sb, File baseDir, int maxLines) {
+    private static void appendLogTail(Context ctx, StringBuilder sb, File baseDir, int maxLines) {
         if (baseDir == null) return;
         File log = new File(baseDir, "dod3.log");
         if (!log.isFile() || !log.canRead()) return;
         List<String> lines = readTailLines(log, maxLines);
         if (lines.isEmpty()) return;
-        sb.append("\n--- Últimas líneas de dod3.log ---\n");
+        sb.append(ctx.getString(R.string.crash_sec_dod3_log));
         for (String l : lines) sb.append(l).append('\n');
     }
 
-    private static void appendCrashLogcatTail(StringBuilder sb, int maxLines) {
+    private static void appendCrashLogcatTail(Context ctx, StringBuilder sb, int maxLines) {
         try {
             java.lang.Process p = new ProcessBuilder("logcat", "-d", "-b", "crash", "-v", "time", "-t", String.valueOf(maxLines))
                     .redirectErrorStream(true)
@@ -387,12 +390,12 @@ public final class CrashReporter {
             String out = readStreamUtf8(p.getInputStream(), 24 * 1024);
             p.waitFor();
             if (!out.trim().isEmpty()) {
-                sb.append("\n--- Registro nativo de fallos (logcat crash) ---\n").append(out.trim()).append('\n');
+                sb.append(ctx.getString(R.string.crash_sec_logcat_crash)).append(out.trim()).append('\n');
             }
         } catch (Throwable ignored) {}
     }
 
-    private static void appendLogcatTail(StringBuilder sb, int maxLines) {
+    private static void appendLogcatTail(Context ctx, StringBuilder sb, int maxLines) {
         try {
             java.lang.Process p = new ProcessBuilder("logcat", "-d", "-v", "time", "-t", String.valueOf(maxLines))
                     .redirectErrorStream(true)
@@ -400,23 +403,23 @@ public final class CrashReporter {
             String out = readStreamUtf8(p.getInputStream(), 24 * 1024);
             p.waitFor();
             if (!out.trim().isEmpty()) {
-                sb.append("\n--- Logcat reciente de la app ---\n").append(out.trim()).append('\n');
+                sb.append(ctx.getString(R.string.crash_sec_logcat_app)).append(out.trim()).append('\n');
             }
         } catch (Throwable ignored) {}
     }
 
-    private static String reasonLabel(int reason) {
+    private static String reasonLabel(Context ctx, int reason) {
         if (Build.VERSION.SDK_INT < 30) return String.valueOf(reason);
         switch (reason) {
-            case ApplicationExitInfo.REASON_CRASH: return "CRASH (Excepción Java sin capturar)";
-            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "CRASH_NATIVE (Fallo nativo SIGSEGV / SIGABRT)";
-            case ApplicationExitInfo.REASON_ANR: return "ANR (Aplicación sin respuesta)";
-            case ApplicationExitInfo.REASON_LOW_MEMORY: return "LOW_MEMORY (Memoria insuficiente)";
-            case ApplicationExitInfo.REASON_SIGNALED: return "SIGNALED (Señal del sistema)";
+            case ApplicationExitInfo.REASON_CRASH: return ctx.getString(R.string.crash_reason_crash);
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return ctx.getString(R.string.crash_reason_native);
+            case ApplicationExitInfo.REASON_ANR: return ctx.getString(R.string.crash_reason_anr);
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return ctx.getString(R.string.crash_reason_low_mem);
+            case ApplicationExitInfo.REASON_SIGNALED: return ctx.getString(R.string.crash_reason_signaled);
             case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "INITIALIZATION_FAILURE";
             case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "EXCESSIVE_RESOURCE_USAGE";
-            case ApplicationExitInfo.REASON_EXIT_SELF: return "EXIT_SELF (Salida con código de error)";
-            default: return "Código " + reason;
+            case ApplicationExitInfo.REASON_EXIT_SELF: return ctx.getString(R.string.crash_reason_exit_self);
+            default: return ctx.getString(R.string.crash_reason_code, reason);
         }
     }
 

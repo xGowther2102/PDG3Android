@@ -448,7 +448,7 @@ void set_draw_distance(const char* v)
 {
     const double x = v ? atof(v) : 1.0;
     char b[48];
-    snprintf(b, sizeof b, "MaxDrawDistanceScale=%g", x >= 1.0 && x <= 100.0 ? x : 1.0);
+    snprintf(b, sizeof b, "MaxDrawDistanceScale=%g", x >= 0.25 && x <= 100.0 ? x : 1.0);
     if (s_loaded) apply_one(b);
 }
 
@@ -517,6 +517,20 @@ void set_tree_lod(const char* v)
 #endif
 }
 
+void add_tex_lod_bias(const char* group_name, int delta)
+{
+    for (uint32_t gi = 0; gi < sizeof kGroups / sizeof *kGroups; gi++) {
+        if (strcasecmp(group_name, kGroups[gi])) continue;
+        const uint32_t a = kTexGroups + gi * 24u + 2u * 4u; /* LODBias is field 2 */
+        const int old = (int)vm_read32(a);
+        int next = old + delta;
+        if (next > 4) next = 4;
+        vm_write32(a, (uint32_t)next);
+        fprintf(stderr, "[sysset] TEXTUREGROUP_%s.LODBias: %d -> %d\n", kGroups[gi], old, next);
+        return;
+    }
+}
+
 void apply_player_settings()
 {
     if (const char* v = getenv("DOD3_SHADOWS"))
@@ -537,6 +551,11 @@ void apply_player_settings()
         } else if (!strcasecmp(v, "medium")) {
             apply_list("ParticleLODBias=1,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1", ',');
         }
+    }
+    if (const char* v = getenv("DOD3_LOW_QUALITY"); v && *v && !off(v)) {
+        apply_list("DetailMode=0,StaticDecals=0,DecalCullDistanceScale=0.5,FogVolumes=0,SkeletalMeshLODBias=1,bAllowHighQualityMaterials=0", ',');
+        for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "Character", "Effects" })
+            add_tex_lod_bias(g, 1);
     }
 }
 

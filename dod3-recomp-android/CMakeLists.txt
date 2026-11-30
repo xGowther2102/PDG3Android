@@ -422,6 +422,8 @@ set(PORT_PATCH_SOURCES               # native replacements of the game's own cod
     src/patches/cheats.cpp           # the launcher's Cheats tab (DOD3_CHEAT_*)
     src/patches/dragon_cursor.cpp    # the mouse moves the dragon's shooting cursor
     src/patches/pawn_step.cpp        # gravity in a part step, weighted as its move is (jumps above 60 fps)
+    src/patches/camera_push.cpp      # the push away from a boxed-in camera, the same at any frame rate
+    src/patches/text_reveal.cpp      # text uncovered a letter at a time, at the same speed at any frame rate
     src/patches/sysset.cpp)
 set(PORT_UI_SOURCES                  # the in-game settings pages
     src/ui/settings_menu.cpp
@@ -540,7 +542,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_BINARY_DIR}/gen")
 # as arrays in gen/prompts_data.h, for src/patches/prompts.cpp: the pads',
 # and the sheet of key caps the keyboard's is made from.
 set(_prompt_h "/* Generated from src/res/prompts by CMakeLists.txt. */\n")
-set(_prompt_sets ps4 ps5 xbox switch keys)
+set(_prompt_sets ps4 ps5 xbox switch actions keys)
 foreach(_set IN LISTS _prompt_sets)
     set(_png "${CMAKE_CURRENT_SOURCE_DIR}/src/res/prompts/${_set}.png")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_png}")

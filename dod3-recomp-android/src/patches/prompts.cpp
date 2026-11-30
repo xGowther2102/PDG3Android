@@ -66,7 +66,7 @@ const uint32_t kAtlasW = 256, kAtlasH = 128, kAtlasBytes = 32768;
 const uint64_t kAtlasHash = 0xE1FE6B19A377E5DAull;   /* FNV-1a 64 of its bytes */
 const uint32_t kMasterScale = 4;                     /* the PNGs: 1024x512 */
 
-enum Set { kOriginal, kPs4, kPs5, kXbox, kSwitch, kKeyboard, kSets };
+enum Set { kOriginal, kPs4, kPs5, kXbox, kSwitch, kActions, kKeyboard, kSets };
 const struct {
     const char* value;   /* DOD3_PROMPTS */
     const char* name;
@@ -78,6 +78,7 @@ const struct {
     { "ps5", "PlayStation 5", kPromptPng_ps5, sizeof kPromptPng_ps5 },
     { "xbox", "Xbox", kPromptPng_xbox, sizeof kPromptPng_xbox },
     { "switch", "Nintendo Switch", kPromptPng_switch, sizeof kPromptPng_switch },
+    { "actions", "Zero", kPromptPng_actions, sizeof kPromptPng_actions },
     { "keyboard", "keyboard", nullptr, 0 },   /* made from the bindings: compose_keyboard */
 };
 

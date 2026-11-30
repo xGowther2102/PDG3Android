@@ -8,7 +8,7 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Estado del proyecto:** **En desarrollo activo (`v0.6.3`)** — Funcional y jugable, con mejoras continuas de rendimiento Vulkan y launcher nativo.  
+> **Estado del proyecto:** **En desarrollo activo (`v0.6.4`)** — Funcional y jugable, con mejoras continuas de rendimiento Vulkan y launcher nativo.  
 > **Creador del port Android:** `xGowther2102` · Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -41,7 +41,7 @@
 
 ## Capturas de muestra
 
-| Launcher (`v0.6.1`) | En juego (HUD y controles táctiles) |
+| Launcher (`v0.6.4`) | En juego (HUD y controles táctiles) |
 | :---: | :---: |
 | ![Launcher PDG3Android](docs/screenshots/launcher.png) | ![En juego Drakengard 3](docs/screenshots/in_game.jpg) |
 
@@ -59,9 +59,9 @@
 ## Características principales
 
 ### Motor nativo y renderizado Vulkan
-* **Perfiles gráficos rápidos:** *Recomendado*, *Baja*, *Media*, *Alta*, *Muy Alta* y *Personalizado* accesibles desde *Inicio* y *Gráficos*.
-* **Escalado y sincronización:** resolución configurable (`0.5x` a `2.0x`), límite de FPS (`30`, `60`, *Adaptativo*, *Sin límite*), V-Sync, FXAA, filtrado anisotrópico (`1x`–`16x`), sombras configurables (*Off* hasta *Ultra*), Post-FX, DoF, Motion Blur y distorsión de combate.
-* **Caché de pipelines Vulkan y SPIR-V:** compila y persiste shaders en `/sdcard/Drakengard3/cache/` para reducir tirones durante los combates.
+* **Perfiles gráficos rápidos:** *Recomendado*, *Baja* (`480p`, alcance y vegetación reducidos + modo UE3 bajo), *Media* (`540p · 30 FPS`), *Alta*, *Muy Alta* y *Personalizado* accesibles desde *Inicio* y *Gráficos*.
+* **Escalado, distancia y sincronización:** resolución configurable (`0.5x`, `0.67x` 480p hasta `2.0x`), alcance de dibujado (`0.5x`–`10x`), LOD de vegetación (`0.4x`–`10x`), **Geometría y texturas UE3 bajas** (mantiene nítido el HUD), límite de FPS (`30`, `60`, *Adaptativo*, *Sin límite*), V-Sync, FXAA, AF (`1x`–`16x`), sombras (*Off*–*Ultra*), Post-FX, DoF, Motion Blur y distorsión de combate.
+* **Optimizaciones Vulkan y SPU:** reducción de copias *scene-feedback* (`RSX_SNAPSHOT_*`), caché de pipelines Vulkan y SPIR-V en `/sdcard/Drakengard3/cache/`, compilación asíncrona de shaders, fallback automático de formato de profundidad (`D24S8` / `D32FS8`) para GPUs **Mali**, función de contacto PhysX `0xDF90` recompilada en nativo y arreglos de timing a 60+ FPS.
 * **Medidor de rendimiento en juego:** barra HUD configurable con FPS, frametime (`ms`), carga/frecuencia de CPU, reloj/carga de GPU, RAM y temperatura.
 
 ### Gestor de archivos, DLCs y Mods
@@ -70,7 +70,8 @@
 * **Separación estricta de carpetas y soporte Español:** activación o desactivación individual de paquetes opcionales en `/sdcard/Drakengard3/mods/` (incluidos parches de Traducción al Español y `MOVIES.ZIP`).
 
 ### Controles, diagnóstico y estabilidad
-* **Controles híbridos:** botones táctiles configurables con plantillas visuales (*Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*), compatibilidad directa con mandos Bluetooth/USB (`SDL2` + `gamecontrollerdb.txt`) y mapeo del botón *View* en mandos Xbox a `SELECT`.
+* **Controles táctiles `Zero` y mandos:** plantilla **`Zero` (por defecto)** con íconos personalizados según la acción en pantalla y cambio automático entre combate a pie y modo Dragón + glifos nativos, además de *Auto*, *Xbox*, *PS3*, *PS4*, *PS5* y *Switch*; layout rediseñado para no tapar el HUD, **editor visual para mover/redimensionar cada control** desde el launcher o en vivo en juego (`✎`), soporte Bluetooth/USB (`SDL2` + `gamecontrollerdb.txt`) y mapeo *View* → `SELECT`.
+* **Launcher bilingüe:** selector completo en **Inglés / Español** con tipografía Serif unificada.
 * **Regreso limpio al launcher:** al pulsar el botón o gesto **Atrás** durante la partida se abre la confirmación *Salir al Launcher* (`Seguir jugando` / `Salir al launcher`), liberando completamente el proceso `:game`.
 * **Captura de errores y exportación `.txt`:** detección automática de excepciones Java y cierres nativos (`ApplicationExitInfo`) al reabrir el launcher, con diálogo para **copiar el informe al portapapeles** o **guardarlo en `.txt`** dentro de `/sdcard/Drakengard3/logs/`.
 
@@ -90,7 +91,7 @@
 ## Cómo instalar y jugar
 
 ### 1. Instalar la aplicación
-* Descargar e instalar el archivo `PDG3Android-v0.6.3-release.apk` desde la sección **[Releases](../../releases/latest)**.
+* Descargar e instalar el archivo `PDG3Android-v0.6.4-release.apk` desde la sección **[Releases](../../releases/latest)**.
 
 ### 2. Preparar los archivos en la ruta exacta
 En el almacenamiento interno del dispositivo (`Almacenamiento interno/Drakengard3/`), ubicar cada archivo en su carpeta dedicada:
@@ -127,7 +128,12 @@ En el almacenamiento interno del dispositivo (`Almacenamiento interno/Drakengard
 
 ## Historial de versiones
 
-* **`v0.6.3` (Actual):**
+* **`v0.6.4` (Actual):**
+  * **Plantilla táctil `Zero` y editor de controles:** íconos personalizados por acción con cambio automático entre combate a pie y modo Dragón, glifos nativos integrados en pantalla, distribución limpia que no tapa el HUD y editor para mover/redimensionar cada botón desde el launcher o en vivo dentro de la partida (`✎`).
+  * **Perfiles gráficos `Baja` / `Media` y modo UE3 bajo:** nuevo perfil *Baja* a `480p` (`0.67x`) con menor alcance de dibujado (`0.7x`), menor LOD de vegetación (`0.6x`) y calidad de mallas/texturas UE3 reducida manteniendo nítido el HUD (`DOD3_LOW_QUALITY`); perfil *Media* recalibrado (`540p · 30 FPS`) para gama media/alta.
+  * **Optimizaciones portadas de `dod3-recomp v0.6.1` y `ps3recomp`:** copias Vulkan *scene-feedback* optimizadas (`RSX_SNAPSHOT_*`), función de contacto PhysX `0xDF90` (`spu_0020`) recompilada nativamente para ahorrar CPU en combate y correcciones de timing a 60+ FPS (`camera_push` y `text_reveal`).
+  * **Compatibilidad Mali y Launcher bilingüe:** fallback automático de formato de profundidad (`D24S8` / `D32FS8`) para GPUs **Mali**, launcher traducido al Español e Inglés y tipografía Serif unificada.
+* **`v0.6.3`:**
   * Botones táctiles dedicados para clic de joysticks (`L3` / `R3` o `LS` / `RS`) junto al botón combinado en el pad en pantalla.
   * Compatibilidad nativa con Android Game Mode (`isGame`, `GameManager` y señalización ADPF en el hilo principal del juego) para solicitar prioridad de rendimiento al sistema.
 * **`v0.6.2`:**

@@ -1,5 +1,6 @@
 package com.pdg3android.xgowther2102;
 
+import android.content.Context;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -120,17 +121,19 @@ public final class GamepadUtils {
         return "ps3";
     }
 
-    public static List<String> listConnectedControllers() {
+    public static List<String> listConnectedControllers(Context ctx) {
+        Context r = LocaleHelper.wrap(ctx);
+        String genericName = (r != null) ? r.getString(R.string.gamepad_generic) : "Generic Controller";
+        String xboxTag = (r != null) ? r.getString(R.string.gamepad_xbox_mapping_active) : " · Xbox One/Series mapping active";
         List<String> out = new ArrayList<>();
         for (int id : InputDevice.getDeviceIds()) {
             if (id < 0) continue;
             InputDevice dev = InputDevice.getDevice(id);
             if (!isRealPhysicalGamepad(dev)) continue;
-            String name = dev.getName() != null ? dev.getName() : "Mando genérico";
+            String name = dev.getName() != null ? dev.getName() : genericName;
             String vidPid = String.format(Locale.US, "%04x:%04x", dev.getVendorId(), dev.getProductId());
             String lower = name.toLowerCase(Locale.ROOT);
-            String tag = (dev.getVendorId() == 0x045E || lower.contains("xbox"))
-                    ? " · Mapeo Xbox One/Series activo" : "";
+            String tag = (dev.getVendorId() == 0x045E || lower.contains("xbox")) ? xboxTag : "";
             out.add(name + " [" + vidPid + "]" + tag);
         }
         return out;

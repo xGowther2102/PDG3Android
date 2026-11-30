@@ -645,6 +645,7 @@ void build_rows(std::vector<Dod3RowSpec>& rows)
                        { "ps5", "PlayStation 5" },
                        { "xbox", "Xbox" },
                        { "switch", "Nintendo Switch" },
+                       { "actions", "Zero" },
                        { "keyboard", "Keyboard" } },
                      0,
                      true,

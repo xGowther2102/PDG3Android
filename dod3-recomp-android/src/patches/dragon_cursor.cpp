@@ -32,11 +32,17 @@
 #include "cpu/ppu.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
 #include "input/camera.h"
+#include "ppu_vm_page.h"
+#include "util.h"
 #include <algorithm>
+#include <atomic>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 #ifdef DOD3_FN_DRAGON_SHOOTING_CURSOR
 namespace {
@@ -50,6 +56,23 @@ const float kStickDead = 0.2f;
 bool s_held;            /* the mouse put the cursor where it is */
 float s_held_x, s_held_y;
 int s_log = -1;         /* DOD3_CURSOR_LOG=1: a line when the mouse takes or gives back the cursor */
+std::atomic<uint64_t> s_last_dragon_us{ 0 };
+
+bool readable(uint32_t a, uint32_t n)
+{
+    if (!a || a + n < a) return false;
+    for (uint32_t p = a >> 16; p <= (a + n - 1) >> 16; p++)
+        if (!(__atomic_load_n(&g_ppu_vm_page[p], __ATOMIC_RELAXED) & PPU_VM_PAGE_RD)) return false;
+    return true;
+}
+
+bool is_player_pawn(uint32_t pawn)
+{
+    if (!readable(pawn + DOD3_O_PAWN_CONTROLLER, 4)) return false;
+    const uint32_t ctl = vm_read32(pawn + DOD3_O_PAWN_CONTROLLER);
+    return readable(ctl, DOD3_O_CONTROLLER_PAWN + 4) && vm_read32(ctl) == DOD3_A_PLAYER_CONTROLLER_VTABLE &&
+           vm_read32(ctl + DOD3_O_CONTROLLER_PAWN) == pawn;
+}
 
 float guest_float(uint32_t ea)
 {
@@ -93,6 +116,9 @@ void hook_dragon_cursor(ppu_context* ctx)
         dod3_drain(ctx);
         on = (uint32_t)ctx->gpr[3] != 0;
         ctx->gpr[3] = pawn;
+        if (on || is_player_pawn(pawn)) {
+            s_last_dragon_us.store(dod3_now_us(), std::memory_order_relaxed);
+        }
     }
     const uint32_t cur = pawn + DOD3_O_SHOOTING_CURSOR, rect = pawn + DOD3_O_SHOOTING_RECT;
     float dx, dy;
@@ -143,3 +169,16 @@ void dod3_dragon_cursor_install()
     ppu_register_function(DOD3_A_DRAGON_SHOOTING_CURSOR, hook_dragon_cursor);
 #endif
 }
+
+#ifdef __ANDROID__
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeIsDragonMode(JNIEnv*, jclass)
+{
+#ifdef DOD3_FN_DRAGON_SHOOTING_CURSOR
+    const uint64_t last = s_last_dragon_us.load(std::memory_order_relaxed);
+    return (last != 0 && (dod3_now_us() - last) < 750000ull) ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_FALSE;
+#endif
+}
+#endif

@@ -42,14 +42,34 @@ for job in "0x01777480 34688" "0x0177FC00 528"; do
 done
 
 EXTRA=$($PY tools/make_spu_overlays.py wrap)
+# seed <image> <address,address...>: function entries the lifter is told of.
+# A lift already in spu/ that has no function at one of them was made before
+# it was listed, and is removed so that it is made again.
+seed() {
+    EXTRA="$EXTRA --extra-funcs $1=$2"
+    [ -f "spu/$1/spu_recomp.c" ] || return 0
+    for a in $(echo "$2" | tr ',' ' '); do
+        if ! grep -qF "$(printf 'spu_func_%08X(' $(( a )))" "spu/$1/spu_recomp.c"; then
+            echo "lift_spu: $1 was lifted without an entry at $a -- lifting it again"
+            rm -rf "spu/${1:?}"
+            return 0
+        fi
+    done
+}
 # Function-pointer targets the lifter's table scans miss (words in a task's
 # data segment that point at code): PhysX's spu_0018 called 0x170E0 through
 # one, hit unlifted local store, died, and the chapter load hung. Found by
 # scanning each image's data for 4-aligned text addresses that start a
 # plausible instruction and are not already a lifted function.
-EXTRA="$EXTRA --extra-funcs spu_0018_at_0186C400=0x3288,0x3298,0xF9E8,0x10000,0x10008,0x170E0,0x17420"
-EXTRA="$EXTRA --extra-funcs spu_0015_at_01842000=0x10000"
-EXTRA="$EXTRA --extra-funcs spu_0000_at_01782D80=0x505C"
+seed spu_0018_at_0186C400 0x3288,0x3298,0xF9E8,0x10000,0x10008,0x170E0,0x17420
+seed spu_0015_at_01842000 0x10000
+seed spu_0000_at_01782D80 0x505C
+# PhysX's contact task (spu_0020) keeps one of its tables of functions among
+# the constants in its code, and 0xDF90 is named nowhere else. With no
+# function there the runtime interpreted it, instruction by instruction, up
+# to the next lifted address: 15 times a second in a battle. The other three
+# are named by words in its data and have not been seen called.
+seed spu_0020_at_018A7B80 0x31B8,0x31C8,0xDF90,0xED58
 # Native fast paths (src/patches/spu_hooks.c): ShaderPatching's LZF copy loops.
 EXTRA="$EXTRA --native-hook spurs_job_01787480=0x528:dod3_spu_lzf_literal_hook"
 EXTRA="$EXTRA --native-hook spurs_job_01787480=0x638:dod3_spu_lzf_match_hook"

@@ -28,6 +28,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLControllerManager;
 
@@ -51,6 +52,7 @@ public class Dod3Activity extends SDLActivity {
     private VirtualPadView mPadView;
     private TextView mFpsView;
     private FrameLayout mExitOverlay;
+    private PadEditorToolbar mPadEditToolbar;
     private Object mBackCallback;
     private Object mPerfHintSession;
     private long mLastBackToggleMs = 0L;
@@ -84,6 +86,18 @@ public class Dod3Activity extends SDLActivity {
     };
 
     private static native long nativeGetPerfStats();
+    private static native boolean nativeIsDragonMode();
+
+    private final Runnable mDragonModeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!mResumed || isFinishing() || isDestroyed() || mPadView == null) return;
+            try {
+                mPadView.setDragonMode(nativeIsDragonMode());
+            } catch (UnsatisfiedLinkError ignored) {}
+            mUiHandler.postDelayed(this, 500);
+        }
+    };
 
     private static final class PerfSample {
         int cpuMaxMhz = -1;
@@ -121,6 +135,11 @@ public class Dod3Activity extends SDLActivity {
     }
 
     @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(LocaleHelper.wrap(newBase));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         CrashReporter.install(this);
@@ -136,6 +155,7 @@ public class Dod3Activity extends SDLActivity {
         hideSystemUI();
 
         mPadView = new VirtualPadView(this);
+        mPadView.setOnEditRequestedListener(this::enterInGamePadEditor);
         applyPadPrefsFromIntent(getIntent());
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
@@ -166,13 +186,13 @@ public class Dod3Activity extends SDLActivity {
         SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
         String tpl = (src != null && src.hasExtra("pad_template"))
                 ? src.getStringExtra("pad_template")
-                : prefs.getString("pad_template", "auto");
-        if (tpl == null) tpl = "auto";
+                : prefs.getString("pad_template", "actions");
+        if (tpl == null) tpl = "actions";
         if ("auto".equals(tpl)) {
             IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
             String prompts = ini.get("DOD3_PROMPTS", "").trim().toLowerCase();
-            if (prompts.equals("ps3") || prompts.equals("ps4") || prompts.equals("ps5")
-                    || prompts.equals("xbox") || prompts.equals("switch")) {
+            if (prompts.equals("actions") || prompts.equals("ps3") || prompts.equals("ps4")
+                    || prompts.equals("ps5") || prompts.equals("xbox") || prompts.equals("switch")) {
                 tpl = prompts;
             } else {
                 tpl = detectConnectedPadStyle();
@@ -184,6 +204,7 @@ public class Dod3Activity extends SDLActivity {
         int padOp = (src != null && src.hasExtra("pad_opacity"))
                 ? src.getIntExtra("pad_opacity", 75)
                 : prefs.getInt("pad_opacity", 75);
+        mPadView.reloadCustomLayout();
         mPadView.setPadTemplate(tpl);
         mPadView.setPadConfig(padVis, padOp / 100f);
     }
@@ -323,22 +344,17 @@ public class Dod3Activity extends SDLActivity {
                     }
                     appendColored(bar, cpuVal.toString(), 0xFFE6EDF7);
                 }
-                if (mShowGpu) {
-                    if (perf.gpuMhz > 0 || perf.gpuLoadPct >= 0) {
-                        appendColored(bar, " · GPU ", 0xFFC59BFF);
-                        StringBuilder gpuVal = new StringBuilder();
-                        if (perf.gpuMhz > 0) {
-                            gpuVal.append(perf.gpuMhz).append("M");
-                        }
-                        if (perf.gpuLoadPct >= 0) {
-                            if (gpuVal.length() > 0) gpuVal.append(' ');
-                            gpuVal.append(perf.gpuLoadPct).append('%');
-                        }
-                        appendColored(bar, gpuVal.toString(), 0xFFE6EDF7);
-                    } else if (mPerfStyle == PERF_STYLE_BAR) {
-                        appendColored(bar, " · GPU ", 0xFFC59BFF);
-                        appendColored(bar, "-", 0xFFE6EDF7);
+                if (mShowGpu && (perf.gpuMhz > 0 || perf.gpuLoadPct >= 0)) {
+                    appendColored(bar, " · GPU ", 0xFFC59BFF);
+                    StringBuilder gpuVal = new StringBuilder();
+                    if (perf.gpuMhz > 0) {
+                        gpuVal.append(perf.gpuMhz).append("M");
                     }
+                    if (perf.gpuLoadPct >= 0) {
+                        if (gpuVal.length() > 0) gpuVal.append(' ');
+                        gpuVal.append(perf.gpuLoadPct).append('%');
+                    }
+                    appendColored(bar, gpuVal.toString(), 0xFFE6EDF7);
                 }
                 if (mShowRam && (perf.appRamMb > 0 || perf.sysTotalMb > 0)) {
                     appendColored(bar, " · RAM ", 0xFF7CE8D8);
@@ -406,7 +422,10 @@ public class Dod3Activity extends SDLActivity {
             long hz = readSysLong("/sys/class/kgsl/kgsl-3d0/gpuclk");
             if (hz <= 0) hz = readSysLong("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq");
             if (hz <= 0) hz = readSysLong("/sys/kernel/gpu/gpu_clock");
+            if (hz <= 0) hz = readSysLong("/sys/class/misc/mali0/device/clock");
             if (hz <= 0) hz = readSysLong("/sys/class/misc/mali0/device/devfreq/devfreq0/cur_freq");
+            if (hz <= 0) hz = readSysLong("/sys/module/ged/parameters/gpu_cur_freq");
+            if (hz <= 0) hz = readDevfreqGpuFreqHz();
             if (hz > 1_000_000L) p.gpuMhz = (int) (hz / 1_000_000L);
             else if (hz > 10_000L) p.gpuMhz = (int) (hz / 1_000L);
             else if (hz > 0L) p.gpuMhz = (int) hz;
@@ -430,6 +449,22 @@ public class Dod3Activity extends SDLActivity {
         return p;
     }
 
+    private static long readDevfreqGpuFreqHz() {
+        try {
+            File devfreq = new File("/sys/class/devfreq");
+            File[] dirs = devfreq.listFiles();
+            if (dirs == null) return -1L;
+            for (File d : dirs) {
+                String n = d.getName().toLowerCase(Locale.ROOT);
+                if (n.contains("mali") || n.contains("gpu") || n.contains("kgsl")) {
+                    long v = readSysLong(new File(d, "cur_freq").getAbsolutePath());
+                    if (v > 0L) return v;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return -1L;
+    }
+
     private static int readGpuBusyPct() {
         int pct = readFirstInt("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
         if (pct >= 0) return clampInt(pct, 0, 100);
@@ -444,6 +479,16 @@ public class Dod3Activity extends SDLActivity {
                 }
             }
         } catch (Throwable ignored) {}
+        String[] maliPaths = {
+            "/sys/module/ged/parameters/gpu_loading",
+            "/sys/kernel/gpu/gpu_busy",
+            "/sys/class/misc/mali0/device/utilization",
+            "/proc/mali/utilization"
+        };
+        for (String path : maliPaths) {
+            int val = readFirstInt(path);
+            if (val >= 0) return clampInt(val, 0, 100);
+        }
         return -1;
     }
 
@@ -526,7 +571,10 @@ public class Dod3Activity extends SDLActivity {
             mFpsView.setVisibility(View.GONE);
         }
         bringOverlaysToFront();
-        if (mPadView != null) mPadView.resetTouches();
+        if (mPadView != null) {
+            if (!mPadView.isEditMode()) mPadView.reloadCustomLayout();
+            mPadView.resetTouches();
+        }
         hideSystemUI();
         mUiHandler.removeCallbacks(mRehideRunnable);
         mUiHandler.postDelayed(mRehideRunnable, 250);
@@ -534,13 +582,20 @@ public class Dod3Activity extends SDLActivity {
             mHudHandler.removeCallbacks(mHudTick);
             mHudHandler.postDelayed(mHudTick, 500);
         }
+        mUiHandler.removeCallbacks(mDragonModeTick);
+        mUiHandler.postDelayed(mDragonModeTick, 500);
     }
 
     @Override
     protected void onPause() {
         mResumed = false;
         mUiHandler.removeCallbacks(mRehideRunnable);
-        if (mPadView != null) mPadView.resetTouches();
+        mUiHandler.removeCallbacks(mDragonModeTick);
+        if (mPadView != null && mPadView.isEditMode()) {
+            exitInGamePadEditor(false);
+        } else if (mPadView != null) {
+            mPadView.resetTouches();
+        }
         if (mHudHandler != null) mHudHandler.removeCallbacks(mHudTick);
         super.onPause();
     }
@@ -549,6 +604,7 @@ public class Dod3Activity extends SDLActivity {
     protected void onDestroy() {
         mResumed = false;
         mUiHandler.removeCallbacks(mRehideRunnable);
+        mUiHandler.removeCallbacks(mDragonModeTick);
         mUiHandler.removeCallbacks(mGameplayStateRunnable);
         if (mHudHandler != null) mHudHandler.removeCallbacks(mHudTick);
         if (mPerfExec != null) mPerfExec.shutdownNow();
@@ -651,6 +707,10 @@ public class Dod3Activity extends SDLActivity {
 
     private void toggleExitOverlay() {
         if (isFinishing() || isDestroyed() || mExitingToLauncher) return;
+        if (mPadView != null && mPadView.isEditMode()) {
+            exitInGamePadEditor(false);
+            return;
+        }
         long now = android.os.SystemClock.uptimeMillis();
         if (now - mLastBackToggleMs < 200L) return;
         mLastBackToggleMs = now;
@@ -695,14 +755,14 @@ public class Dod3Activity extends SDLActivity {
         card.setBackground(cardBg);
 
         TextView title = new TextView(this);
-        title.setText("Salir al Launcher");
+        title.setText(R.string.exit_overlay_title);
         title.setTextColor(Color.rgb(245, 243, 240));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.SERIF, Typeface.BOLD);
         card.addView(title);
 
         TextView msg = new TextView(this);
-        msg.setText("Se cerrará la sesión actual de Drakengard 3 para regresar al launcher de PDG3Android.\n\nRecomendación: guardar partida antes de salir.");
+        msg.setText(R.string.exit_overlay_message);
         msg.setTextColor(Color.rgb(200, 198, 208));
         msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         msg.setPadding(0, Math.round(8 * d), 0, Math.round(16 * d));
@@ -713,7 +773,7 @@ public class Dod3Activity extends SDLActivity {
         btnRow.setGravity(Gravity.END);
 
         TextView btnResume = new TextView(this);
-        btnResume.setText("Seguir jugando");
+        btnResume.setText(R.string.exit_overlay_resume);
         btnResume.setTextColor(Color.WHITE);
         btnResume.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnResume.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -730,7 +790,7 @@ public class Dod3Activity extends SDLActivity {
         btnRow.addView(btnResume, rLp);
 
         TextView btnExit = new TextView(this);
-        btnExit.setText("Salir al launcher");
+        btnExit.setText(R.string.exit_overlay_exit);
         btnExit.setTextColor(Color.WHITE);
         btnExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         btnExit.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -783,9 +843,43 @@ public class Dod3Activity extends SDLActivity {
         }
     }
 
+    private void enterInGamePadEditor() {
+        if (mPadView == null || mLayout == null) return;
+        if (mPadEditToolbar == null) {
+            mPadEditToolbar = new PadEditorToolbar(
+                    this, mPadView, getString(R.string.pad_edit_hint), true,
+                    this::exitInGamePadEditor);
+            mLayout.addView(mPadEditToolbar.getView());
+        }
+        mPadView.setEditMode(true);
+        mPadEditToolbar.bindSelection();
+        mPadEditToolbar.getView().setVisibility(View.VISIBLE);
+        bringOverlaysToFront();
+    }
+
+    private void exitInGamePadEditor(boolean save) {
+        if (mPadView != null) {
+            if (save) {
+                mPadView.saveCustomLayout();
+                Toast.makeText(this, R.string.pad_edit_saved, Toast.LENGTH_SHORT).show();
+            } else {
+                mPadView.reloadCustomLayout();
+            }
+            mPadView.setEditMode(false);
+        }
+        if (mPadEditToolbar != null) {
+            mPadEditToolbar.getView().setVisibility(View.GONE);
+        }
+        hideSystemUI();
+        bringOverlaysToFront();
+    }
+
     private void bringOverlaysToFront() {
         if (mPadView != null) mPadView.bringToFront();
         if (mFpsView != null) mFpsView.bringToFront();
+        if (mPadEditToolbar != null && mPadEditToolbar.getView().getVisibility() == View.VISIBLE) {
+            mPadEditToolbar.getView().bringToFront();
+        }
         if (mExitOverlay != null && mExitOverlay.getVisibility() == View.VISIBLE) {
             mExitOverlay.bringToFront();
         }
