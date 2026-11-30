@@ -67,8 +67,9 @@
 ---
 
 ## Requirements
-* Android **8.0** or higher (`API 26+`, **`arm64-v8a`**).
-* GPU supporting **Vulkan 1.1+**.
+* Android **8.0** or higher (`API 26+`, **`arm64-v8a`**) with **Vulkan 1.1+** GPU and **6 GB RAM** (8 GB recommended).
+* **Minimum SoC (`Low` preset · 480p):** **Snapdragon 865 / 870** or **MediaTek Dimensity 8100** (or equivalent).
+* **Recommended SoC (stable 540p–720p):** **Snapdragon 8+ Gen 1 / 8 Gen 2** or **MediaTek Dimensity 9200** or newer.
 * ~17 GB free storage for base ISO + Update 1.01 (~35 GB recommended with all 20 DLCs and optional mods).
 
 ### Tested Devices
