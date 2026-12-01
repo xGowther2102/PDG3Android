@@ -8,7 +8,7 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Project Status:** **Active Development (`v0.6.4`)** — Playable and actively maintained with Vulkan renderer and Android launcher optimizations.  
+> **Project Status:** **Active Development (`v0.6.5`)** — Playable and actively maintained with Vulkan renderer and Android launcher optimizations.  
 > **Android Port Creator:** `xGowther2102` · Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -58,7 +58,7 @@
 
 ## Key Features
 
-* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **`RSX_SNAPSHOT_*` scene-feedback Vulkan optimizations**, **Mali GPU automatic depth format fallback (`D24S8` / `D32FS8`)**, native PhysX `0xDF90` contact SPU lift, and 60+ FPS timing fixes.
+* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **mobile-tuned Vulkan render passes, scoped barriers, faster descriptor updates, depth discard for 2D/Post-FX, and reduced RAM/CPU overhead**, **Mali GPU automatic depth format fallback (`D24S8` / `D32FS8`)**, native PhysX `0xDF90` contact SPU lift, and 60+ FPS timing fixes.
 * **Configurable In-Game Performance HUD:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity.
 * **Bilingual Launcher & 4-Step Setup Wizard:** Full English / Spanish UI with unified Serif typography, guiding permissions and strict placement of required `.iso` + `1.01` update `.pkg`, optional `dlc/`, and optional `mods/`, alerting on misplaced files.
 * **Hybrid Controls (`Zero` Default Template + Layout Editor):** Custom **`Zero`** action-icon touch template (auto-switches between ground and Dragon flight actions + native on-screen glyphs) alongside *Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*; HUD-safe layout + live move/resize editor in launcher and in-game (`✎`); Bluetooth/USB gamepad support (`SDL2` + `gamecontrollerdb.txt`) and Xbox *View* → `SELECT` mapping.
@@ -99,9 +99,21 @@ Place game assets directly inside internal storage without unpacking:
 
 ---
 
+## Known Issues
+
+* In specific areas or camera angles above 35 FPS on certain graphics presets, parts of the health bar HUD may temporarily flicker (returns to normal when moving away or changing angles; under investigation).
+* In ultrawide/widescreen aspect ratios (`20:9` / `21:9`), some HUD elements may appear slightly shifted compared to the original layout; select `16:9` in the launcher if you prefer exact HUD alignment.
+
+---
+
 ## Version History
 
-* **`v0.6.4` (Current):**
+* **`v0.6.5` (Current):**
+  * **Major Mobile GPU Performance & Stability Boost (Adreno & Mali):** streamlined the Vulkan backend to cut mid-frame render pass splits, redundant barriers, memory reloads, and per-frame CPU overhead.
+  * **Lower RAM Usage & Less Thermal Throttling:** removed unnecessary CPU busy-wait pacing loops and tuned Android memory buffer limits.
+  * **Sharper `High` & `Very High` Visuals:** fixed default Android post-processing behavior and tuned graphics presets to prevent pixelated textures or blurry text at higher internal resolutions.
+  * **Extra Low/Medium Performance Tuning:** trimmed expensive secondary engine effects (secondary lighting, complex shadows, and skinned motion blur) while preserving visual clarity.
+* **`v0.6.4`:**
   * **`Zero` Action Touch Icons & Layout Editor:** New default action-icon template with automatic ground/Dragon-flight icon switching, matching native button prompts, HUD-safe button placement, and a move/resize editor accessible from the launcher and live in-game (`✎`).
   * **`Low` / `Medium` Presets & Low UE3 Mode:** Updated *Low* preset at `480p` (`0.67x`) with `0.7x` draw distance, `0.6x` foliage LOD, and reduced UE3 mesh/texture detail while keeping the HUD crisp (`DOD3_LOW_QUALITY`); recalibrated *Medium* (`540p · 30 FPS`) for mid/upper-mid tier devices.
   * **Upstream `dod3-recomp v0.6.1` & `ps3recomp` Ports:** Vulkan scene-feedback copy optimizations (`RSX_SNAPSHOT_*`), natively lifted `spu_0020` PhysX `0xDF90` contact function to eliminate SPU interpreter overhead in battles, and 60+ FPS timing fixes (`camera_push` and `text_reveal`).

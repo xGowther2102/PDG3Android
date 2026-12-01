@@ -174,9 +174,9 @@ public class LauncherActivity extends Activity {
         new GfxPreset("medium", R.string.preset_medium_label, R.string.preset_medium_desc,
                 "0.75", "", "0", "", "2", "low", "", "", "medium", false, false, false, false, false),
         new GfxPreset("high", R.string.preset_high_label, R.string.preset_high_desc,
-                "1.25", "60", "0", "fxaa", "8", "high", "2", "2", "", true, true, false, true, false),
+                "1.25", "60", "0", "", "8", "", "", "", "", true, false, false, true, false),
         new GfxPreset("ultra", R.string.preset_ultra_label, R.string.preset_ultra_desc,
-                "1.5", "60", "0", "fxaa", "16", "ultra", "3", "3", "", true, true, true, true, false),
+                "1.5", "60", "0", "", "16", "", "", "", "", true, false, true, true, false),
     };
 
     private static class PkgMeta {
@@ -1505,6 +1505,8 @@ public class LauncherActivity extends Activity {
         mIni.setInMemory("DOD3_TREE_LOD", target.treeLod);
         mIni.setInMemory("DOD3_PARTICLES", target.particles);
         mIni.setInMemory("DOD3_POSTFX", target.postfx ? "" : "0");
+        mIni.setInMemory("DOD3_POSTFX_QUALITY",
+                (target.postfx && ("high".equals(target.id) || "ultra".equals(target.id))) ? "high" : "");
         mIni.setInMemory("DOD3_DOF", target.dof ? "" : "0");
         mIni.setInMemory("DOD3_MOTION_BLUR", target.motionBlur ? "" : "0");
         mIni.setInMemory("DOD3_DISTORTION", target.distortion ? "" : "0");
@@ -1654,6 +1656,14 @@ public class LauncherActivity extends Activity {
         addSwitchRow(getString(R.string.gfx_postfx_title), getString(R.string.gfx_postfx_desc),
                 mIni.getBool("DOD3_POSTFX", true),
                 on -> { mIni.set("DOD3_POSTFX", on ? "" : "0"); refreshPresetBanner(); });
+
+        String pqVal = mIni.get("DOD3_POSTFX_QUALITY", "");
+        String curPq = "high".equalsIgnoreCase(pqVal) ? "high" : "original";
+        addChoiceRow(getString(R.string.gfx_postfx_quality_title), getString(R.string.gfx_postfx_quality_desc),
+                new String[] { getString(R.string.opt_original), getString(R.string.gfx_postfx_quality_high) },
+                new String[] { "original", "high" },
+                curPq,
+                val -> { mIni.set("DOD3_POSTFX_QUALITY", val); refreshPresetBanner(); });
 
         addSwitchRow(getString(R.string.gfx_dof_title), getString(R.string.gfx_dof_desc),
                 mIni.getBool("DOD3_DOF", true),

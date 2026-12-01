@@ -40,9 +40,9 @@
     <string name="preset_medium_label">Medium</string>
     <string name="preset_medium_desc">540p · 30 FPS · VSync Off · No AA · 2x AF · Low Shadows · Medium Particles · Effects Off</string>
     <string name="preset_high_label">High</string>
-    <string name="preset_high_desc">900p · 60 FPS · VSync Off · FXAA · 8x AF · High Shadows · 2x Distance · Original Particles</string>
+    <string name="preset_high_desc">900p · 60 FPS · VSync Off · No AA · 8x AF · Original Shadows &amp; Distance · PostFX High</string>
     <string name="preset_ultra_label">Ultra</string>
-    <string name="preset_ultra_desc">1080p · 60 FPS · VSync Off · FXAA · 16x AF · Ultra Shadows · 3x Distance · Original Particles · Effects On</string>
+    <string name="preset_ultra_desc">1080p · 60 FPS · VSync Off · No AA · 16x AF · Original Shadows &amp; Distance · PostFX High</string>
     <string name="preset_custom_label">Custom</string>
     <string name="preset_custom_desc">Customized in the Graphics tab</string>
 
@@ -169,19 +169,22 @@
     <string name="gfx_vsync_title">V-Sync</string>
     <string name="gfx_vsync_desc">Syncs frames to display refresh to prevent tearing</string>
     <string name="gfx_aa_title">Anti-Aliasing</string>
-    <string name="gfx_aa_desc">FXAA smooths jagged edges with minimal overhead</string>
+    <string name="gfx_aa_desc">FXAA smooths edges (may soften UI text)</string>
     <string name="gfx_af_title">Anisotropic Filtering</string>
     <string name="gfx_af_desc">Improves clarity on distant textures</string>
     <string name="gfx_fov_title">Field of View (FOV)</string>
     <string name="gfx_fov_desc">Extra camera angle in combat</string>
     <string name="gfx_shadows_title">Shadow Quality</string>
-    <string name="gfx_shadows_desc">Off or Low improves FPS in battles with many enemies</string>
+    <string name="gfx_shadows_desc">Off or Low boosts FPS; High/Ultra can saturate PS3 249 MB VRAM and lower texture detail</string>
     <string name="gfx_draw_title">Draw Distance</string>
-    <string name="gfx_draw_desc">Render distance for objects, props, and world details</string>
+    <string name="gfx_draw_desc">Render distance for world objects (2x+ may reduce PS3 VRAM left for textures)</string>
     <string name="gfx_tree_title">Foliage Detail</string>
     <string name="gfx_tree_desc">Distance at which trees keep full geometric detail</string>
     <string name="gfx_postfx_title">Post-Processing (Bloom / Color)</string>
     <string name="gfx_postfx_desc">Disabling boosts FPS in demanding scenes</string>
+    <string name="gfx_postfx_quality_title">Post-Processing Quality</string>
+    <string name="gfx_postfx_quality_desc">High uses smooth B-spline filtering above 720p to prevent pixelated bloom/blur</string>
+    <string name="gfx_postfx_quality_high">Auto / High (&gt;720p)</string>
     <string name="gfx_dof_title">Depth of Field (DoF)</string>
     <string name="gfx_dof_desc">Background blur in combat and cutscenes</string>
     <string name="gfx_mblur_title">Motion Blur</string>

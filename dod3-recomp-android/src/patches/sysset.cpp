@@ -312,7 +312,8 @@ const char* const kShadows[][2] = {
     { "off",  "DynamicShadows=0,LightEnvironmentShadows=0" },
     { "low",  "MaxShadowResolution=256,MaxWholeSceneDominantShadowResolution=512,ShadowTexelsPerPixel=1.0,"
               "ShadowFilterQualityBias=0,MinShadowResolution=64,ShadowFadeResolution=96,"
-              "PreShadowFadeResolution=48,bEnableForegroundSelfShadowing=0" },
+              "PreShadowFadeResolution=48,bEnableForegroundSelfShadowing=0,"
+              "bEnableBranchingPCFShadows=0,bEnableForegroundShadowsOnWorld=0,PreShadowResolutionFactor=0.25,ShadowFilterRadius=1.0" },
     { "high", "MaxShadowResolution=1536,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2,"
               "MinShadowResolution=48,ShadowFadeResolution=64,PreShadowFadeResolution=12" },
     { "ultra", "MaxShadowResolution=2048,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2.5,"
@@ -326,7 +327,10 @@ std::atomic<bool> s_blur_off{ false }, s_dof_off{ false };   /* the player's Off
 void set_motion_blur(const char* v)
 {
     s_blur_off = off(v);
-    if (s_loaded) apply_one(std::string("MotionBlur=") + (off(v) ? "0" : "1"));
+    if (s_loaded) {
+        apply_one(std::string("MotionBlur=") + (off(v) ? "0" : "1"));
+        apply_one(std::string("MotionBlurSkinning=") + (off(v) ? "0" : "1"));
+    }
 }
 void set_postfx(const char* v)
 {
@@ -547,13 +551,13 @@ void apply_player_settings()
     }
     if (const char* v = getenv("DOD3_PARTICLES"); v && *v) {
         if (!strcasecmp(v, "low")) {
-            apply_list("ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,LensFlares=0,bAllowLightShafts=0,DynamicDecals=0,UnbatchedDecals=0", ',');
+            apply_list("ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,LensFlares=0,bAllowLightShafts=0,DynamicDecals=0,UnbatchedDecals=0,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
         } else if (!strcasecmp(v, "medium")) {
-            apply_list("ParticleLODBias=1,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1", ',');
+            apply_list("ParticleLODBias=1,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
         }
     }
     if (const char* v = getenv("DOD3_LOW_QUALITY"); v && *v && !off(v)) {
-        apply_list("DetailMode=0,StaticDecals=0,DecalCullDistanceScale=0.5,FogVolumes=0,SkeletalMeshLODBias=1,bAllowHighQualityMaterials=0", ',');
+        apply_list("DetailMode=0,StaticDecals=0,DecalCullDistanceScale=0.5,FogVolumes=0,SkeletalMeshLODBias=1,bAllowHighQualityMaterials=0,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
         for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "Character", "Effects" })
             add_tex_lod_bias(g, 1);
     }

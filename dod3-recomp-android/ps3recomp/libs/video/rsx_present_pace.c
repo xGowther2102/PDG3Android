@@ -97,6 +97,8 @@ static int wait_until(double t)
         if (left > 0.0015) doze(left - 0.0008 < 0.001 ? left - 0.0008 : 0.001);
 #ifdef _WIN32
         else YieldProcessor();
+#elif defined(__aarch64__)
+        else __asm__ volatile("yield");
 #endif
     }
 }

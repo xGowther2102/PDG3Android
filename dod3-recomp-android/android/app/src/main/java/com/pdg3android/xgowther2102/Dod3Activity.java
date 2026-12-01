@@ -33,8 +33,11 @@ import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLControllerManager;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.InputStream;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -136,12 +139,48 @@ public class Dod3Activity extends SDLActivity {
     }
 
     @Override
+    protected boolean isAlwaysFullscreen() {
+        return true;
+    }
+
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        hideSystemUI();
+    }
+
+    @Override
     protected void attachBaseContext(Context newBase) {
         super.attachBaseContext(LocaleHelper.wrap(newBase));
     }
 
+    private void ensureShaderOverridesExtracted() {
+        try {
+            File outFile = new File("/sdcard/Drakengard3/shaders/override/a3e8d0b0476b7c09.hlsl");
+            byte[] data;
+            try (InputStream in = getAssets().open("shaders/override/a3e8d0b0476b7c09.hlsl");
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    baos.write(buf, 0, n);
+                }
+                data = baos.toByteArray();
+            }
+            if (data.length == 0) return;
+            if (!outFile.exists() || outFile.length() != data.length) {
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                try (FileOutputStream out = new FileOutputStream(outFile)) {
+                    out.write(data);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        ensureShaderOverridesExtracted();
         super.onCreate(savedInstanceState);
         CrashReporter.install(this);
         CrashReporter.markGameSessionStart(this);
@@ -154,6 +193,8 @@ public class Dod3Activity extends SDLActivity {
         }
         installInsetsRehideListener();
         hideSystemUI();
+        mUiHandler.postDelayed(mRehideRunnable, 150L);
+        mUiHandler.postDelayed(mRehideRunnable, 600L);
 
         mPadView = new VirtualPadView(this);
         mPadView.setOnEditRequestedListener(this::enterInGamePadEditor);

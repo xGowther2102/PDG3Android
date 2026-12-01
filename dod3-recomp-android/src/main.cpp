@@ -556,13 +556,19 @@ static std::atomic<unsigned> s_fps_gen{ 0 };
 static void apply_fps_unlock(void)
 {
     const char* e = getenv("DOD3_FPS");
+#ifdef __ANDROID__
+    const char* pp = getenv("RSX_PRESENT_PACE");
+    const int pace_on = (pp && pp[0] == '1') ? 1 : 0;
+#else
+    const int pace_on = 1;
+#endif
     if (!e || !*e) {
         if (s_fps_lock >= 0) fprintf(stderr, "[fps] the title's own frame rate\n");
         s_fps_lock = -1;
         s_fps_target = 0;
         s_vblank_mult = 2;
         s_fps_gen++;
-        rsx_present_pace_enable(1);
+        rsx_present_pace_enable(pace_on);
         rsx_present_pace_period(0.0);
         return;
     }
@@ -581,7 +587,7 @@ static void apply_fps_unlock(void)
     }
     s_fps_lock = fps;
     s_fps_adaptive = adaptive;
-    rsx_present_pace_enable(fps != 0 || adaptive);
+    rsx_present_pace_enable(pace_on && (fps != 0 || adaptive));
     rsx_present_pace_period(fps ? 1.0 / fps : 0.0);
     s_fps_target = fps ? (unsigned)fps : 250u;
     s_vblank_mult = 8;
@@ -2309,13 +2315,10 @@ int main(int argc, char** argv)
      * runs down the foliage of the open levels, so that one still scales. */
     dod3_setenv("RSX_SCALE_MIN", "200", 0);
 #ifdef __ANDROID__
-    /* Scene-feedback copy optimizations (soyjxck/ps3recomp PR #1): reduce
-     * framebuffer copy bandwidth and barrier stalls in particle-heavy combat. */
-    dod3_setenv("RSX_SNAPSHOT_ALPHA_REUSE", "1", 0);
-    dod3_setenv("RSX_SNAPSHOT_DIRTY_RECTS", "1", 0);
-    dod3_setenv("RSX_SNAPSHOT_BOUNDS_BOX", "1", 0);
-    dod3_setenv("RSX_SNAPSHOT_READER_CULL", "1", 0);
-    dod3_setenv("RSX_SNAPSHOT_SCOPED_BARRIERS", "1", 0);
+    /* Prefer 1 feedback snapshot per pass on mobile TBDR GPUs to avoid hundreds
+     * of mid-pass RenderPass splits and duplicate CPU staging copies, while
+     * keeping layout-scoped image barriers. */
+    dod3_setenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS", "1", 0);
     dod3_setenv("RSX_SNAPSHOT_IMAGE_BARRIERS", "1", 0);
 #endif
     /* Our own version of the title's depth-of-field and bloom composite
@@ -2339,9 +2342,15 @@ int main(int argc, char** argv)
     const char* pq = getenv("DOD3_POSTFX_QUALITY");
     const char* hdr = getenv("RSX_HDR");
     const bool postfx_high = pq && !strcmp(pq, "high");
-    if (postfx_high || (hdr && *hdr && hdr[0] != '0')) {
-        static std::string dir = "shaders/override";
+    const bool hdr_on = hdr && *hdr && hdr[0] != '0';
+    if (postfx_high || hdr_on) {
+        std::string dir;
         std::vector<std::string> where;
+#ifdef __ANDROID__
+        if (const char* base = getenv("DOD3_INSTALL_BASE"); base && *base)
+            where.push_back(std::string(base) + "/shaders/override");
+        where.push_back("/sdcard/Drakengard3/shaders/override");
+#endif
 #ifdef __APPLE__
         if (const char* res = dod3_mac_resources_dir()) where.push_back(std::string(res) + "/shaders/override");
 #elif defined(__linux__)
@@ -2351,11 +2360,24 @@ int main(int argc, char** argv)
 #endif
         const size_t slash = s_exe_path.find_last_of("/\\");
         if (slash != std::string::npos) where.push_back(s_exe_path.substr(0, slash + 1) + "shaders/override");
+        where.push_back("shaders/override");
         std::error_code ec;
         for (const std::string& w : where)
             if (std::filesystem::is_directory(std::filesystem::u8path(w), ec)) { dir = w; break; }
-        dod3_setenv("RSX_FP_OVERRIDE_DIR", dir.c_str(), 0);
-        if (postfx_high) dod3_setenv("RSX_FP_OVERRIDE_DEFINES", "POSTFX_HIGH", 0);
+        if (!dir.empty()) {
+            static std::string s_override_dir;
+            s_override_dir = dir;
+            dod3_setenv("RSX_FP_OVERRIDE_DIR", s_override_dir.c_str(), 0);
+            std::string defs;
+            if (postfx_high) defs = "POSTFX_HIGH";
+            if (hdr_on) {
+                if (!defs.empty()) defs += ",";
+                defs += "RSX_HDR";
+            }
+            if (!defs.empty()) dod3_setenv("RSX_FP_OVERRIDE_DEFINES", defs.c_str(), 0);
+            fprintf(stderr, "[postfx] override dir: %s (high=%d, hdr=%d)\n", s_override_dir.c_str(),
+                    postfx_high ? 1 : 0, hdr_on ? 1 : 0);
+        }
     }
     /* Translated shaders survive between runs (see rsx_metal_backend.m). */
     dod3_setenv("PS3RECOMP_MSL_CACHE", "cache/msl", 0);
@@ -2481,15 +2503,25 @@ int main(int argc, char** argv)
      * frame clock owns the main thread. A guest exit ends the process from
      * its own thread. */
     s_boot_entry = entry;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 256u * 1024 * 1024);
     pthread_t guest;
-    if (pthread_create(&guest, &attr, guest_main, NULL) != 0) {
+    int rc_th = -1;
+#ifdef __ANDROID__
+    const size_t stacks[] = { 32u * 1024u * 1024u, 16u * 1024u * 1024u, 0u };
+#else
+    const size_t stacks[] = { 256u * 1024u * 1024u, 0u };
+#endif
+    for (size_t si = 0; si < sizeof(stacks) / sizeof(stacks[0]); si++) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        if (stacks[si] > 0) pthread_attr_setstacksize(&attr, stacks[si]);
+        rc_th = pthread_create(&guest, &attr, guest_main, NULL);
+        pthread_attr_destroy(&attr);
+        if (rc_th == 0) break;
+    }
+    if (rc_th != 0) {
         fprintf(stderr, "ERROR: could not start the guest thread\n");
         return 1;
     }
-    pthread_attr_destroy(&attr);
     frame_clock(NULL);
     return 0;
 #else

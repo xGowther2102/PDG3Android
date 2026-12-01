@@ -414,7 +414,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         setContentView(mLayout);
 
-        setWindowStyle(false);
+        setWindowStyle(isAlwaysFullscreen());
 
         getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(this);
 
@@ -427,6 +427,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 SDLActivity.onNativeDropFile(filename);
             }
         }
+    }
+
+    protected boolean isAlwaysFullscreen() {
+        return false;
     }
 
     protected void pauseNativeThread() {
@@ -773,7 +777,19 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     if (context instanceof Activity) {
                         Window window = ((Activity) context).getWindow();
                         if (window != null) {
-                            if ((msg.obj instanceof Integer) && ((Integer) msg.obj != 0)) {
+                            boolean fullscreen = ((msg.obj instanceof Integer) && ((Integer) msg.obj != 0))
+                                    || ((context instanceof SDLActivity) && ((SDLActivity) context).isAlwaysFullscreen());
+                            if (fullscreen) {
+                                if (Build.VERSION.SDK_INT >= 30) {
+                                    window.setDecorFitsSystemWindows(false);
+                                    android.view.WindowInsetsController ic = window.getInsetsController();
+                                    if (ic != null) {
+                                        ic.hide(android.view.WindowInsets.Type.statusBars()
+                                                | android.view.WindowInsets.Type.navigationBars());
+                                        ic.setSystemBarsBehavior(
+                                                android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                                    }
+                                }
                                 int flags = View.SYSTEM_UI_FLAG_FULLSCREEN |
                                         View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
                                         View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
@@ -839,6 +855,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     // Send a message from the SDLMain thread
     boolean sendCommand(int command, Object data) {
+        if (command == COMMAND_CHANGE_WINDOW_STYLE && isAlwaysFullscreen()) {
+            data = 1;
+        }
         Message msg = commandHandler.obtainMessage();
         msg.arg1 = command;
         msg.obj = data;

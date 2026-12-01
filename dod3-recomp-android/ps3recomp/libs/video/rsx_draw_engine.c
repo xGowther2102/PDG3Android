@@ -3505,7 +3505,11 @@ typedef struct {
     EngVCSpan span[RSX_DSP_NUM_VERTEX_ATTR];
 } EngVCFill;
 #define ENG_VC_SLOTS  8192u                 /* power of two                 */
+#ifdef __ANDROID__
+#define ENG_VC_BUDGET ((size_t)128 << 20)
+#else
 #define ENG_VC_BUDGET ((size_t)384 << 20)
+#endif
 #define ENG_VC_GPU_MIN ((size_t)64 << 10)    /* entries this big get a buffer */
 static EngVCEntry* s_vc;
 static u32 s_vc_count;
