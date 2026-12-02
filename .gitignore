@@ -61,5 +61,13 @@ logs/
 keys.txt
 dod3.log
 dod3.prev.log
+
+# Notas privadas, estudios de ingeniería inversa y capturas internas (no subir)
 capturas_nosubir/
 dod3-recomp-android/docs/REVERSE_ENGINEERING_NOTES.md
+*REVERSE_ENGINEERING*.md
+*_NOTES.md
+*_RESEARCH*.md
+*_ESTUDIO*.md
+*_PRIVADO*.md
+*nosubir*

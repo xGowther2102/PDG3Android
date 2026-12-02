@@ -39,6 +39,7 @@ extern "C" {
 #define RSX_SPV_BIND_VS_TEX      18u   /* + N */
 #define RSX_SPV_BIND_FS_SAMP     32u
 #define RSX_SPV_BIND_VS_SAMP     48u   /* + N */
+#define RSX_SPV_BIND_FS_CSAMP    52u   /* SamplerComparisonState rsx_csamp[16] (s20) */
 
 /* 1 when built with glslang (PS3RECOMP_HAVE_GLSLANG_SPIRV), 0 for the stub. */
 int rsx_hlsl_to_spirv_available(void);

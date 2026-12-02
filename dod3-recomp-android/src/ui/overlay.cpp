@@ -13,6 +13,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
 
 #ifdef _WIN32
 #include "ui/look.h"
@@ -37,6 +40,7 @@ struct Toast {
     std::string name, detail;
     char grade = 'B';
     std::vector<uint8_t> rgba;   /* the icon */
+    std::vector<uint8_t> png;    /* Android raw PNG for Java toast */
     int w = 0, h = 0;
 };
 
@@ -77,6 +81,10 @@ void on_unlock(const TrophyUnlockEvent* e, void* user)
         const std::vector<uint8_t> file(e->icon_png, e->icon_png + e->icon_size);
         if (dod3setup::png_rgba(file, &t.rgba, &t.w, &t.h)) halve(t);
         else t.rgba.clear();
+    }
+#elif defined(__ANDROID__)
+    if (e->icon_png && e->icon_size) {
+        t.png.assign(e->icon_png, e->icon_png + e->icon_size);
     }
 #endif
     std::lock_guard<std::mutex> lk(g_mu);
@@ -311,3 +319,33 @@ void dod3_overlay_install()
     if (popups) rsx_overlay_set(overlay_frame, nullptr);
 #endif
 }
+
+#ifdef __ANDROID__
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativePollTrophyToast(JNIEnv* env, jclass)
+{
+    Toast t;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_queue.empty()) return nullptr;
+        t = std::move(g_queue.front());
+        g_queue.pop_front();
+    }
+    jclass objCls = env->FindClass("java/lang/Object");
+    if (!objCls) return nullptr;
+    jobjectArray out = env->NewObjectArray(4, objCls, nullptr);
+    if (!out) return nullptr;
+    char gbuf[2] = { t.grade, '\0' };
+    env->SetObjectArrayElement(out, 0, env->NewStringUTF(gbuf));
+    env->SetObjectArrayElement(out, 1, env->NewStringUTF(t.name.c_str()));
+    env->SetObjectArrayElement(out, 2, env->NewStringUTF(t.detail.c_str()));
+    if (!t.png.empty()) {
+        jbyteArray ba = env->NewByteArray((jsize)t.png.size());
+        if (ba) {
+            env->SetByteArrayRegion(ba, 0, (jsize)t.png.size(), reinterpret_cast<const jbyte*>(t.png.data()));
+            env->SetObjectArrayElement(out, 3, ba);
+        }
+    }
+    return out;
+}
+#endif

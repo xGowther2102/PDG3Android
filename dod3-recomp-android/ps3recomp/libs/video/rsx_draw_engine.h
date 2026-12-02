@@ -73,6 +73,7 @@ typedef struct rsx_be_sampler_desc {
      * edge texel instead -- nearer than black for the colours seen (a video
      * title's chroma planes border at 0x80, neutral). */
     u8  border;
+    u8  compare_enable, compare_func;
     float min_lod, max_lod;
 } rsx_be_sampler_desc;
 
@@ -345,6 +346,12 @@ typedef struct rsx_draw_backend {
      * above such a shader's text; zero leaves the RGBA16F plane (rgb what
      * went to the frame, a how many times brighter it was). */
     int hdr_plane_packed;
+    /* Optional. Crop a depth target to its top-left (w x h) region for
+     * hardware shadow-compare sampling without an R32F shader resolve. */
+    u32 (*depth_crop)(void* user, u32 depth, u32 w, u32 h);
+    /* Optional. Returns nonzero when hardware SamplerComparisonState sampling
+     * of depth textures (SampleCmpLevelZero) is active. */
+    int (*hw_shadow_compare)(void* user);
 } rsx_draw_backend;
 
 /* ---- the engine --------------------------------------------------------- */

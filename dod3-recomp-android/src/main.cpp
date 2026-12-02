@@ -54,6 +54,7 @@
 #include "install/install.h"           /* the release layout (the installer) */
 #include "ui/ini.h"                    /* dod3.ini */
 #include "ui/overlay.h"                /* the in-game layer: the trophy pop-ups */
+#include "ps3recomp/libs/network/trophy_host.h" /* ps3recomp: trophy pack folder */
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
  * VirtualAlloc, the scalar typedefs -- from one place. On Windows this is a
@@ -105,9 +106,16 @@ int dod3_setup_linux(const char* base_dir, int force);
 #endif
 
 void dod3_settings_menu_install();  /* src/ui/settings_menu.cpp: the Graphics Settings page */
+void dod3_settings_apply_live(const char* key, const char* v);
 void dod3_hud_aspect_install();     /* src/patches/hud_aspect.cpp */
 void dod3_song_autoplay_install();  /* src/patches/song_autoplay.cpp */
 void dod3_cheats_install();         /* src/patches/cheats.cpp */
+
+#ifdef __ANDROID__
+#include <jni.h>
+static std::mutex s_opt_mu;
+static std::vector<std::pair<std::string, std::string>> s_opt_q;
+#endif
 void dod3_dragon_cursor_install();  /* src/patches/dragon_cursor.cpp */
 void dod3_pawn_step_install();      /* src/patches/pawn_step.cpp */
 void dod3_camera_push_install();    /* src/patches/camera_push.cpp */
@@ -775,6 +783,45 @@ static void pgo_write(void) {}
  * window's close button takes, from the frame loop, once no save is being
  * written. */
 extern "C" int ps3_savedata_busy(void);   /* libs/system/cellSaveData.c */
+
+#ifdef __ANDROID__
+static void drain_runtime_options()
+{
+    std::vector<std::pair<std::string, std::string>> todo;
+    {
+        std::lock_guard<std::mutex> lk(s_opt_mu);
+        if (s_opt_q.empty()) return;
+        todo.swap(s_opt_q);
+    }
+    for (const auto& kv : todo) {
+        const char* k = kv.first.c_str();
+        const char* v = kv.second.empty() ? nullptr : kv.second.c_str();
+        if (v) dod3_setenv(k, v, 1);
+        else dod3_unsetenv(k);
+        dod3_settings_apply_live(k, v);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetRuntimeOption(JNIEnv* env, jclass, jstring jkey, jstring jval)
+{
+    if (!jkey) return;
+    const char* ks = env->GetStringUTFChars(jkey, nullptr);
+    const char* vs = jval ? env->GetStringUTFChars(jval, nullptr) : nullptr;
+    {
+        std::lock_guard<std::mutex> lk(s_opt_mu);
+        s_opt_q.emplace_back(ks ? ks : "", vs ? vs : "");
+    }
+    if (ks) env->ReleaseStringUTFChars(jkey, ks);
+    if (vs && jval) env->ReleaseStringUTFChars(jval, vs);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeIsSaveBusy(JNIEnv*, jclass)
+{
+    return ps3_savedata_busy() ? JNI_TRUE : JNI_FALSE;
+}
+#endif
 static std::atomic<bool> s_quit_asked;
 void dod3_quit()
 {
@@ -1579,6 +1626,9 @@ static DWORD WINAPI frame_clock(LPVOID)
         fps_install_override();
         dod3_sysset_poll();
         dod3_prompts_poll();
+#ifdef __ANDROID__
+        drain_runtime_options();
+#endif
         render_tick_poll(now);
         if (s_fps_gen.load() != vblank_gen) {
             vblank_gen = s_fps_gen.load();
@@ -2167,6 +2217,8 @@ int main(int argc, char** argv)
 #ifdef __ANDROID__
         if (dod3_android_vfs_init(data)) {
             snprintf(s_release_elf, sizeof s_release_elf, "%s", dod3_android_vfs_eboot_path());
+            static std::string s_trophy_pack_dir = std::string(data) + "/cache";
+            trophy_host_set_pack_dir(s_trophy_pack_dir.c_str());
         }
 #endif
         if (dod3_setup_linux(data, force_setup ? 1 : 0) != 0) return 1;

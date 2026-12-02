@@ -42,11 +42,14 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -72,9 +75,12 @@ public class LauncherActivity extends Activity {
     private static final int COL_OK      = Color.rgb(76, 175, 80);
     private static final int COL_WARN    = Color.rgb(255, 167, 38);
 
-    private static final int REQ_PICK_MOD  = 1001;
-    private static final int REQ_PICK_BASE = 1002;
-    private static final int REQ_PICK_DLC  = 1003;
+    private static final int REQ_PICK_MOD     = 1001;
+    private static final int REQ_PICK_BASE    = 1002;
+    private static final int REQ_PICK_DLC     = 1003;
+    private static final int REQ_EXPORT_SAVES = 1004;
+    private static final int REQ_IMPORT_SAVES = 1005;
+    private static final int REQ_PICK_DRIVER  = 1006;
 
     private static final Map<String, String> KNOWN_DLC_NAMES = new LinkedHashMap<>();
     static {
@@ -131,6 +137,8 @@ public class LauncherActivity extends Activity {
     private int mSetupStep = 0;
     private boolean mSetupManualOpen = false;
     private boolean mCrashDialogShowing = false;
+    private boolean mDriverGuardDialogShown = false;
+    private int mDriverRepoFilter = 0; // 0=Recommended, 1=Adreno, 2=Mali, 3=All
     private volatile boolean mUpdateDialogShowing = false;
     private volatile boolean mUpdateDownloadCancelled = false;
     private volatile File mPendingInstallApk = null;
@@ -493,10 +501,11 @@ public class LauncherActivity extends Activity {
                 showSetupGuide(false);
             } else if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) {
                 populateSetupOverlay();
-            } else if (mContentContainer != null && (mActiveTab == 0 || mActiveTab == 3 || mActiveTab == 4)) {
+            } else if (mContentContainer != null && (mActiveTab == 0 || mActiveTab == 3 || mActiveTab == 4 || mActiveTab == 6)) {
                 selectTab(mActiveTab);
             }
         });
+        checkDriverCrashGuard();
         checkPendingCrashAsync();
         if (mPendingInstallApk != null) {
             File apkToInstall = mPendingInstallApk;
@@ -679,6 +688,7 @@ public class LauncherActivity extends Activity {
             getString(R.string.tab_mods),
             getString(R.string.tab_files),
             getString(R.string.tab_cheats),
+            getString(R.string.tab_drivers),
             getString(R.string.tab_info)
         };
         mNavButtons = new TextView[tabNames.length];
@@ -1302,7 +1312,8 @@ public class LauncherActivity extends Activity {
             case 3: buildModsTab(); break;
             case 4: buildFilesTab(); break;
             case 5: buildCheatsTab(); break;
-            case 6: buildInfoTab(); break;
+            case 6: buildDriversTab(); break;
+            case 7: buildInfoTab(); break;
         }
         applyLauncherFont(mContentContainer);
     }
@@ -1596,20 +1607,24 @@ public class LauncherActivity extends Activity {
                 val -> { mIni.set("RSX_SCALE", val); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_fps_title), getString(R.string.gfx_fps_desc),
-                new String[] { "30 FPS", "60 FPS", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
-                new String[] { "", "60", "adaptive", "uncapped" },
+                new String[] { "30 FPS", "40 FPS", "45 FPS", "60 FPS", "90 FPS", "120 FPS", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
+                new String[] { "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
                 mIni.get("DOD3_FPS", ""),
                 val -> { mIni.set("DOD3_FPS", val); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_aspect_title), getString(R.string.gfx_aspect_desc),
-                new String[] { "16:9", getString(R.string.opt_auto), "21:9" },
-                new String[] { "", "auto", "21:9" },
+                new String[] { "16:9", "16:10", getString(R.string.opt_auto), "20:9", "21:9" },
+                new String[] { "", "16:10", "auto", "20:9", "21:9" },
                 mIni.get("DOD3_ASPECT", ""),
                 val -> mIni.set("DOD3_ASPECT", val));
 
         addSwitchRow(getString(R.string.gfx_vsync_title), getString(R.string.gfx_vsync_desc),
                 mIni.getBool("RSX_VSYNC", true),
                 on -> { mIni.set("RSX_VSYNC", on ? "1" : "0"); refreshPresetBanner(); });
+
+        addSwitchRow(getString(R.string.gfx_pace_title), getString(R.string.gfx_pace_desc),
+                mIni.getBool("RSX_PRESENT_PACE", false),
+                on -> mIni.set("RSX_PRESENT_PACE", on ? "1" : "0"));
 
         addChoiceRow(getString(R.string.gfx_aa_title), getString(R.string.gfx_aa_desc),
                 new String[] { getString(R.string.opt_off), "FXAA" },
@@ -1624,8 +1639,8 @@ public class LauncherActivity extends Activity {
                 val -> { mIni.set("RSX_ANISO", val); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_fov_title), getString(R.string.gfx_fov_desc),
-                new String[] { getString(R.string.opt_original), "+10°", "+15°", "+20°" },
-                new String[] { "", "10", "15", "20" },
+                new String[] { getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
+                new String[] { "", "5", "10", "15", "20", "25", "30" },
                 mIni.get("DOD3_FOV", ""),
                 val -> mIni.set("DOD3_FOV", val));
 
@@ -1978,6 +1993,14 @@ public class LauncherActivity extends Activity {
                 mIni.getBool("RSX_SKIP_OCCLUSION", true),
                 on -> mIni.set("RSX_SKIP_OCCLUSION", on ? "1" : "0"));
 
+        addSwitchRow(getString(R.string.sys_load_idle_title), getString(R.string.sys_load_idle_desc),
+                "2".equals(mIni.get("DOD3_LOAD_IDLE", "")),
+                on -> mIni.set("DOD3_LOAD_IDLE", on ? "2" : ""));
+
+        addSwitchRow(getString(R.string.sys_sync_shaders_title), getString(R.string.sys_sync_shaders_desc),
+                "0".equals(mIni.get("RSX_ASYNC_SHADERS", "")),
+                on -> mIni.set("RSX_ASYNC_SHADERS", on ? "0" : ""));
+
         LinearLayout cacheCard = makeRowCard();
         TextView t = new TextView(this);
         t.setText(R.string.sys_cache_title);
@@ -1994,19 +2017,7 @@ public class LauncherActivity extends Activity {
         cacheCard.addView(d);
 
         TextView btnClear = makeActionButton(getString(R.string.sys_cache_btn));
-        btnClear.setOnClickListener(v -> {
-            File sc = new File(mBaseDir, "cache/spirv");
-            int removed = 0;
-            if (sc.isDirectory() && sc.listFiles() != null) {
-                for (File f : sc.listFiles()) if (f.delete()) removed++;
-            }
-            File vkCache = new File(mBaseDir, "cache/vk_pipeline.bin");
-            if (vkCache.isFile() && vkCache.delete()) removed++;
-            File vkTmp = new File(mBaseDir, "cache/vk_pipeline.bin.tmp");
-            if (vkTmp.isFile()) vkTmp.delete();
-            refreshStatusChips();
-            Toast.makeText(this, getString(R.string.sys_cache_toast, removed), Toast.LENGTH_SHORT).show();
-        });
+        btnClear.setOnClickListener(v -> clearAllShaderCaches());
         cacheCard.addView(btnClear);
         mContentContainer.addView(cacheCard);
     }
@@ -2342,6 +2353,60 @@ public class LauncherActivity extends Activity {
         logBtns.addView(btnSaveDiag);
         logCard.addView(logBtns);
         mContentContainer.addView(logCard);
+
+        // 5. Portable Saves Backup (.zip) card
+        LinearLayout savesCard = makeRowCard();
+        TextView st = new TextView(this);
+        st.setText(R.string.files_saves_title);
+        st.setTextColor(COL_TEXT);
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        st.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        savesCard.addView(st);
+
+        SaveBackupHelper.Result scnt = SaveBackupHelper.countLocalSaves(mBaseDir);
+        TextView sd = new TextView(this);
+        sd.setText(scnt.ok ? getString(R.string.files_saves_summary, scnt.fileCount) : getString(R.string.files_saves_empty));
+        sd.setTextColor(scnt.ok ? COL_OK : COL_MUTED);
+        sd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        sd.setPadding(0, dp(2), 0, dp(10));
+        savesCard.addView(sd);
+
+        LinearLayout saveBtns = new LinearLayout(this);
+        saveBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnExportSaves = makeAccentButton(getString(R.string.files_btn_export_saves));
+        ((LinearLayout.LayoutParams) btnExportSaves.getLayoutParams()).rightMargin = dp(8);
+        btnExportSaves.setOnClickListener(v -> openSaveExportPicker());
+        saveBtns.addView(btnExportSaves);
+
+        TextView btnImportSaves = makeActionButton(getString(R.string.files_btn_import_saves));
+        btnImportSaves.setOnClickListener(v -> openSaveImportPicker());
+        saveBtns.addView(btnImportSaves);
+        savesCard.addView(saveBtns);
+        mContentContainer.addView(savesCard);
+
+        // 6. PS3 Trophies Viewer card
+        LinearLayout trpCard = makeRowCard();
+        TextView tt = new TextView(this);
+        tt.setText(R.string.files_trophies_title);
+        tt.setTextColor(COL_TEXT);
+        tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        trpCard.addView(tt);
+
+        TrophyPackReader.PackSummary tp = TrophyPackReader.load(mBaseDir);
+        TextView td = new TextView(this);
+        td.setText(tp.loaded
+                ? getString(R.string.files_trophies_ready, tp.unlockedCount, tp.items.size())
+                : getString(R.string.files_trophies_missing));
+        td.setTextColor(tp.loaded ? COL_OK : COL_MUTED);
+        td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        td.setPadding(0, dp(2), 0, dp(10));
+        trpCard.addView(td);
+
+        TextView btnTrophies = makeActionButton(getString(R.string.files_btn_trophies));
+        btnTrophies.setOnClickListener(v -> showTrophiesDialog(tp));
+        trpCard.addView(btnTrophies);
+        mContentContainer.addView(trpCard);
     }
 
     private boolean ensurePermissionCard() {
@@ -2391,9 +2456,645 @@ public class LauncherActivity extends Activity {
         addSwitchRow(getString(R.string.cheat_song_title), getString(R.string.cheat_song_desc),
                 mIni.getBool("DOD3_SONG_AUTOPLAY", false),
                 on -> mIni.set("DOD3_SONG_AUTOPLAY", on ? "1" : ""));
+
+        addSectionHeader(getString(R.string.cheats_exp_title), getString(R.string.cheats_exp_sub));
+
+        addSwitchRow(getString(R.string.cheat_stamina_title), getString(R.string.cheat_stamina_desc),
+                mIni.getBool("DOD3_CHEAT_STAMINA", false),
+                on -> mIni.set("DOD3_CHEAT_STAMINA", on ? "1" : ""));
+
+        addSwitchRow(getString(R.string.cheat_air_title), getString(R.string.cheat_air_desc),
+                mIni.getBool("DOD3_CHEAT_AIR_STEP", false),
+                on -> mIni.set("DOD3_CHEAT_AIR_STEP", on ? "1" : ""));
+
+        addSwitchRow(getString(R.string.cheat_ohk_title), getString(R.string.cheat_ohk_desc),
+                mIni.getBool("DOD3_CHEAT_OHK", false),
+                on -> mIni.set("DOD3_CHEAT_OHK", on ? "1" : ""));
+
+        addSwitchRow(getString(R.string.cheat_allies_title), getString(R.string.cheat_allies_desc),
+                mIni.getBool("DOD3_CHEAT_ALLIES", false),
+                on -> mIni.set("DOD3_CHEAT_ALLIES", on ? "1" : ""));
+
+        addChoiceRow(getString(R.string.cheat_exp_title), getString(R.string.cheat_exp_desc),
+                new String[] { "1x", "2x", "5x" },
+                new String[] { "", "2", "5" },
+                mIni.get("DOD3_CHEAT_EXP", ""),
+                val -> mIni.set("DOD3_CHEAT_EXP", val));
+
+        addSwitchRow(getString(R.string.cheat_materials_title), getString(R.string.cheat_materials_desc),
+                mIni.getBool("DOD3_CHEAT_MATERIALS", false),
+                on -> mIni.set("DOD3_CHEAT_MATERIALS", on ? "1" : ""));
+
+        addSwitchRow(getString(R.string.cheat_gold_title), getString(R.string.cheat_gold_desc),
+                mIni.getBool("DOD3_CHEAT_GOLD", false),
+                on -> mIni.set("DOD3_CHEAT_GOLD", on ? "1" : ""));
     }
 
-    // ==================== TAB 6: INFORMATION & CREDITS ====================
+    // ==================== TAB 6: GPU DRIVERS (EXPERIMENTAL) ====================
+    private void buildDriversTab() {
+        addSectionHeader(getString(R.string.drv_sec_title), getString(R.string.drv_sec_sub));
+
+        DriverManager.GpuEnvironment env = DriverManager.detectGpuEnvironment(mBaseDir);
+        String selectedId = DriverManager.getSelectedDriverId(mPrefs);
+        List<DriverManager.DriverInfo> installed = DriverManager.listDrivers(this);
+
+        if (!DriverManager.ID_SYSTEM.equals(selectedId)
+                && DriverManager.findDriverById(this, selectedId) == null) {
+            selectedId = DriverManager.ID_SYSTEM;
+            mPrefs.edit().putString(DriverManager.PREF_DRIVER_ID, DriverManager.ID_SYSTEM).apply();
+        }
+
+        // 0. Experimental Warning Banner
+        LinearLayout expCard = new LinearLayout(this);
+        expCard.setOrientation(LinearLayout.VERTICAL);
+        expCard.setPadding(dp(14), dp(11), dp(14), dp(11));
+        expCard.setBackground(makeRounded(
+                Color.argb(185, 62, 34, 14),
+                dp(10),
+                Color.argb(210, 255, 167, 38)));
+        LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        expLp.bottomMargin = dp(10);
+        expCard.setLayoutParams(expLp);
+
+        TextView expHdr = new TextView(this);
+        expHdr.setText(R.string.drv_exp_banner_title);
+        expHdr.setTextColor(COL_WARN);
+        expHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        expHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        expCard.addView(expHdr);
+
+        TextView expBody = new TextView(this);
+        expBody.setText(R.string.drv_exp_banner_desc);
+        expBody.setTextColor(Color.rgb(240, 228, 212));
+        expBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        expBody.setPadding(0, dp(3), 0, 0);
+        expCard.addView(expBody);
+        mContentContainer.addView(expCard);
+
+        // 1. Hardware & Active Loader Status Card
+        LinearLayout hwCard = makeRowCard();
+        TextView hwTitle = new TextView(this);
+        hwTitle.setText(R.string.drv_hw_title);
+        hwTitle.setTextColor(COL_TEXT);
+        hwTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        hwTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        hwCard.addView(hwTitle);
+
+        TextView hwModel = new TextView(this);
+        if (env.isAdreno) {
+            hwModel.setText(getString(R.string.drv_hw_adreno) + " · " + env.gpuModel);
+            hwModel.setTextColor(COL_OK);
+        } else if (env.isMali) {
+            hwModel.setText(getString(R.string.drv_hw_mali, env.gpuModel));
+            hwModel.setTextColor(COL_WARN);
+        } else {
+            hwModel.setText(getString(R.string.drv_hw_other, env.gpuModel));
+            hwModel.setTextColor(COL_WARN);
+        }
+        hwModel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        hwModel.setPadding(0, dp(4), 0, dp(4));
+        hwCard.addView(hwModel);
+
+        if (!env.lastActiveInfo.isEmpty()) {
+            TextView lastTv = new TextView(this);
+            lastTv.setText(getString(R.string.drv_last_active, env.lastActiveInfo));
+            lastTv.setTextColor(COL_MUTED);
+            lastTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            lastTv.setPadding(0, dp(2), 0, dp(6));
+            hwCard.addView(lastTv);
+        }
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, dp(4), 0, 0);
+
+        TextView btnInstall = makeAccentButton(getString(R.string.drv_btn_install));
+        ((LinearLayout.LayoutParams) btnInstall.getLayoutParams()).rightMargin = dp(8);
+        btnInstall.setOnClickListener(v -> openDriverZipPicker());
+        btnRow.addView(btnInstall);
+
+        TextView btnClear = makeActionButton(getString(R.string.drv_btn_clear_cache));
+        btnClear.setOnClickListener(v -> clearAllShaderCaches());
+        btnRow.addView(btnClear);
+
+        hwCard.addView(btnRow);
+        mContentContainer.addView(hwCard);
+
+        // 2. Adreno Turbo Toggle (Experimental)
+        addSwitchRow(getString(R.string.drv_turbo_title), getString(R.string.drv_turbo_desc),
+                mPrefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false),
+                on -> mPrefs.edit().putBoolean(DriverManager.PREF_ADRENO_TURBO, on).apply());
+
+        addSwitchRow(getString(R.string.drv_sysmem_title), getString(R.string.drv_sysmem_desc),
+                mPrefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false),
+                on -> mPrefs.edit().putBoolean(DriverManager.PREF_TURNIP_SYSMEM, on).apply());
+
+        // 3. Automatic Online Installer (GitHub Repos)
+        TextView repoHdr = new TextView(this);
+        repoHdr.setText(R.string.drv_repo_hdr);
+        repoHdr.setTextColor(COL_TEXT);
+        repoHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        repoHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        repoHdr.setPadding(dp(2), dp(8), 0, dp(2));
+        mContentContainer.addView(repoHdr);
+
+        TextView repoSub = new TextView(this);
+        repoSub.setText(R.string.drv_repo_sub);
+        repoSub.setTextColor(COL_MUTED);
+        repoSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        repoSub.setPadding(dp(2), 0, 0, dp(8));
+        mContentContainer.addView(repoSub);
+
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams fRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fRowLp.bottomMargin = dp(8);
+        filterRow.setLayoutParams(fRowLp);
+        String[] fLabels = {
+            getString(R.string.drv_filter_rec),
+            getString(R.string.drv_filter_adreno),
+            getString(R.string.drv_filter_mali),
+            getString(R.string.drv_filter_all)
+        };
+        for (int i = 0; i < fLabels.length; i++) {
+            final int fi = i;
+            boolean sel = (mDriverRepoFilter == fi);
+            TextView pill = new TextView(this);
+            pill.setText(fLabels[i]);
+            pill.setTextColor(sel ? Color.WHITE : COL_MUTED);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            pill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            pill.setPadding(dp(11), dp(6), dp(11), dp(6));
+            pill.setBackground(makeRounded(
+                    sel ? COL_ACCENT : Color.argb(180, 32, 32, 46),
+                    dp(8),
+                    sel ? COL_ACCENT2 : COL_BORDER));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            plp.rightMargin = dp(6);
+            pill.setOnClickListener(v -> {
+                mDriverRepoFilter = fi;
+                selectTab(mActiveTab);
+            });
+            filterRow.addView(pill, plp);
+        }
+        mContentContainer.addView(filterRow);
+
+        for (DriverRepoClient.RepoEntry repo : DriverRepoClient.REPOS) {
+            if (!matchesRepoFilter(repo, env, mDriverRepoFilter)) continue;
+            addRepoCatalogCard(repo);
+        }
+
+        // 4. Installed Drivers List
+        TextView listHdr = new TextView(this);
+        listHdr.setText(R.string.drv_list_hdr);
+        listHdr.setTextColor(COL_TEXT);
+        listHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        listHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        listHdr.setPadding(dp(2), dp(8), 0, dp(6));
+        mContentContainer.addView(listHdr);
+
+        addDriverOptionCard(
+                DriverManager.ID_SYSTEM,
+                getString(R.string.drv_system_title),
+                getString(R.string.drv_system_desc),
+                null,
+                DriverManager.ID_SYSTEM.equals(selectedId),
+                null);
+
+        if (installed.isEmpty()) {
+            LinearLayout hintCard = makeRowCard();
+            TextView ht = new TextView(this);
+            ht.setText(R.string.drv_empty_hint);
+            ht.setTextColor(COL_MUTED);
+            ht.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            hintCard.addView(ht);
+            mContentContainer.addView(hintCard);
+        } else {
+            for (DriverManager.DriverInfo d : installed) {
+                String title = d.driverVersion.isEmpty()
+                        ? d.name : (d.name + " · v" + d.driverVersion);
+                String vendor = d.vendor.isEmpty() ? d.libraryName : d.vendor;
+                String meta = getString(R.string.drv_meta_fmt, vendor, d.libraryName,
+                        Math.max(26, d.minApi), d.soCount);
+                String desc = d.description.isEmpty() ? meta : (meta + "\n" + d.description);
+                addDriverOptionCard(d.id, title, desc, d.author,
+                        d.id.equals(selectedId), d);
+            }
+        }
+    }
+
+    private boolean matchesRepoFilter(DriverRepoClient.RepoEntry repo, DriverManager.GpuEnvironment env, int filter) {
+        if (filter == 1) return DriverRepoClient.FAMILY_ADRENO.equals(repo.family);
+        if (filter == 2) return DriverRepoClient.FAMILY_MALI.equals(repo.family);
+        if (filter == 3) return true;
+        // 0 = Recommended for current GPU (if neither Adreno nor Mali detected, show all)
+        if (env.isAdreno) return DriverRepoClient.FAMILY_ADRENO.equals(repo.family);
+        if (env.isMali) return DriverRepoClient.FAMILY_MALI.equals(repo.family);
+        return true;
+    }
+
+    private void addRepoCatalogCard(final DriverRepoClient.RepoEntry repo) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setBackground(makeRounded(COL_CARD, dp(10), COL_BORDER));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        card.setLayoutParams(lp);
+        card.setOnClickListener(v -> openRepoReleasesDialog(repo));
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvName = new TextView(this);
+        tvName.setText(repo.displayName);
+        tvName.setTextColor(COL_TEXT);
+        tvName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvName.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        top.addView(tvName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView badge = new TextView(this);
+        badge.setText(repo.targetTag);
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        badge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+        boolean isMali = DriverRepoClient.FAMILY_MALI.equals(repo.family);
+        badge.setBackground(makeRounded(
+                isMali ? Color.argb(180, 120, 72, 20) : Color.argb(180, 48, 72, 120),
+                dp(5), Color.TRANSPARENT));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.leftMargin = dp(8);
+        top.addView(badge, blp);
+        left.addView(top);
+
+        TextView tvSlug = new TextView(this);
+        tvSlug.setText(repo.ownerRepo + (isMali ? " · " + getString(R.string.drv_repo_mali_note) : ""));
+        tvSlug.setTextColor(Color.rgb(142, 168, 210));
+        tvSlug.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tvSlug.setPadding(0, dp(2), 0, 0);
+        left.addView(tvSlug);
+
+        TextView tvSum = new TextView(this);
+        tvSum.setText(repo.summary);
+        tvSum.setTextColor(COL_MUTED);
+        tvSum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvSum.setPadding(0, dp(2), 0, 0);
+        left.addView(tvSum);
+
+        card.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnBrowse = makeActionButton(getString(R.string.drv_repo_btn_browse));
+        ((LinearLayout.LayoutParams) btnBrowse.getLayoutParams()).leftMargin = dp(10);
+        btnBrowse.setOnClickListener(v -> openRepoReleasesDialog(repo));
+        card.addView(btnBrowse);
+
+        mContentContainer.addView(card);
+    }
+
+    private void openRepoReleasesDialog(final DriverRepoClient.RepoEntry repo) {
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
+            return;
+        }
+        final boolean[] cancelled = { false };
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(14), dp(16), dp(14));
+        root.setBackgroundColor(COL_BG);
+
+        TextView title = new TextView(this);
+        title.setText(repo.displayName);
+        title.setTextColor(COL_TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        root.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(repo.ownerRepo + " · " + getString(R.string.drv_exp_banner_title));
+        sub.setTextColor(COL_WARN);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        sub.setPadding(0, dp(2), 0, dp(8));
+        root.addView(sub);
+
+        final TextView statusTv = new TextView(this);
+        statusTv.setText(R.string.drv_repo_loading);
+        statusTv.setTextColor(COL_MUTED);
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statusTv.setPadding(0, dp(4), 0, dp(8));
+        root.addView(statusTv);
+
+        final android.widget.ProgressBar prog = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        prog.setIndeterminate(true);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.bottomMargin = dp(8);
+        root.addView(prog, plp);
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(listBox);
+        root.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(240)));
+
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(root)
+                .setNegativeButton(android.R.string.cancel, (d, w) -> cancelled[0] = true)
+                .create();
+        dlg.setOnCancelListener(d -> cancelled[0] = true);
+        dlg.show();
+
+        mNetExec.execute(() -> {
+            final DriverRepoClient.FetchResult res = DriverRepoClient.fetchReleases(repo);
+            runOnUiThread(() -> {
+                if (cancelled[0] || !dlg.isShowing() || isFinishing() || isDestroyed()) return;
+                prog.setIndeterminate(false);
+                prog.setVisibility(View.GONE);
+                if (!res.ok) {
+                    statusTv.setText(getString(R.string.drv_repo_err, res.errorMsg));
+                    statusTv.setTextColor(COL_ACCENT2);
+                    return;
+                }
+                if (res.assets.isEmpty()) {
+                    statusTv.setText(R.string.drv_repo_empty);
+                    return;
+                }
+                statusTv.setVisibility(View.GONE);
+                for (final DriverRepoClient.RemoteAsset asset : res.assets) {
+                    LinearLayout row = makeRowCard();
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+
+                    LinearLayout infoCol = new LinearLayout(this);
+                    infoCol.setOrientation(LinearLayout.VERTICAL);
+
+                    TextView tvAsset = new TextView(this);
+                    tvAsset.setText(asset.assetName);
+                    tvAsset.setTextColor(COL_TEXT);
+                    tvAsset.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                    tvAsset.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    infoCol.addView(tvAsset);
+
+                    String sz = asset.sizeBytes > 0 ? formatBytes(asset.sizeBytes) : "";
+                    String meta = asset.releaseTag
+                            + (asset.publishedAt.isEmpty() ? "" : " · " + asset.publishedAt)
+                            + (sz.isEmpty() ? "" : " · " + sz);
+                    TextView tvMeta = new TextView(this);
+                    tvMeta.setText(meta);
+                    tvMeta.setTextColor(COL_MUTED);
+                    tvMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                    infoCol.addView(tvMeta);
+
+                    row.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                    final TextView btnDl = makeAccentButton(getString(R.string.drv_repo_dl_btn));
+                    btnDl.setPadding(dp(10), dp(6), dp(10), dp(6));
+                    ((LinearLayout.LayoutParams) btnDl.getLayoutParams()).leftMargin = dp(8);
+                    btnDl.setOnClickListener(v -> {
+                        if (SaveBackupHelper.isGameProcessRunning(this)) {
+                            Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        btnDl.setEnabled(false);
+                        statusTv.setVisibility(View.VISIBLE);
+                        statusTv.setTextColor(COL_TEXT);
+                        statusTv.setText(getString(R.string.drv_repo_downloading, asset.assetName, 0));
+                        prog.setVisibility(View.VISIBLE);
+                        prog.setIndeterminate(false);
+                        prog.setMax(100);
+                        prog.setProgress(0);
+
+                        mNetExec.execute(() -> {
+                            File zip = null;
+                            try {
+                                zip = DriverRepoClient.downloadZipToCache(this, asset.downloadUrl, asset.assetName,
+                                        new DriverRepoClient.ProgressListener() {
+                                            @Override
+                                            public void onProgress(long downloaded, long total) {
+                                                int pct = (total > 0) ? (int) Math.min(100L, (downloaded * 100L) / total) : 0;
+                                                runOnUiThread(() -> {
+                                                    if (!dlg.isShowing() || cancelled[0]) return;
+                                                    prog.setIndeterminate(total <= 0);
+                                                    prog.setProgress(pct);
+                                                    statusTv.setText(getString(R.string.drv_repo_downloading, asset.assetName, pct));
+                                                });
+                                            }
+
+                                            @Override
+                                            public boolean isCancelled() {
+                                                return cancelled[0] || isFinishing() || isDestroyed();
+                                            }
+                                        });
+                                if (zip == null || cancelled[0]) return;
+                                final DriverManager.ImportResult imp = DriverManager.importZip(this, Uri.fromFile(zip));
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    prog.setVisibility(View.GONE);
+                                    btnDl.setEnabled(true);
+                                    handleDriverImportResult(imp);
+                                    if (imp.ok && dlg.isShowing()) dlg.dismiss();
+                                });
+                            } catch (final Throwable t) {
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    prog.setVisibility(View.GONE);
+                                    btnDl.setEnabled(true);
+                                    String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                                    statusTv.setText(getString(R.string.drv_repo_dl_err, err));
+                                    statusTv.setTextColor(COL_ACCENT2);
+                                });
+                            } finally {
+                                if (zip != null && zip.exists()) zip.delete();
+                            }
+                        });
+                    });
+                    row.addView(btnDl);
+                    listBox.addView(row);
+                }
+            });
+        });
+    }
+
+    private void handleDriverImportResult(DriverManager.ImportResult res) {
+        if (res != null && res.ok && res.driver != null) {
+            mPrefs.edit().putString(DriverManager.PREF_DRIVER_ID, res.driver.id).apply();
+            selectTab(mActiveTab);
+            Toast.makeText(this, getString(R.string.drv_install_ok, res.driver.name), Toast.LENGTH_LONG).show();
+        } else if (res != null && "api".equals(res.errorKey)) {
+            Toast.makeText(this, getString(R.string.drv_err_api, res.requiredApi), Toast.LENGTH_LONG).show();
+        } else {
+            String ek = (res != null) ? res.errorKey : "io";
+            int errRes = "meta".equals(ek) ? R.string.drv_err_meta
+                    : "no_so".equals(ek) ? R.string.drv_err_no_so
+                    : "elf".equals(ek) ? R.string.drv_err_elf
+                    : "invalid".equals(ek) ? R.string.drv_err_invalid
+                    : R.string.drv_err_io;
+            Toast.makeText(this, getString(errRes), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void addDriverOptionCard(String id, String title, String desc, String author,
+                                     boolean active, DriverManager.DriverInfo removable) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setBackground(makeRounded(
+                active ? Color.argb(175, 52, 24, 30) : COL_CARD,
+                dp(10),
+                active ? Color.argb(210, 229, 57, 65) : COL_BORDER));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        card.setLayoutParams(lp);
+        card.setOnClickListener(v -> selectDriverId(id));
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextColor(COL_TEXT);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        titleRow.addView(tvTitle);
+
+        if (active) {
+            TextView badge = new TextView(this);
+            badge.setText(R.string.drv_badge_active);
+            badge.setTextColor(Color.WHITE);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            badge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+            badge.setBackground(makeRounded(COL_ACCENT, dp(6), Color.TRANSPARENT));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(8);
+            titleRow.addView(badge, blp);
+        }
+        left.addView(titleRow);
+
+        TextView tvDesc = new TextView(this);
+        tvDesc.setText(desc);
+        tvDesc.setTextColor(COL_MUTED);
+        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvDesc.setPadding(0, dp(3), 0, 0);
+        left.addView(tvDesc);
+
+        if (author != null && !author.isEmpty()) {
+            TextView tvAuth = new TextView(this);
+            tvAuth.setText("by " + author);
+            tvAuth.setTextColor(Color.rgb(138, 138, 158));
+            tvAuth.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tvAuth.setPadding(0, dp(2), 0, 0);
+            left.addView(tvAuth);
+        }
+
+        card.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (removable != null) {
+            TextView btnDel = makeActionButton(getString(R.string.drv_btn_delete));
+            ((LinearLayout.LayoutParams) btnDel.getLayoutParams()).leftMargin = dp(10);
+            btnDel.setOnClickListener(v -> confirmDeleteDriver(removable));
+            card.addView(btnDel);
+        }
+
+        mContentContainer.addView(card);
+    }
+
+    private void selectDriverId(String id) {
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
+            return;
+        }
+        mPrefs.edit().putString(DriverManager.PREF_DRIVER_ID, id).apply();
+        selectTab(mActiveTab);
+    }
+
+    private void openDriverZipPicker() {
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+        startActivityForResult(intent, REQ_PICK_DRIVER);
+    }
+
+    private void confirmDeleteDriver(final DriverManager.DriverInfo info) {
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.drv_delete_title)
+                .setMessage(getString(R.string.drv_delete_msg, info.name))
+                .setPositiveButton(R.string.drv_btn_delete, (dlg, w) -> {
+                    DriverManager.deleteDriver(this, mPrefs, mBaseDir, info.id);
+                    selectTab(mActiveTab);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void clearAllShaderCaches() {
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.sys_cache_game_running), Toast.LENGTH_LONG).show();
+            return;
+        }
+        int removed = 0;
+        File sc = new File(mBaseDir, "cache/spirv");
+        if (sc.isDirectory() && sc.listFiles() != null) {
+            for (File f : sc.listFiles()) if (f.delete()) removed++;
+        }
+        File cacheDir = new File(mBaseDir, "cache");
+        if (cacheDir.isDirectory() && cacheDir.listFiles() != null) {
+            for (File f : cacheDir.listFiles()) {
+                String n = f.getName();
+                if (f.isFile() && n.startsWith("vk_pipeline") && (n.endsWith(".bin") || n.endsWith(".bin.tmp"))) {
+                    if (f.delete()) removed++;
+                }
+            }
+        }
+        refreshStatusChips();
+        Toast.makeText(this, getString(R.string.sys_cache_toast, removed), Toast.LENGTH_SHORT).show();
+    }
+
+    private void checkDriverCrashGuard() {
+        String failed = DriverManager.checkAndClearCrashGuard(this, mPrefs);
+        if (failed != null && !mDriverGuardDialogShown) {
+            mDriverGuardDialogShown = true;
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.drv_guard_title)
+                    .setMessage(getString(R.string.drv_guard_msg, failed))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            if (mActiveTab == 6 && mContentContainer != null) {
+                selectTab(6);
+            }
+        }
+    }
+
+    // ==================== TAB 7: INFORMATION & CREDITS ====================
     private void buildInfoTab() {
         String ver = getAppVersion();
         addSectionHeader(getString(R.string.info_sec_title), getString(R.string.info_sec_sub, ver));
@@ -2845,6 +3546,151 @@ public class LauncherActivity extends Activity {
         parent.addView(row);
     }
 
+    private void openSaveExportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        String ts = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "PDG3Android-Saves-" + ts + ".zip");
+        startActivityForResult(intent, REQ_EXPORT_SAVES);
+    }
+
+    private void openSaveImportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.saves_import_running), Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        startActivityForResult(intent, REQ_IMPORT_SAVES);
+    }
+
+    private void showTrophiesDialog(TrophyPackReader.PackSummary pack) {
+        if (!pack.loaded) {
+            Toast.makeText(this, getString(R.string.files_trophies_missing), Toast.LENGTH_LONG).show();
+            return;
+        }
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(14), dp(16), dp(12));
+        root.setBackgroundColor(COL_BG);
+
+        TextView sub = new TextView(this);
+        sub.setText(getString(R.string.trophy_dlg_sub,
+                pack.unlockedCount, pack.items.size(),
+                pack.platUnlocked, pack.goldUnlocked, pack.silverUnlocked, pack.bronzeUnlocked));
+        sub.setTextColor(COL_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setPadding(0, 0, 0, dp(10));
+        root.addView(sub);
+
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        final int[] filter = { 0 }; // 0=all, 1=unlocked, 2=locked
+
+        LinearLayout filters = new LinearLayout(this);
+        filters.setOrientation(LinearLayout.HORIZONTAL);
+        filters.setPadding(0, 0, 0, dp(10));
+        String[] fLabels = {
+                getString(R.string.trophy_filter_all),
+                getString(R.string.trophy_filter_unlocked),
+                getString(R.string.trophy_filter_locked)
+        };
+        TextView[] fBtns = new TextView[3];
+        Runnable rebuildList = () -> {
+            listBox.removeAllViews();
+            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+            for (TrophyPackReader.TrophyItem item : pack.items) {
+                if (filter[0] == 1 && !item.unlocked) continue;
+                if (filter[0] == 2 && item.unlocked) continue;
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setBackground(makeRounded(
+                        item.unlocked ? Color.argb(170, 34, 34, 48) : Color.argb(110, 22, 22, 30),
+                        dp(8),
+                        item.unlocked ? COL_ACCENT : COL_BORDER));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(6);
+
+                ImageView iv = new ImageView(this);
+                byte[] png = TrophyPackReader.readIconPng(pack.trpFile, item.id);
+                if (png != null && png.length > 0) {
+                    Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+                    if (bmp != null) iv.setImageBitmap(bmp);
+                }
+                iv.setAlpha(item.unlocked ? 1.0f : 0.35f);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(42), dp(42));
+                ilp.rightMargin = dp(10);
+                row.addView(iv, ilp);
+
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                String gradeLbl = "P".equals(item.grade) ? getString(R.string.trophy_grade_platinum)
+                        : "G".equals(item.grade) ? getString(R.string.trophy_grade_gold)
+                        : "S".equals(item.grade) ? getString(R.string.trophy_grade_silver)
+                        : getString(R.string.trophy_grade_bronze);
+                boolean hideDetails = item.hidden && !item.unlocked;
+                TextView title = new TextView(this);
+                title.setText("[" + gradeLbl + "] " + (hideDetails ? getString(R.string.trophy_hidden_name) : item.name));
+                title.setTextColor(item.unlocked ? COL_TEXT : COL_MUTED);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                col.addView(title);
+
+                TextView desc = new TextView(this);
+                desc.setText(hideDetails ? getString(R.string.trophy_hidden_desc) : item.detail);
+                desc.setTextColor(COL_MUTED);
+                desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                col.addView(desc);
+
+                if (item.unlocked && item.unlockedAtSec > 0) {
+                    TextView dt = new TextView(this);
+                    dt.setText(getString(R.string.trophy_unlocked_on, df.format(new Date(item.unlockedAtSec * 1000L))));
+                    dt.setTextColor(COL_OK);
+                    dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                    col.addView(dt);
+                }
+                row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                listBox.addView(row, rlp);
+            }
+        };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            TextView b = new TextView(this);
+            configureTogglePill(b, fLabels[i], i == 0);
+            b.setOnClickListener(v -> {
+                filter[0] = idx;
+                for (int k = 0; k < 3; k++) stylePill(fBtns[k], k == idx);
+                rebuildList.run();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.rightMargin = dp(6);
+            filters.addView(b, blp);
+            fBtns[i] = b;
+        }
+        root.addView(filters);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(listBox);
+        root.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(420)));
+        rebuildList.run();
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(getString(R.string.trophy_dlg_title))
+                .setView(root)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
     // ==================== FILE PICKER ====================
     private void openFilePicker(int reqCode) {
         if (!hasStoragePermission()) {
@@ -2862,6 +3708,68 @@ public class LauncherActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         final Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT_SAVES) {
+            mBgExec.execute(() -> {
+                SaveBackupHelper.Result res;
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    res = SaveBackupHelper.exportZip(mBaseDir, os);
+                } catch (Throwable t) {
+                    res = new SaveBackupHelper.Result();
+                    res.errorKey = "io";
+                }
+                final SaveBackupHelper.Result fin = res;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this,
+                            fin.ok ? getString(R.string.saves_export_ok, fin.fileCount)
+                                   : getString("empty".equals(fin.errorKey) ? R.string.files_saves_empty : R.string.saves_export_err),
+                            Toast.LENGTH_LONG).show();
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_SAVES) {
+            mBgExec.execute(() -> {
+                SaveBackupHelper.Result res;
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    res = SaveBackupHelper.importZip(this, mBaseDir, is);
+                } catch (Throwable t) {
+                    res = new SaveBackupHelper.Result();
+                    res.errorKey = "io";
+                }
+                final SaveBackupHelper.Result fin = res;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (fin.ok) {
+                        selectTab(mActiveTab);
+                        Toast.makeText(this, getString(R.string.saves_import_ok, fin.fileCount), Toast.LENGTH_LONG).show();
+                    } else {
+                        int msgId = "running".equals(fin.errorKey) ? R.string.saves_import_running
+                                : "empty".equals(fin.errorKey) ? R.string.saves_import_empty
+                                : "invalid".equals(fin.errorKey) ? R.string.saves_import_invalid
+                                : R.string.saves_import_err;
+                        Toast.makeText(this, getString(msgId), Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_PICK_DRIVER) {
+            final String fname = queryDisplayName(uri);
+            if (!fname.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                Toast.makeText(this, getString(R.string.drv_err_ext), Toast.LENGTH_LONG).show();
+                return;
+            }
+            Toast.makeText(this, getString(R.string.drv_installing), Toast.LENGTH_SHORT).show();
+            mBgExec.execute(() -> {
+                DriverManager.ImportResult res = DriverManager.importZip(this, uri);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    handleDriverImportResult(res);
+                });
+            });
+            return;
+        }
         final File destDir;
         if (requestCode == REQ_PICK_MOD) destDir = new File(mBaseDir, "mods");
         else if (requestCode == REQ_PICK_DLC) destDir = new File(mBaseDir, "dlc");
@@ -3199,7 +4107,7 @@ public class LauncherActivity extends Activity {
     private void checkUpdatesAsync(final boolean manual) {
         if (mUpdateChecking) return;
         mUpdateChecking = true;
-        if (manual && mActiveTab == 6) selectTab(6);
+        if (manual && mActiveTab == 7) selectTab(7);
         final String curVer = getAppVersion();
         mNetExec.execute(() -> {
             UpdateChecker.Result res = UpdateChecker.checkLatest(this, curVer);
@@ -3210,7 +4118,7 @@ public class LauncherActivity extends Activity {
             }
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (mActiveTab == 6) selectTab(6);
+                if (mActiveTab == 7) selectTab(7);
                 if (res.ok && res.updateAvailable) {
                     if (!mUpdateDialogShowing && (manual || !mCrashDialogShowing)) {
                         showUpdateAvailableDialog(res);
@@ -3708,6 +4616,21 @@ public class LauncherActivity extends Activity {
         i.putExtra("perf_show_gpu", mPrefs.getBoolean("perf_show_gpu", true));
         i.putExtra("perf_show_ram", mPrefs.getBoolean("perf_show_ram", true));
         i.putExtra("perf_show_temp", mPrefs.getBoolean("perf_show_temp", true));
+        String selDriverId = DriverManager.getSelectedDriverId(mPrefs);
+        DriverManager.DriverInfo drv = DriverManager.findDriverById(this, selDriverId);
+        if (drv != null && drv.dir != null) {
+            i.putExtra("custom_driver_id", drv.id);
+            i.putExtra("custom_driver_dir", drv.dir.getAbsolutePath());
+            i.putExtra("custom_driver_lib", drv.libraryName);
+            i.putExtra("custom_driver_label", drv.name);
+        } else {
+            i.putExtra("custom_driver_id", DriverManager.ID_SYSTEM);
+            i.putExtra("custom_driver_dir", "");
+            i.putExtra("custom_driver_lib", "");
+            i.putExtra("custom_driver_label", "System");
+        }
+        i.putExtra("adreno_turbo", mPrefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false));
+        i.putExtra("turnip_sysmem", mPrefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false));
         startActivity(i);
     }
 }

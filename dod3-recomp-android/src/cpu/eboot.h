@@ -61,6 +61,10 @@
 #define DOD3_FN_GAUGE_SET              func_0095B0CC /* a pawn's gauge set, clamped to its range (patches/cheats.cpp) */
 #define DOD3_FN_ITEM_REMOVE            func_00A6C560 /* the inventory's RemoveItem(id, count) (patches/cheats.cpp) */
 #define DOD3_FN_TIME_LIMIT_TICK        func_009F3ED8 /* a mission's time limit counting down (patches/cheats.cpp) */
+#define DOD3_FN_IS_ENABLE_AIR_STEP     func_009560A4 /* ASqex03GamePawn::IsEnableStartStepAction (patches/cheats.cpp) */
+#define DOD3_FN_ADD_PAWN_EXP           func_0091C040 /* ASqex03GamePawnManager::AddPawnExp (patches/cheats.cpp) */
+#define DOD3_FN_PAWN_ADD_EXP           func_00998228 /* ASqex03GamePawn::AddExp (patches/cheats.cpp) */
+#define DOD3_FN_ADD_EVO_ITEM           func_00A6C878 /* USqex03ItemManager::AddEvoItem (patches/cheats.cpp) */
 #define DOD3_FN_PAWN_STEP              func_009533C4 /* a pawn's 1/60 s step: its move algorithms (patches/pawn_step.cpp) */
 #define DOD3_FN_PAWN_STEP_MOVE         func_00954200 /* the step's move into the frame's, times its weight */
 #define DOD3_FN_PAWN_FRAME_MOVE        func_00955740 /* a pawn's frame move, with the push away from its camera (patches/camera_push.cpp) */
@@ -117,6 +121,10 @@
 #define DOD3_A_GAUGE_SET              0x0095B0CCu
 #define DOD3_A_ITEM_REMOVE            0x00A6C560u
 #define DOD3_A_TIME_LIMIT_TICK        0x009F3ED8u
+#define DOD3_A_IS_ENABLE_AIR_STEP     0x009560A4u
+#define DOD3_A_ADD_PAWN_EXP           0x0091C040u
+#define DOD3_A_PAWN_ADD_EXP           0x00998228u
+#define DOD3_A_ADD_EVO_ITEM           0x00A6C878u
 #define DOD3_A_PAWN_STEP              0x009533C4u
 #define DOD3_A_PAWN_STEP_MOVE         0x00954200u
 #define DOD3_A_PAWN_FRAME_MOVE        0x00955740u
@@ -124,6 +132,12 @@
 #define DOD3_A_PLAYER_CONTROLLER_VTABLE 0x0173ADA0u /* the player's controller (patches/cheats.cpp) */
 #define DOD3_O_PAWN_CONTROLLER        0x1E8u /* APawn::Controller */
 #define DOD3_O_CONTROLLER_PAWN        0x1CCu /* AController::Pawn */
+#define DOD3_O_PAWN_GAMEINFO          0x460u /* ASqex03GamePawn -> ASqex03GameInfo* */
+#define DOD3_O_PAWN_TYPE              0x5E0u /* ASqex03GamePawn::m_ePawnType (7..9 = NPC) */
+#define DOD3_O_PAWN_FACTION           0x5E1u /* ASqex03GamePawn::m_eFaction (1=friend, 2=enemy) */
+#define DOD3_O_PAWN_AIR_STEPS         0x1008u /* ASqex03GamePawn air-step counter */
+#define DOD3_O_ITEMMGR_GAMEINFO       0x3Cu  /* USqex03ItemManager -> ASqex03GameInfo* */
+#define DOD3_O_GAMEINFO_GOLD          0x4F0u /* ASqex03GameInfo -> Gold (int32) */
 #define DOD3_O_SHOOTING_CURSOR      0x13F4u /* ASqex03GamePawn: m_xTarget.m_xShooting.m_vCurPos, (x, y) of the screen */
 #define DOD3_O_SHOOTING_RECT        0x1448u /* m_xTarget.m_xShooting.m_fShootingRect_Up, _Bottom, _Left, _Right */
 #define DOD3_O_HUD_CANVAS          0x414u /* ASqex03GameHUD: AHUD::Canvas */

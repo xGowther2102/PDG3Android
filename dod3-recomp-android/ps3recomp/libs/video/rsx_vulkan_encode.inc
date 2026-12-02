@@ -41,9 +41,16 @@ static void bar_flush(void)
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-    VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags dst_stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                     VK_PIPELINE_STAGE_TRANSFER_BIT;
 #else
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -441,6 +448,7 @@ static VkDescriptorSet eng_set(const EngSetDesc* d)
         for (u32 u = 0; u < 4; u++) WR(RSX_SPV_BIND_VS_TEX + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &vsi[u], NULL);
         WR(RSX_SPV_BIND_FS_SAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER, fss, NULL);
         for (u32 u = 0; u < 4; u++) WR(RSX_SPV_BIND_VS_SAMP + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &vss[u], NULL);
+        WR(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER, fss, NULL);
 #undef WR
         vkUpdateDescriptorSets(s_dev, n, w, 0, NULL);
     }
@@ -909,7 +917,7 @@ static void eng_helper_constants(const float* v, u32 n)
 {
     u8* base = s_hdr_cb ? mem_ptr(&s_hdr_cb_mem) : NULL;
     if (!base) return;
-    float* dst = (float*)(base + s_slot * 256u);   /* this slot's: its last submit has run */
+    float* dst = (float*)(base + s_slot * 512u);   /* this slot's: its last submit has run */
     memset(dst, 0, 32);
     memcpy(dst, v, (n < 8 ? n : 8) * sizeof(float));
     s_helper_cb = 1;
@@ -948,7 +956,7 @@ static void eng_present_pass(VkPipeline pso, u32 src_h, u32 dst_h)
     if (cb) d.fs_buf = s_hdr_cb;
     const VkDescriptorSet set = eng_set(&d);
     if (!set) { render_end(); return; }
-    const u32 dyn[2] = { 0, cb ? s_slot * 256u : 0u };
+    const u32 dyn[2] = { 0, cb ? s_slot * 512u : 0u };
     vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl, 0, 1, &set, 2, dyn);
     vkCmdDraw(s_cmd, 3, 1, 0, 0);
     render_end();
@@ -1076,6 +1084,9 @@ static void eng_encode_records(void)
                 if (!more) obj_layout(o, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
             s_bar_global = 1;
+#ifdef __ANDROID__
+            bar_flush();
+#endif
             i = end - 1;
             break; }
         case ENG_REC_CLEAR_COLOR: {
@@ -1242,6 +1253,25 @@ static void eng_encode_records(void)
         case ENG_REC_DEPTH_RESOLVE:
             eng_encode_depth_resolve(r);
             break;
+        case ENG_REC_DEPTH_CROP: {
+            EngObj* src = eng_owner(r->depth); EngObj* dst = eng_owner(r->resolve_dst);
+            if (!src || !dst || !src->img || !dst->img) break;
+            flush_pending_clear(src);
+            flush_pending_clear(dst);
+            render_end();
+            obj_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            obj_layout(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            bar_flush();
+            VkImageCopy c = {0};
+            c.srcSubresource.aspectMask = c.dstSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            c.srcSubresource.layerCount = c.dstSubresource.layerCount = 1;
+            c.extent.width = dst->w < src->w ? dst->w : src->w;
+            c.extent.height = dst->h < src->h ? dst->h : src->h;
+            c.extent.depth = 1;
+            vkCmdCopyImage(s_cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            s_bar_global = 1;
+            break; }
         }
     }
     flush_all_pending_clears();
@@ -1457,19 +1487,169 @@ static int eng_swapchain_create(void);
 static void eng_dump_frame(u32 surface);
 
 #ifdef __ANDROID__
+static void eng_destroy_swap_views(void)
+{
+    for (u32 i = 0; i < 8; i++) {
+        if (s_swap_view[i]) {
+            eng_fb_invalidate_view(s_swap_view[i]);
+            vkDestroyImageView(s_dev, s_swap_view[i], NULL);
+            s_swap_view[i] = VK_NULL_HANDLE;
+        }
+    }
+}
 static void eng_android_drop_surface(void)
 {
     if (s_dev && (s_swap || s_surface)) {
         vkDeviceWaitIdle(s_dev);
+        eng_destroy_swap_views();
         if (s_swap) { vkDestroySwapchainKHR(s_dev, s_swap, NULL); s_swap = VK_NULL_HANDLE; }
         if (s_surface) { vkDestroySurfaceKHR(s_inst, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
     }
     atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
 }
+static int eng_android_create_surface(SDL_Window* win, VkInstance inst, VkSurfaceKHR* out)
+{
+    if (!win || !inst || !out || !vkCreateAndroidSurfaceKHR) {
+        fprintf(stderr, "[RSX vulkan] android_surface: bad arg win=%p inst=%p fn=%p\n",
+                (void*)win, (void*)inst, (void*)vkCreateAndroidSurfaceKHR);
+        return 0;
+    }
+    SDL_SysWMinfo wm;
+    SDL_VERSION(&wm.version);
+    if (!SDL_GetWindowWMInfo(win, &wm)) {
+        fprintf(stderr, "[RSX vulkan] SDL_GetWindowWMInfo failed: %s\n", SDL_GetError());
+        return 0;
+    }
+    if (!wm.info.android.window) {
+        fprintf(stderr, "[RSX vulkan] SDL_GetWindowWMInfo: null ANativeWindow (subsys=%d)\n", (int)wm.subsystem);
+        return 0;
+    }
+    VkAndroidSurfaceCreateInfoKHR sci = { VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
+    sci.window = wm.info.android.window;
+    VkResult r = vkCreateAndroidSurfaceKHR(inst, &sci, NULL, out);
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "[RSX vulkan] vkCreateAndroidSurfaceKHR failed: %d\n", (int)r);
+        *out = VK_NULL_HANDLE;
+        return 0;
+    }
+    return 1;
+}
 #endif
 
 static u32 s_q_max_used[ENG_FRAMES];
 static u8  s_q_inited[ENG_FRAMES];
+
+static VkPipeline eng_swap_pso(VkFormat fmt)
+{
+    static VkFormat built;
+    if (s_swap_pso && built == fmt) return s_swap_pso;
+    if (s_swap_pso) { vkDestroyPipeline(s_dev, s_swap_pso, NULL); s_swap_pso = VK_NULL_HANDLE; }
+    built = fmt;
+    if (s_helper_ps_swap) s_swap_pso = eng_helper_pso(s_helper_ps_swap, fmt);
+    return s_swap_pso;
+}
+
+static void eng_swap_present_pass(u32 shown_h, u32 img_index, const float lvp[4], const int lrect[4], int part)
+{
+    EngObj* src = eng_owner(shown_h);
+    const VkPipeline pso = eng_swap_pso(s_swap_fmt);
+    if (!src || !pso || !s_swap_view[img_index]) return;
+    render_end();
+    obj_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    const float u0 = (float)(lrect[0] - lvp[0]) / lvp[2];
+    const float v0 = (float)(lrect[1] - lvp[1]) / lvp[3];
+    const float du = (float)lrect[2] / lvp[2];
+    const float dv = (float)lrect[3] / lvp[3];
+    const u32 lw = s_swap_log_ext.width ? s_swap_log_ext.width : s_swap_ext.width;
+    const u32 lh = s_swap_log_ext.height ? s_swap_log_ext.height : s_swap_ext.height;
+    int px = lrect[0], py = lrect[1], pw = lrect[2], ph = lrect[3];
+    float k[8] = { u0, du, 0.0f, 0.0f, v0, 0.0f, dv, 0.0f };
+    if (s_swap_transform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) {
+        px = (int)lh - (lrect[1] + lrect[3]); py = lrect[0]; pw = lrect[3]; ph = lrect[2];
+        k[0] = u0;      k[1] = 0.0f; k[2] = du;
+        k[4] = v0 + dv; k[5] = -dv;  k[6] = 0.0f;
+    } else if (s_swap_transform == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) {
+        px = (int)lw - (lrect[0] + lrect[2]); py = (int)lh - (lrect[1] + lrect[3]);
+        k[0] = u0 + du; k[1] = -du;  k[2] = 0.0f;
+        k[4] = v0 + dv; k[5] = 0.0f; k[6] = -dv;
+    } else if (s_swap_transform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
+        px = lrect[1]; py = (int)lw - (lrect[0] + lrect[2]); pw = lrect[3]; ph = lrect[2];
+        k[0] = u0 + du; k[1] = 0.0f; k[2] = -du;
+        k[4] = v0;      k[5] = dv;   k[6] = 0.0f;
+    }
+    if (px < 0) { pw += px; px = 0; }
+    if (py < 0) { ph += py; py = 0; }
+    if (px + pw > (int)s_swap_ext.width)  pw = (int)s_swap_ext.width - px;
+    if (py + ph > (int)s_swap_ext.height) ph = (int)s_swap_ext.height - py;
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    if (s_hdr_cb) {
+        u8* base = mem_ptr(&s_hdr_cb_mem);
+        memcpy(base + s_slot * 512u + 256u, k, sizeof k);
+    }
+
+    if (s_has_dyn_rendering) {
+        VkImageLayout sl = VK_IMAGE_LAYOUT_UNDEFINED;
+        img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        bar_flush();
+        VkRenderingAttachmentInfo ca = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        ca.imageView = s_swap_view[img_index];
+        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = part ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        ca.clearValue.color.float32[3] = 1.0f;
+        VkRenderingInfo ri = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+        ri.renderArea.extent = s_swap_ext; ri.layerCount = 1;
+        ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
+        vkCmdBeginRendering(s_cmd, &ri);
+    } else {
+        bar_flush();
+        VkRenderPass rp = eng_swap_renderpass(s_swap_fmt, part);
+        VkFramebuffer fb = eng_get_framebuffer(rp, s_swap_ext.width, s_swap_ext.height, 1, &s_swap_view[img_index]);
+        VkRenderPassBeginInfo rbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        rbi.renderPass = rp; rbi.framebuffer = fb;
+        rbi.renderArea.extent = s_swap_ext;
+        VkClearValue cv = {0}; cv.color.float32[3] = 1.0f;
+        rbi.clearValueCount = part ? 1 : 0; rbi.pClearValues = part ? &cv : NULL;
+        vkCmdBeginRenderPass(s_cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    }
+
+    vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
+    VkViewport vp = { (float)px, (float)(py + ph), (float)pw, -(float)ph, 0.0f, 1.0f };
+    VkRect2D sc = { { px, py }, { (u32)pw, (u32)ph } };
+    vkCmdSetViewport(s_cmd, 0, 1, &vp);
+    vkCmdSetScissor(s_cmd, 0, 1, &sc);
+    vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
+    if (s_has_dyn_topo) vkCmdSetPrimitiveTopology(s_cmd, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+
+    EngSetDesc d; memset(&d, 0, sizeof d);
+    for (u32 u = 0; u < 16; u++) { d.fs_view[u] = null_view(0); d.fs_smp[u] = s_linear_sampler; }
+    for (u32 u = 0; u < 4; u++)  { d.vs_view[u] = null_view(0); d.vs_smp[u] = s_point_sampler; }
+    d.fs_view[0] = (eng_obj(shown_h) && eng_obj(shown_h)->kind == OBJ_VIEW) ? eng_obj(shown_h)->view : src->view;
+    d.vs_buf = s_zero_buf;
+    d.fs_buf = s_hdr_cb ? s_hdr_cb : s_zero_buf;
+    const VkDescriptorSet set = eng_set(&d);
+    if (set) {
+        const u32 dyn[2] = { 0, s_hdr_cb ? (s_slot * 512u + 256u) : 0u };
+        vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl, 0, 1, &set, 2, dyn);
+        vkCmdDraw(s_cmd, 3, 1, 0, 0);
+    }
+
+    if (s_has_dyn_rendering) {
+        vkCmdEndRendering(s_cmd);
+        VkImageLayout sl = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+        bar_flush();
+    } else {
+        vkCmdEndRenderPass(s_cmd);
+    }
+    s_in_render = 0;
+    s_cur_pso = VK_NULL_HANDLE; s_cur_bound_set = VK_NULL_HANDLE;
+    s_cur_vb = VK_NULL_HANDLE; s_cur_ib = VK_NULL_HANDLE;
+    s_cur_topo = VK_PRIMITIVE_TOPOLOGY_MAX_ENUM; s_cur_vp_valid = 0;
+    s_bar_global = 1;
+}
 
 static void eng_submit(u32 present_surface, int wait)
 {
@@ -1525,7 +1705,7 @@ static void eng_submit(u32 present_surface, int wait)
         } else if ((atomic_load_explicit(&s_android_surface_dirty, memory_order_acquire) || !s_surface || !s_swap)
                    && s_hwnd && s_inst) {
             eng_android_drop_surface();
-            if (SDL_Vulkan_CreateSurface(s_hwnd, s_inst, &s_surface) && eng_swapchain_create() == 0) {
+            if (eng_android_create_surface(s_hwnd, s_inst, &s_surface) && eng_swapchain_create() == 0) {
                 atomic_store_explicit(&s_android_surface_dirty, 0, memory_order_release);
                 atomic_store_explicit(&s_android_swapchain_dirty, 0, memory_order_release);
             } else {
@@ -1563,7 +1743,9 @@ static void eng_submit(u32 present_surface, int wait)
                  * at lvp's size, the part in lrect shown. Scaling down, the
                  * area-filtered pass makes it at that size first. */
                 float lvp[4]; int lrect[4];
-                const int part = rsx_present_layout(src->w, src->h, s_swap_ext.width, s_swap_ext.height, lvp, lrect);
+                const u32 log_w = s_swap_log_ext.width ? s_swap_log_ext.width : s_swap_ext.width;
+                const u32 log_h = s_swap_log_ext.height ? s_swap_log_ext.height : s_swap_ext.height;
+                const int part = rsx_present_layout(src->w, src->h, log_w, log_h, lvp, lrect);
                 u32 vw = (u32)(lvp[2] + 0.5f), vh = (u32)(lvp[3] + 0.5f);
                 if (vw < 1) vw = 1;
                 if (vh < 1) vh = 1;
@@ -1590,32 +1772,36 @@ static void eng_submit(u32 present_surface, int wait)
                     const u32 ar2 = eng_present_target(&s_area_obj, vw, vh);
                     if (ar2) { eng_present_pass(s_area_pso, shown, ar2); shown = ar2; }
                 }
-                if (shown != present_surface) src = eng_obj(shown);
-                obj_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                VkImageLayout sl = VK_IMAGE_LAYOUT_UNDEFINED;
-                img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                bar_flush();
-                if (part) {
-                    const VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-                    const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-                    vkCmdClearColorImage(s_cmd, s_swap_img[img_index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+                if (s_pretransform_on && eng_swap_pso(s_swap_fmt) && s_swap_view[img_index]) {
+                    eng_swap_present_pass(shown, img_index, lvp, lrect, part);
+                } else {
+                    if (shown != present_surface) src = eng_owner(shown);
+                    obj_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    VkImageLayout sl = VK_IMAGE_LAYOUT_UNDEFINED;
+                    img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    bar_flush();
+                    if (part) {
+                        const VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+                        const VkImageSubresourceRange all = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                        vkCmdClearColorImage(s_cmd, s_swap_img[img_index], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+                    }
+                    /* lrect, in the source's pixels */
+                    const float kx = (float)src->w / lvp[2], ky = (float)src->h / lvp[3];
+                    VkImageBlit bl = {0};
+                    bl.srcSubresource.aspectMask = bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                    bl.srcSubresource.layerCount = bl.dstSubresource.layerCount = 1;
+                    bl.srcOffsets[0].x = (int32_t)((lrect[0] - lvp[0]) * kx + 0.5f);
+                    bl.srcOffsets[0].y = (int32_t)((lrect[1] - lvp[1]) * ky + 0.5f);
+                    bl.srcOffsets[1].x = (int32_t)((lrect[0] + lrect[2] - lvp[0]) * kx + 0.5f);
+                    bl.srcOffsets[1].y = (int32_t)((lrect[1] + lrect[3] - lvp[1]) * ky + 0.5f);
+                    bl.srcOffsets[1].z = 1;
+                    bl.dstOffsets[0].x = lrect[0]; bl.dstOffsets[0].y = lrect[1];
+                    bl.dstOffsets[1].x = lrect[0] + lrect[2]; bl.dstOffsets[1].y = lrect[1] + lrect[3]; bl.dstOffsets[1].z = 1;
+                    vkCmdBlitImage(s_cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_swap_img[img_index],
+                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
+                    img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                    bar_flush();
                 }
-                /* lrect, in the source's pixels */
-                const float kx = (float)src->w / lvp[2], ky = (float)src->h / lvp[3];
-                VkImageBlit bl = {0};
-                bl.srcSubresource.aspectMask = bl.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-                bl.srcSubresource.layerCount = bl.dstSubresource.layerCount = 1;
-                bl.srcOffsets[0].x = (int32_t)((lrect[0] - lvp[0]) * kx + 0.5f);
-                bl.srcOffsets[0].y = (int32_t)((lrect[1] - lvp[1]) * ky + 0.5f);
-                bl.srcOffsets[1].x = (int32_t)((lrect[0] + lrect[2] - lvp[0]) * kx + 0.5f);
-                bl.srcOffsets[1].y = (int32_t)((lrect[1] + lrect[3] - lvp[1]) * ky + 0.5f);
-                bl.srcOffsets[1].z = 1;
-                bl.dstOffsets[0].x = lrect[0]; bl.dstOffsets[0].y = lrect[1];
-                bl.dstOffsets[1].x = lrect[0] + lrect[2]; bl.dstOffsets[1].y = lrect[1] + lrect[3]; bl.dstOffsets[1].z = 1;
-                vkCmdBlitImage(s_cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_swap_img[img_index],
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_LINEAR);
-                img_layout(s_swap_img[img_index], &sl, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-                bar_flush();
             }
         }
     }
@@ -1640,7 +1826,7 @@ static void eng_submit(u32 present_surface, int wait)
     }
 
     const u64 f = ++s_fence_value;
-    VkPipelineStageFlags wstage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags wstage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.waitSemaphoreCount = presenting ? 1 : 0; si.pWaitSemaphores = &s_sem_acq[s_slot]; si.pWaitDstStageMask = &wstage;
     si.commandBufferCount = 1; si.pCommandBuffers = &s_cmd;
@@ -1688,10 +1874,13 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
         const VkResult pr = vkQueuePresentKHR(s_queue, &pi);
 #ifdef __ANDROID__
-        /* Android returns VK_SUBOPTIMAL_KHR whenever preTransform != currentTransform (IDENTITY). */
+        if ((pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) && !s_probe_cleared && ++s_present_frames >= 3) {
+            s_probe_cleared = 1;
+            if (dod3_vk_clear_probe_lock) dod3_vk_clear_probe_lock();
+        }
         if (pr == VK_ERROR_SURFACE_LOST_KHR) {
             eng_android_drop_surface();
-        } else if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
+        } else if (pr == VK_ERROR_OUT_OF_DATE_KHR || (s_pretransform_on && pr == VK_SUBOPTIMAL_KHR)) {
             vkDeviceWaitIdle(s_dev);
             eng_swapchain_create();
         }
@@ -1956,6 +2145,8 @@ static const rsx_draw_backend s_engine_backend = {
     .readback             = eng_readback,
     .hdr_plane_packed     = 1,
     .texture_upload_ordered = 1,
+    .depth_crop           = eng_depth_crop,
+    .hw_shadow_compare    = eng_hw_shadow_compare,
 };
 
 /* ---- device ---------------------------------------------------------------------------- */
@@ -1972,16 +2163,46 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL eng_debug_cb(VkDebugUtilsMessageSeverityFl
     return VK_FALSE;
 }
 
-static int eng_load_vulkan(void)
+static void eng_unload_vulkan(void)
 {
 #ifdef _WIN32
+    if (s_vk_dll) { FreeLibrary(s_vk_dll); s_vk_dll = NULL; }
+#else
+    if (s_vk_dll) { dlclose(s_vk_dll); s_vk_dll = NULL; }
+#endif
+    vkGetInstanceProcAddr = NULL;
+    vkCreateDebugUtilsMessengerEXT = NULL;
+    vkDestroyDebugUtilsMessengerEXT = NULL;
+#define VK_ZERO(n) n = NULL;
+    VK_GLOBAL_FNS(VK_ZERO) VK_INSTANCE_FNS(VK_ZERO) VK_DEVICE_FNS(VK_ZERO)
+#undef VK_ZERO
+}
+
+static int eng_load_vulkan(int use_custom)
+{
+#ifdef _WIN32
+    (void)use_custom;
     s_vk_dll = LoadLibraryA("vulkan-1.dll");
     if (!s_vk_dll) { fprintf(stderr, "[RSX vulkan] vulkan-1.dll not found (no Vulkan driver)\n"); return -1; }
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void*)GetProcAddress(s_vk_dll, "vkGetInstanceProcAddr");
 #else
-    s_vk_dll = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!s_vk_dll) s_vk_dll = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    if (!s_vk_dll) { fprintf(stderr, "[RSX vulkan] libvulkan.so.1 not found (no Vulkan loader): %s\n", dlerror()); return -1; }
+#ifdef __ANDROID__
+    if (use_custom && dod3_vk_open_custom_libvulkan) {
+        s_vk_dll = dod3_vk_open_custom_libvulkan();
+        if (!s_vk_dll) {
+            fprintf(stderr, "[RSX vulkan] adrenotools failed to load custom driver '%s'\n",
+                    dod3_vk_custom_driver_name ? dod3_vk_custom_driver_name() : "?");
+            return -1;
+        }
+    } else
+#else
+    (void)use_custom;
+#endif
+    {
+        s_vk_dll = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!s_vk_dll) s_vk_dll = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+        if (!s_vk_dll) { fprintf(stderr, "[RSX vulkan] libvulkan.so.1 not found (no Vulkan loader): %s\n", dlerror()); return -1; }
+    }
     vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(s_vk_dll, "vkGetInstanceProcAddr");
 #endif
     if (!vkGetInstanceProcAddr) return -1;
@@ -2025,7 +2246,11 @@ static int eng_swapchain_create(void)
         /* The surface leaves the size to the swap chain (Wayland): the window's, in pixels. */
         int w = (int)s_win_w, h = (int)s_win_h;
 #ifndef _WIN32
+#ifdef __ANDROID__
+        if (s_hwnd) SDL_GetWindowSizeInPixels(s_hwnd, &w, &h);
+#else
         if (s_hwnd) SDL_Vulkan_GetDrawableSize(s_hwnd, &w, &h);
+#endif
 #endif
         if (w < (int)caps.minImageExtent.width) w = (int)caps.minImageExtent.width;
         if (h < (int)caps.minImageExtent.height) h = (int)caps.minImageExtent.height;
@@ -2103,17 +2328,37 @@ static int eng_swapchain_create(void)
     ci.minImageCount = caps.minImageCount < 3 ? 3 : caps.minImageCount;
     if (caps.maxImageCount && ci.minImageCount > caps.maxImageCount) ci.minImageCount = caps.maxImageCount;
     ci.imageFormat = sf.format; ci.imageColorSpace = sf.colorSpace;
-    ci.imageExtent = caps.currentExtent;
+    VkSurfaceTransformFlagBitsKHR xform = caps.currentTransform;
+    VkExtent2D log_ext = caps.currentExtent;
+    VkExtent2D img_ext = log_ext;
+#ifdef __ANDROID__
+    {
+        static int use_pt = -1;
+        if (use_pt < 0) { const char* e = getenv("RSX_VK_PRETRANSFORM"); use_pt = !(e && e[0] == '0'); }
+        const VkSurfaceTransformFlagsKHR pure_rot =
+            VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR |
+            VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+        if (use_pt && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (xform & pure_rot)) {
+            s_pretransform_on = 1;
+            if (xform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ||
+                xform == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) {
+                img_ext.width = log_ext.height;
+                img_ext.height = log_ext.width;
+            }
+        } else {
+            s_pretransform_on = 0;
+            xform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                        ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+        }
+    }
+#else
+    s_pretransform_on = 0;
+#endif
+    ci.imageExtent = img_ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-#ifdef __ANDROID__
-    ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-                          ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                          : caps.currentTransform;
-#else
-    ci.preTransform = caps.currentTransform;
-#endif
+    ci.preTransform = xform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
         if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
@@ -2127,18 +2372,28 @@ static int eng_swapchain_create(void)
     ci.oldSwapchain = s_swap;
     VkSwapchainKHR sw = VK_NULL_HANDLE;
     if (vkCreateSwapchainKHR(s_dev, &ci, NULL, &sw) != VK_SUCCESS) return -1;
+#ifdef __ANDROID__
+    eng_destroy_swap_views();
+#endif
     if (s_swap) vkDestroySwapchainKHR(s_dev, s_swap, NULL);
     s_swap = sw;
-    s_swap_fmt = sf.format; s_swap_ext = caps.currentExtent;
+    s_swap_fmt = sf.format; s_swap_ext = img_ext; s_swap_log_ext = log_ext; s_swap_transform = xform;
     s_swap_n = 8;
     vkGetSwapchainImagesKHR(s_dev, s_swap, &s_swap_n, s_swap_img);
     for (u32 i = 0; i < s_swap_n; i++) {
         s_swap_layout[i] = VK_IMAGE_LAYOUT_UNDEFINED;
+#ifdef __ANDROID__
+        if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+            s_swap_view[i] = make_view(s_swap_img[i], s_swap_fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
+#endif
         if (!s_sem_done[i]) {
             VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
             vkCreateSemaphore(s_dev, &si, NULL, &s_sem_done[i]);
         }
     }
+    fprintf(stderr, "[rsx engine/vulkan] swapchain: %ux%u (logical %ux%u, xform=0x%x, pretransform=%d, hw_shadow=%d)\n",
+            s_swap_ext.width, s_swap_ext.height, s_swap_log_ext.width, s_swap_log_ext.height,
+            (unsigned)s_swap_transform, s_pretransform_on, s_hw_shadow_ok);
     return 0;
 }
 
@@ -2164,6 +2419,16 @@ static const char kHelperCopyPS[] =
     "Texture2D<float4> src : register(t0);\n"
     "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
     "float4 main(VSOut i) : SV_Target { return src.Load(int3(i.pos.xy, 0)); }\n";
+static const char kHelperSwapPS[] =
+    "Texture2D<float4> src : register(t0);\n"
+    "SamplerState smp : register(s0);\n"
+    "cbuffer SwapConst : register(b1) { float4 c0; float4 c1; };\n"
+    "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+    "float4 main(VSOut i) : SV_Target {\n"
+    "    float2 u = float2(c0.x + c0.y * i.uv.x + c0.z * i.uv.y,\n"
+    "                      c1.x + c1.y * i.uv.x + c1.z * i.uv.y);\n"
+    "    return src.SampleLevel(smp, u, 0);\n"
+    "}\n";
 
 static VkPipeline eng_helper_pso(VkShaderModule ps, VkFormat rt)
 {
@@ -2175,9 +2440,11 @@ static VkPipeline eng_helper_pso(VkShaderModule ps, VkFormat rt)
     return eng_build_pso(&p, 2, ps);
 }
 
-static int eng_init_device(void)
+static void eng_release_device_inner(int destroy_window);
+
+static int eng_init_device_once(int try_custom)
 {
-    if (eng_load_vulkan() != 0) return -1;
+    if (eng_load_vulkan(try_custom) != 0) return -1;
     u32 api = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&api);
     if (api < VK_API_VERSION_1_1) { fprintf(stderr, "[RSX vulkan] the loader is Vulkan %u.%u; 1.1+ is needed\n", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api)); return -1; }
@@ -2185,6 +2452,8 @@ static int eng_init_device(void)
     const char* exts[8]; u32 next = 0;
 #ifdef _WIN32
     if (!s_headless) { exts[next++] = VK_KHR_SURFACE_EXTENSION_NAME; exts[next++] = VK_KHR_WIN32_SURFACE_EXTENSION_NAME; }
+#elif defined(__ANDROID__)
+    if (!s_headless) { exts[next++] = VK_KHR_SURFACE_EXTENSION_NAME; exts[next++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME; }
 #else
     /* the surface extensions SDL needs for this window (X11 or Wayland) */
     if (!s_headless) {
@@ -2246,6 +2515,11 @@ static int eng_init_device(void)
         VkWin32SurfaceCreateInfoKHR si = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
         si.hinstance = GetModuleHandle(NULL); si.hwnd = s_hwnd;
         VKCHECK(vkCreateWin32SurfaceKHR(s_inst, &si, NULL, &s_surface), "vkCreateWin32SurfaceKHR");
+#elif defined(__ANDROID__)
+        if (!eng_android_create_surface(s_hwnd, s_inst, &s_surface)) {
+            fprintf(stderr, "[RSX vulkan] eng_android_create_surface failed\n");
+            return -1;
+        }
 #else
         if (!SDL_Vulkan_CreateSurface(s_hwnd, s_inst, &s_surface)) {
             fprintf(stderr, "[RSX vulkan] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
@@ -2299,8 +2573,12 @@ static int eng_init_device(void)
         vkGetPhysicalDeviceFormatProperties(s_phys, alt_d, &fp_alt);
         if ((fp_pref.optimalTilingFeatures & need_both) == need_both) {
             s_depth_fmt = pref_d;
+            s_depth_linear_ok = (fp_pref.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? 1 : 0;
+            s_hw_shadow_ok = 1;
         } else if ((fp_alt.optimalTilingFeatures & need_both) == need_both) {
             s_depth_fmt = alt_d;
+            s_depth_linear_ok = (fp_alt.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? 1 : 0;
+            s_hw_shadow_ok = 1;
         } else if ((fp_pref.optimalTilingFeatures & need_att) == need_att) {
             s_depth_fmt = pref_d;
         } else if ((fp_alt.optimalTilingFeatures & need_att) == need_att) {
@@ -2308,6 +2586,15 @@ static int eng_init_device(void)
         } else {
             fprintf(stderr, "[RSX vulkan] neither D24_UNORM_S8_UINT nor D32_SFLOAT_S8_UINT depth/stencil format is supported\n");
             return -1;
+        }
+        {
+            const char* hs = getenv("RSX_VK_HW_SHADOW");
+#ifdef __ANDROID__
+            /* Adreno libllvm-qgl rejects glslang's aliased rsx_tex Depth=0/Depth=1 descriptors (-13); opt-in via RSX_VK_HW_SHADOW=1. */
+            if (!(hs && hs[0] == '1')) s_hw_shadow_ok = 0;
+#else
+            if (hs && hs[0] == '0') s_hw_shadow_ok = 0;
+#endif
         }
     }
 
@@ -2417,7 +2704,7 @@ static int eng_init_device(void)
     VkDescriptorPoolSize ps[3] = {
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * ENG_SETS_PER_SLOT },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 35 * ENG_SETS_PER_SLOT },
-        { VK_DESCRIPTOR_TYPE_SAMPLER, 20 * ENG_SETS_PER_SLOT } };
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 36 * ENG_SETS_PER_SLOT } };
     VkDescriptorPoolCreateInfo dpi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     dpi.maxSets = ENG_SETS_PER_SLOT; dpi.poolSizeCount = 3; dpi.pPoolSizes = ps;
     VkQueryPoolCreateInfo qpi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -2441,7 +2728,7 @@ static int eng_init_device(void)
       VKCHECK(vkAllocateCommandBuffers(s_dev, &ai, &s_aux_cmd), "aux command buffer"); }
 
     /* The one set layout and pipeline layout (rsx_shader_spirv.h's plan). */
-    VkDescriptorSetLayoutBinding b[2 + 1 + 15 + 4 + 1 + 4]; u32 nb = 0;
+    VkDescriptorSetLayoutBinding b[2 + 1 + 15 + 4 + 1 + 4 + 1]; u32 nb = 0;
 #define BIND(bn, type, cnt, stages) do { VkDescriptorSetLayoutBinding* x = &b[nb++]; memset(x, 0, sizeof *x); \
         x->binding = (bn); x->descriptorType = (type); x->descriptorCount = (cnt); x->stageFlags = (stages); } while (0)
     BIND(RSX_SPV_BIND_VS_CB, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, VK_SHADER_STAGE_VERTEX_BIT);
@@ -2451,6 +2738,7 @@ static int eng_init_device(void)
     for (u32 u = 0; u < 4; u++) BIND(RSX_SPV_BIND_VS_TEX + u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_VERTEX_BIT);
     BIND(RSX_SPV_BIND_FS_SAMP, VK_DESCRIPTOR_TYPE_SAMPLER, 16, VK_SHADER_STAGE_FRAGMENT_BIT);
     for (u32 u = 0; u < 4; u++) BIND(RSX_SPV_BIND_VS_SAMP + u, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT);
+    BIND(RSX_SPV_BIND_FS_CSAMP, VK_DESCRIPTOR_TYPE_SAMPLER, 16, VK_SHADER_STAGE_FRAGMENT_BIT);
 #undef BIND
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     dli.bindingCount = nb; dli.pBindings = b;
@@ -2459,7 +2747,7 @@ static int eng_init_device(void)
     pli.setLayoutCount = 1; pli.pSetLayouts = &s_dsl;
     VKCHECK(vkCreatePipelineLayout(s_dev, &pli, NULL, &s_pl), "pipeline layout");
     if (vkCreateDescriptorUpdateTemplate && vkUpdateDescriptorSetWithTemplate) {
-        VkDescriptorUpdateTemplateEntry te[2 + 1 + 15 + 4 + 1 + 4];
+        VkDescriptorUpdateTemplateEntry te[2 + 1 + 15 + 4 + 1 + 4 + 1];
         u32 nte = 0;
 #define TE(bn, elem, cnt, type, off, st) do { \
             VkDescriptorUpdateTemplateEntry* e = &te[nte++]; \
@@ -2475,6 +2763,7 @@ static int eng_init_device(void)
         TE(RSX_SPV_BIND_FS_SAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER,                offsetof(EngSetTemplateData, fs_smp), sizeof(VkDescriptorImageInfo));
         for (u32 u = 0; u < 4; u++)
             TE(RSX_SPV_BIND_VS_SAMP + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, offsetof(EngSetTemplateData, vs_smp) + u * sizeof(VkDescriptorImageInfo), sizeof(VkDescriptorImageInfo));
+        TE(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER,               offsetof(EngSetTemplateData, fs_smp), sizeof(VkDescriptorImageInfo));
 #undef TE
         VkDescriptorUpdateTemplateCreateInfo tuci = { VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO };
         tuci.descriptorUpdateEntryCount = nte;
@@ -2491,8 +2780,8 @@ static int eng_init_device(void)
     memset(mem_ptr(&s_zero_mem), 0, ENG_UBO_RANGE);
     /* The HDR pass's constants (eng_helper_constants): 256 bytes a frame slot,
      * read through the fragment buffer's whole range. */
-    s_hdr_cb = make_buffer(ENG_FRAMES * 256u + ENG_UBO_RANGE, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HOST_MEM, &s_hdr_cb_mem);
-    if (s_hdr_cb) memset(mem_ptr(&s_hdr_cb_mem), 0, ENG_FRAMES * 256u + ENG_UBO_RANGE);
+    s_hdr_cb = make_buffer(ENG_FRAMES * 512u + ENG_UBO_RANGE, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, HOST_MEM, &s_hdr_cb_mem);
+    if (s_hdr_cb) memset(mem_ptr(&s_hdr_cb_mem), 0, ENG_FRAMES * 512u + ENG_UBO_RANGE);
     { VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
       si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
       si.maxAnisotropy = 1.0f;
@@ -2543,6 +2832,7 @@ static int eng_init_device(void)
     s_helper_ps_depth = eng_module(kHelperDepthPS, RSX_SPV_STAGE_FRAGMENT, "helper depth");
     s_helper_ps_pack = eng_module(kHelperPackPS, RSX_SPV_STAGE_FRAGMENT, "helper pack");
     s_helper_ps_copy = eng_module(kHelperCopyPS, RSX_SPV_STAGE_FRAGMENT, "helper copy");
+    s_helper_ps_swap = eng_module(kHelperSwapPS, RSX_SPV_STAGE_FRAGMENT, "present swap");
     s_depth_pso = eng_helper_pso(s_helper_ps_depth, VK_FORMAT_R32_SFLOAT);
     s_depth_pack_pso = eng_helper_pso(s_helper_ps_pack, VK_FORMAT_R8G8B8A8_UNORM);
     /* The present passes (rsx_present_passes.h), each with its entry renamed
@@ -2592,6 +2882,43 @@ static int eng_init_device(void)
     return 0;
 }
 
+static int eng_init_device(void)
+{
+#ifdef __ANDROID__
+    if (dod3_vk_has_custom_driver && dod3_vk_has_custom_driver()) {
+        if (dod3_vk_write_probe_lock) dod3_vk_write_probe_lock();
+        if (eng_init_device_once(1) == 0) {
+            if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+            if (dod3_vk_set_active_info) {
+                dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 1, NULL);
+            }
+            return 0;
+        }
+        fprintf(stderr, "[rsx engine/vulkan] custom driver '%s' failed; falling back to system driver\n",
+                dod3_vk_custom_driver_name ? dod3_vk_custom_driver_name() : "?");
+        eng_release_device_inner(0);
+        eng_unload_vulkan();
+        if (dod3_vk_force_system_pipeline_cache) dod3_vk_force_system_pipeline_cache();
+        if (eng_init_device_once(0) != 0) return -1;
+        if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+        if (dod3_vk_set_active_info) {
+            dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 0, "init_failed");
+        }
+        if (dod3_vk_clear_probe_lock) dod3_vk_clear_probe_lock();
+        s_probe_cleared = 1;
+        return 0;
+    }
+    if (eng_init_device_once(0) != 0) return -1;
+    if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+    if (dod3_vk_set_active_info) {
+        dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 0, NULL);
+    }
+    return 0;
+#else
+    return eng_init_device_once(0);
+#endif
+}
+
 static void eng_shutdown(void* user)
 {
     (void)user;
@@ -2624,59 +2951,86 @@ static void eng_shutdown(void* user)
     s_active = 0;
 }
 
+static void eng_release_device_inner(int destroy_window)
+{
+    if (!destroy_window && s_dev && (s_obj_count || s_pipe_count || s_mod_count || s_samp_count || s_buf_count || s_buf_pool_n)) {
+        eng_shutdown(NULL);
+    }
+    if (s_inst) {
+        if (s_dev) {
+            vkDeviceWaitIdle(s_dev);
+            if (s_depth_pso) { vkDestroyPipeline(s_dev, s_depth_pso, NULL); s_depth_pso = VK_NULL_HANDLE; }
+            if (s_depth_pack_pso) { vkDestroyPipeline(s_dev, s_depth_pack_pso, NULL); s_depth_pack_pso = VK_NULL_HANDLE; }
+            if (s_point_sampler) { vkDestroySampler(s_dev, s_point_sampler, NULL); s_point_sampler = VK_NULL_HANDLE; }
+            if (s_linear_sampler) { vkDestroySampler(s_dev, s_linear_sampler, NULL); s_linear_sampler = VK_NULL_HANDLE; }
+            if (s_fxaa_pso) { vkDestroyPipeline(s_dev, s_fxaa_pso, NULL); s_fxaa_pso = VK_NULL_HANDLE; }
+            if (s_area_pso) { vkDestroyPipeline(s_dev, s_area_pso, NULL); s_area_pso = VK_NULL_HANDLE; }
+            if (s_present_hdr_pso) { vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL); s_present_hdr_pso = VK_NULL_HANDLE; }
+            s_present_hdr_ps = VK_NULL_HANDLE;
+            if (s_swap_pso) { vkDestroyPipeline(s_dev, s_swap_pso, NULL); s_swap_pso = VK_NULL_HANDLE; }
+            s_helper_ps_swap = VK_NULL_HANDLE;
+            if (s_helper_vs) s_helper_vs = VK_NULL_HANDLE;
+            if (s_helper_ps_depth) s_helper_ps_depth = VK_NULL_HANDLE;
+            if (s_helper_ps_pack) s_helper_ps_pack = VK_NULL_HANDLE;
+            if (s_helper_ps_copy) s_helper_ps_copy = VK_NULL_HANDLE;
+            if (s_zero_buf) { vkDestroyBuffer(s_dev, s_zero_buf, NULL); s_zero_buf = VK_NULL_HANDLE; }
+            if (s_hdr_cb) { vkDestroyBuffer(s_dev, s_hdr_cb, NULL); s_hdr_cb = VK_NULL_HANDLE; }
+            if (s_rb_buf) { vkDestroyBuffer(s_dev, s_rb_buf, NULL); s_rb_buf = VK_NULL_HANDLE; }
+            if (s_pl) { vkDestroyPipelineLayout(s_dev, s_pl, NULL); s_pl = VK_NULL_HANDLE; }
+            if (s_dut && vkDestroyDescriptorUpdateTemplate) { vkDestroyDescriptorUpdateTemplate(s_dev, s_dut, NULL); s_dut = VK_NULL_HANDLE; }
+            if (s_dsl) { vkDestroyDescriptorSetLayout(s_dev, s_dsl, NULL); s_dsl = VK_NULL_HANDLE; }
+            for (int i = 0; i < ENG_FRAMES; i++) {
+                if (s_pool[i]) { vkDestroyCommandPool(s_dev, s_pool[i], NULL); s_pool[i] = VK_NULL_HANDLE; }
+                s_cmdbuf[i] = VK_NULL_HANDLE;
+                if (s_dpool[i]) { vkDestroyDescriptorPool(s_dev, s_dpool[i], NULL); s_dpool[i] = VK_NULL_HANDLE; }
+                if (s_qpool[i]) { vkDestroyQueryPool(s_dev, s_qpool[i], NULL); s_qpool[i] = VK_NULL_HANDLE; }
+                if (s_qbuf[i]) { vkDestroyBuffer(s_dev, s_qbuf[i], NULL); s_qbuf[i] = VK_NULL_HANDLE; }
+                if (s_sem_acq[i]) { vkDestroySemaphore(s_dev, s_sem_acq[i], NULL); s_sem_acq[i] = VK_NULL_HANDLE; }
+            }
+            for (int i = 0; i < 8; i++) if (s_sem_done[i]) { vkDestroySemaphore(s_dev, s_sem_done[i], NULL); s_sem_done[i] = VK_NULL_HANDLE; }
+            if (s_aux_pool) { vkDestroyCommandPool(s_dev, s_aux_pool, NULL); s_aux_pool = VK_NULL_HANDLE; s_aux_cmd = VK_NULL_HANDLE; }
+            if (s_timeline) { vkDestroySemaphore(s_dev, s_timeline, NULL); s_timeline = VK_NULL_HANDLE; }
+            for (int i = 0; i < ENG_FRAMES; i++) { if (s_vk_fence[i]) vkDestroyFence(s_dev, s_vk_fence[i], NULL); s_vk_fence[i] = VK_NULL_HANDLE; }
+            if (s_aux_fence) { vkDestroyFence(s_dev, s_aux_fence, NULL); s_aux_fence = VK_NULL_HANDLE; }
+            for (u32 i = 0; i < s_fb_count; i++) if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
+            s_fb_count = 0;
+            for (u32 i = 0; i < s_rp_count; i++) if (s_rp_cache[i].rp) vkDestroyRenderPass(s_dev, s_rp_cache[i].rp, NULL);
+            s_rp_count = 0;
+            for (int i = 0; i < 2; i++) if (s_swap_rp[i]) { vkDestroyRenderPass(s_dev, s_swap_rp[i], NULL); s_swap_rp[i] = VK_NULL_HANDLE; }
+#ifdef __ANDROID__
+            eng_destroy_swap_views();
+#endif
+            if (s_swap) { vkDestroySwapchainKHR(s_dev, s_swap, NULL); s_swap = VK_NULL_HANDLE; }
+            for (u32 b = 0; b < s_nblk; b++) if (s_blk[b].mem) { vkFreeMemory(s_dev, s_blk[b].mem, NULL); free(s_blk[b].fr); }
+            memset(s_blk, 0, sizeof s_blk); s_nblk = 0;
+            eng_pso_cache_save(1);
+            if (s_pso_cache) { vkDestroyPipelineCache(s_dev, s_pso_cache, NULL); s_pso_cache = VK_NULL_HANDLE; }
+            vkDestroyDevice(s_dev, NULL);
+            s_dev = VK_NULL_HANDLE;
+        }
+        if (s_surface) { vkDestroySurfaceKHR(s_inst, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
+        if (s_dbg && vkDestroyDebugUtilsMessengerEXT) { vkDestroyDebugUtilsMessengerEXT(s_inst, s_dbg, NULL); s_dbg = VK_NULL_HANDLE; }
+        vkDestroyInstance(s_inst, NULL);
+    }
+    s_inst = VK_NULL_HANDLE; s_phys = VK_NULL_HANDLE; s_dev = VK_NULL_HANDLE;
+    s_surface = VK_NULL_HANDLE; s_swap = VK_NULL_HANDLE; s_queue = VK_NULL_HANDLE;
+    s_cmd = VK_NULL_HANDLE;
+    s_null_tex = 0; s_null_cube = 0; s_plane_obj = 0; s_plane_surface = 0;
+    s_aa_obj = 0; s_area_obj = 0; s_hdr_obj = 0;
+    s_ready = 0;
+    rsx_hdr_display_release();
+    if (destroy_window) {
+#ifdef _WIN32
+        if (s_hwnd) { DestroyWindow(s_hwnd); s_hwnd = NULL; }
+#else
+        if (s_hwnd) { SDL_DestroyWindow(s_hwnd); s_hwnd = NULL; }
+#endif
+    }
+}
+
 static void eng_release_device(void)
 {
-    if (!s_inst) return;
-    if (s_dev) {
-        vkDeviceWaitIdle(s_dev);
-        if (s_depth_pso) vkDestroyPipeline(s_dev, s_depth_pso, NULL);
-        if (s_depth_pack_pso) vkDestroyPipeline(s_dev, s_depth_pack_pso, NULL);
-        if (s_point_sampler) vkDestroySampler(s_dev, s_point_sampler, NULL);
-        if (s_linear_sampler) vkDestroySampler(s_dev, s_linear_sampler, NULL);
-        if (s_fxaa_pso) vkDestroyPipeline(s_dev, s_fxaa_pso, NULL);
-        if (s_area_pso) vkDestroyPipeline(s_dev, s_area_pso, NULL);
-        if (s_present_hdr_pso) vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL);
-        s_present_hdr_pso = VK_NULL_HANDLE; s_present_hdr_ps = VK_NULL_HANDLE;
-        if (s_zero_buf) vkDestroyBuffer(s_dev, s_zero_buf, NULL);
-        if (s_hdr_cb) vkDestroyBuffer(s_dev, s_hdr_cb, NULL);
-        s_hdr_cb = VK_NULL_HANDLE;
-        if (s_rb_buf) vkDestroyBuffer(s_dev, s_rb_buf, NULL);
-        if (s_pl) vkDestroyPipelineLayout(s_dev, s_pl, NULL);
-        if (s_dut && vkDestroyDescriptorUpdateTemplate) { vkDestroyDescriptorUpdateTemplate(s_dev, s_dut, NULL); s_dut = VK_NULL_HANDLE; }
-        if (s_dsl) vkDestroyDescriptorSetLayout(s_dev, s_dsl, NULL);
-        for (int i = 0; i < ENG_FRAMES; i++) {
-            if (s_pool[i]) vkDestroyCommandPool(s_dev, s_pool[i], NULL);
-            if (s_dpool[i]) vkDestroyDescriptorPool(s_dev, s_dpool[i], NULL);
-            if (s_qpool[i]) vkDestroyQueryPool(s_dev, s_qpool[i], NULL);
-            if (s_qbuf[i]) vkDestroyBuffer(s_dev, s_qbuf[i], NULL);
-            if (s_sem_acq[i]) vkDestroySemaphore(s_dev, s_sem_acq[i], NULL);
-        }
-        for (int i = 0; i < 8; i++) if (s_sem_done[i]) vkDestroySemaphore(s_dev, s_sem_done[i], NULL);
-        if (s_aux_pool) vkDestroyCommandPool(s_dev, s_aux_pool, NULL);
-        if (s_timeline) vkDestroySemaphore(s_dev, s_timeline, NULL);
-        for (int i = 0; i < ENG_FRAMES; i++) { if (s_vk_fence[i]) vkDestroyFence(s_dev, s_vk_fence[i], NULL); s_vk_fence[i] = VK_NULL_HANDLE; }
-        if (s_aux_fence) { vkDestroyFence(s_dev, s_aux_fence, NULL); s_aux_fence = VK_NULL_HANDLE; }
-        for (u32 i = 0; i < s_fb_count; i++) if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
-        s_fb_count = 0;
-        for (u32 i = 0; i < s_rp_count; i++) if (s_rp_cache[i].rp) vkDestroyRenderPass(s_dev, s_rp_cache[i].rp, NULL);
-        s_rp_count = 0;
-        if (s_swap) vkDestroySwapchainKHR(s_dev, s_swap, NULL);
-        for (u32 b = 0; b < s_nblk; b++) if (s_blk[b].mem) { vkFreeMemory(s_dev, s_blk[b].mem, NULL); free(s_blk[b].fr); }
-        memset(s_blk, 0, sizeof s_blk); s_nblk = 0;
-        eng_pso_cache_save(1);
-        if (s_pso_cache) { vkDestroyPipelineCache(s_dev, s_pso_cache, NULL); s_pso_cache = VK_NULL_HANDLE; }
-        vkDestroyDevice(s_dev, NULL);
-    }
-    if (s_surface) vkDestroySurfaceKHR(s_inst, s_surface, NULL);
-    if (s_dbg && vkDestroyDebugUtilsMessengerEXT) vkDestroyDebugUtilsMessengerEXT(s_inst, s_dbg, NULL);
-    vkDestroyInstance(s_inst, NULL);
-    s_inst = VK_NULL_HANDLE; s_dev = VK_NULL_HANDLE; s_surface = VK_NULL_HANDLE; s_swap = VK_NULL_HANDLE;
-    rsx_hdr_display_release();
-#ifdef _WIN32
-    if (s_hwnd) { DestroyWindow(s_hwnd); s_hwnd = NULL; }
-#else
-    if (s_hwnd) { SDL_DestroyWindow(s_hwnd); s_hwnd = NULL; }
-#endif
+    eng_release_device_inner(1);
 }
 
 /* ---- public API ---------------------------------------------------------------------- */

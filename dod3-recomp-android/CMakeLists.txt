@@ -285,7 +285,14 @@ elseif(DOD3_LINUX)
     # os/win32/setup_win.cpp and os/macos/setup_mac.mm.
     list(APPEND PORT_PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/os/linux/setup_linux.cpp")
     if(ANDROID)
-        list(APPEND PORT_PLATFORM_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vfs.cpp")
+        list(APPEND PORT_PLATFORM_SOURCES
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vfs.cpp"
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vk_driver.cpp")
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party_android/libadrenotools"
+                         "${CMAKE_BINARY_DIR}/adrenotools")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vk_driver.cpp"
+                     APPEND PROPERTY INCLUDE_DIRECTORIES
+                     "${CMAKE_CURRENT_SOURCE_DIR}/third_party_android/libadrenotools/include")
     endif()
 endif()
 
@@ -592,7 +599,7 @@ if(DOD3_LINUX)
     find_package(Threads REQUIRED)
     target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2 Threads::Threads ${CMAKE_DL_LIBS})
     if(ANDROID)
-        target_link_libraries(${PROJECT_NAME} PRIVATE log android)
+        target_link_libraries(${PROJECT_NAME} PRIVATE log android adrenotools)
     endif()
     # <SDL2/SDL.h>: SDL2::SDL2 exports <prefix>/include/SDL2
     get_target_property(_sdl2_incs SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)

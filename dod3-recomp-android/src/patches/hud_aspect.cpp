@@ -163,7 +163,7 @@ bool find_stack(uint32_t fc, uint32_t* stack, int* num, float* base, float* x, f
 uint32_t top()
 {
     const uint32_t d = vm_read32(s.stack);
-    return (d && (int)vm_read32(s.stack + 4) == s.num) ? d + (uint32_t)(s.num - 1) * kEntrySize : 0;
+    return (d && (int)vm_read32(s.stack + 4) >= s.num) ? d + (uint32_t)(s.num - 1) * kEntrySize : 0;
 }
 
 /* The top entry: a scale by (sx, sy) and a move to (tx, ty), times the base. */
@@ -381,6 +381,19 @@ void dod3_hud_aspect(int phase, uint32_t canvas, bool on)
     }
 }
 
+void dod3_hud_aspect_blood(bool begin)
+{
+    if (begin) {
+        if (s.on && !s.full) {
+            set_fill();
+            s.full = true;
+        }
+    } else if (s.on && s.full) {
+        set_fit();
+        s.full = false;
+    }
+}
+
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 
 void dod3_hud_aspect_install()
@@ -396,5 +409,6 @@ void dod3_hud_aspect(int phase, uint32_t canvas, bool on)
     int w, h;
     if (phase == 1) rsx_present_set_content_aspect(on ? canvas_aspect(canvas, &w, &h) : 0.0f);
 }
+void dod3_hud_aspect_blood(bool begin) { (void)begin; }
 void dod3_hud_aspect_install() {}
 #endif

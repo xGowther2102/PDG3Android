@@ -1081,6 +1081,21 @@ static void eng_zdepth_copy_size(const eng_zdepth* z, u32 tw, u32 th, u32* w, u3
     *h = (th && th < z->h) ? th : z->h;
 }
 
+static u32 eng_zdepth_shadow_crop(u32 slot, u32 cw, u32 ch)
+{
+    eng_zdepth* z = &g.zdepths[slot];
+    if (!z->handle || !z->had_write || !g.be->depth_crop) return 0;
+    if (z->snapshot_valid && z->snapshot && z->snap_w == cw && z->snap_h == ch) return z->snapshot;
+    const u32 tex = g.be->depth_crop(g.be->user, z->handle, cw, ch);
+    if (z->snapshot && z->snapshot != tex && g.be->texture_release)
+        g.be->texture_release(g.be->user, z->snapshot);
+    z->snapshot = tex;
+    if (!tex) return 0;
+    z->snapshot_valid = 1;
+    z->snap_w = cw; z->snap_h = ch;
+    return tex;
+}
+
 static u32 eng_zdepth_snapshot(u32 slot, u32 tw, u32 th)
 {
     eng_zdepth* z = &g.zdepths[slot];
@@ -3035,6 +3050,17 @@ static void eng_guest_rebuild(void)
                     "%u now translate differently (guest_remap.txt)\n", lines, built, failed, missing, changed);
 }
 
+static int eng_fp_half_mode(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_FP_HALF");
+        /* Keep float4 default: FP16 RelaxedPrecision causes NaN/overflow -> black patches on HDR/UI shaders; opt-in via RSX_FP_HALF=1. */
+        on = (e && e[0] == '1') ? 1 : 0;
+    }
+    return on;
+}
+
 static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
                             const rsx_be_render_state* rs,
                             rsx_be_format rt_fmt, u32 rt_count, int* out_fixed)
@@ -3083,6 +3109,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
           unnorm_mask |= 1u << u; unnorm_dim[u][0] = t.width; unnorm_dim[u][1] = t.height;
           if (volume) unnorm_depth[u] = t.depth;
       } }
+
     const int unnorm_vol = (unnorm_mask & vol_mask) != 0;
 
     const int slow = eng_slow();
@@ -3171,6 +3198,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
             key = eng_fnv1a(&texop_mask, sizeof texop_mask, key);
             key = eng_fnv1a(texel_ops, sizeof texel_ops, key);
         }
+        const int half_mode = eng_fp_half_mode();
+        const int hw_shadow = shadow_mask && g.be->hw_shadow_compare && g.be->hw_shadow_compare(g.be->user);
+        if (half_mode) { static const u32 hm_tag = 0x48414C46u; key = eng_fnv1a(&hm_tag, sizeof hm_tag, key); }
+        if (hw_shadow) { static const u32 hs_tag = 0x53484144u; key = eng_fnv1a(&hs_tag, sizeof hs_tag, key); }
         /* Each only when it applies, so every other pipeline keeps its key. */
         if (ucp) key = eng_fnv1a(&ucp, sizeof ucp, key);
         if (vp_bb) {
@@ -3246,7 +3277,10 @@ key_done:;
                 fprintf(stderr, "[rsx engine] user clip planes 0x%06X: vertex program text not in the"
                                 " decompiler's form, draw skipped\n", rsx_dsp_reg(&g.rsx, 0x1478u));
         }
+        const int hw_shadow_on = shadow_mask && g.be->hw_shadow_compare && g.be->hw_shadow_compare(g.be->user);
         rsx_fp_set_shadow_units(shadow_mask, shadow_funcs);
+        rsx_fp_set_hw_shadow(hw_shadow_on);
+        rsx_fp_set_half_mode(eng_fp_half_mode());
         rsx_fp_set_unnorm_units(unnorm_mask, unnorm_whd);
         rsx_fp_set_texel_ops(texop_mask ? texel_ops : NULL);
         rsx_fp_set_saturate_alpha(eng_fp_sat_alpha(fp_uc, fp_size));
@@ -3254,6 +3288,8 @@ key_done:;
         fi = rsx_fp_decompile_buffered_ex(fp_uc, fp_size, fp_ctrl, cube_mask,
                                           s_ps_hlsl, sizeof s_ps_hlsl, &nconst);
         if (fi > 0) eng_fp_override(fp_uc, fp_size, s_ps_hlsl, sizeof s_ps_hlsl);
+        rsx_fp_set_half_mode(0);
+        rsx_fp_set_hw_shadow(0);
         rsx_fp_set_shadow_units(0, NULL);
         rsx_fp_set_unnorm_units(0, NULL);
         rsx_fp_set_texel_ops(NULL);
@@ -4224,6 +4260,15 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          * target in Resistance: Fall of Man). Neither colour nor depth
          * surfaces are looked up for it. */
         const u32 base_fmt = t.format & RSX_TEX_FMT_BASE_MASK & ~(u32)RSX_TEX_FMT_UNNORM;
+        const u32 zf = (t.wrap >> 28) & 0xFu;
+        static int no_shad_cmp = -1;
+        if (no_shad_cmp < 0) no_shad_cmp = getenv("RSX_NO_SHADOW_CMP") ? 1 : 0;
+        const int hw_shad = !no_shad_cmp && g.be->hw_shadow_compare && g.be->hw_shadow_compare(g.be->user) &&
+                            base_fmt >= 0x90u && base_fmt <= 0x93u && zf >= 1u && zf <= 7u;
+        if (hw_shad) {
+            samplers[u].compare_enable = 1;
+            samplers[u].compare_func = (u8)zf;
+        }
         const int compressed = base_fmt == RSX_TEX_FMT_DXT1 ||
                                base_fmt == RSX_TEX_FMT_DXT23 ||
                                base_fmt == RSX_TEX_FMT_DXT45;
@@ -4332,14 +4377,21 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                 }
         }
         if (textures[u]) continue;
-        if (base_fmt == RSX_TEX_FMT_DEPTH24_D8) {
+        if (base_fmt >= 0x90u && base_fmt <= 0x93u) {
             int found = 0;
             for (u32 i = 0; i < g.n_zdepths; i++)
                 if (g.zdepths[i].location == t.location &&
                     g.zdepths[i].offset == t.offset && current_zslot != i) {
                     found = 1;
                     g.zdepths[i].last_use = g.frames;
-                    const u32 snap = eng_zdepth_snapshot(i, t.width, t.height);
+                    u32 snap = 0;
+                    if (hw_shad && g.zdepths[i].had_write) {
+                        u32 cw = 0, ch = 0;
+                        eng_zdepth_copy_size(&g.zdepths[i], t.width, t.height, &cw, &ch);
+                        if (cw == g.zdepths[i].w && ch == g.zdepths[i].h) snap = g.zdepths[i].handle;
+                        else if (g.be->depth_crop) snap = eng_zdepth_shadow_crop(i, cw, ch);
+                    }
+                    if (!snap) snap = eng_zdepth_snapshot(i, t.width, t.height);
                     if (snap) textures[u] = snap;
                     else { static int n = 0; if (n < 6 && ++n)
                         fprintf(stderr, "[rsx engine] depth texture unit %u (loc %u off 0x%08X %ux%u): tracked zeta %u has no snapshot (handle %u had_write %u)\n",

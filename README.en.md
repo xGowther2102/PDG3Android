@@ -8,7 +8,7 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Project Status:** **Active Development (`v0.6.5`)** — Playable and actively maintained with Vulkan renderer and Android launcher optimizations.  
+> **Project Status:** **Active Development (`v0.6.5.1`)** — Playable and actively maintained with Vulkan renderer and Android launcher optimizations.  
 > **Android Port Creator:** `xGowther2102` · Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -33,6 +33,7 @@
 * **[glslang · SPIRV-Tools · SPIRV-Cross](https://github.com/KhronosGroup/glslang):** RSX/HLSL shader translation and SPIR-V optimization for Vulkan.
 * **[ps3libraries](https://github.com/ps3dev/ps3libraries):** reference libraries from the PS3 homebrew ecosystem.
 * **[minimp3](https://github.com/lieff/minimp3) & zlib:** MP3 audio decoding and native EdgeZlib decompression.
+* **[libadrenotools](https://github.com/bylaws/libadrenotools):** dynamic loading of custom Vulkan GPU drivers on Android (Adreno Turnip / Qualcomm and Mali PanVK in experimental mode).
 
 ### Honorable Mention
 * **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) & Traducciones Vacuno:** special credit for their Spanish fan translation of *Drakengard 3* (main story, menus, DLC chapters, and subtitled cinematics), supported optionally through `/sdcard/Drakengard3/mods/`.
@@ -58,11 +59,17 @@
 
 ## Key Features
 
-* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **mobile-tuned Vulkan render passes, scoped barriers, faster descriptor updates, depth discard for 2D/Post-FX, and reduced RAM/CPU overhead**, **Mali GPU automatic depth format fallback (`D24S8` / `D32FS8`)**, native PhysX `0xDF90` contact SPU lift, and 60+ FPS timing fixes.
-* **Configurable In-Game Performance HUD:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity.
+* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **`Sync Shader Compile` (`RSX_ASYNC_SHADERS=0`)** option in *System*, **mobile-tuned Vulkan render passes, scoped barriers, faster descriptor updates, depth discard for 2D/Post-FX, `R8_UNORM → RGBA8` expansion for crisp fonts/shadows on stock Qualcomm drivers, strict render-pass/upload barriers for Turnip, `preTransform` rotation fix, HUD health-bar flicker fix above 35 FPS, and reduced RAM/CPU overhead**, **Mali GPU automatic depth format fallback (`D24S8` / `D32FS8`)**, native PhysX `0xDF90` contact SPU lift, and 60+ FPS timing fixes.
+* **Configurable In-Game Performance HUD & Quick Menu:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity, plus an **In-Game Quick Menu** (via Back) for live toggles (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, core cheats, Perf HUD, and touch controls) and a **save-busy exit guard** that waits for autosaves to finish before closing `:game`.
 * **Bilingual Launcher & 4-Step Setup Wizard:** Full English / Spanish UI with unified Serif typography, guiding permissions and strict placement of required `.iso` + `1.01` update `.pkg`, optional `dlc/`, and optional `mods/`, alerting on misplaced files.
+* **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** Launcher **Trophy Viewer** (`TROPHY.TRP`) with in-game PNG trophy unlock toast notifications; and **portable `.zip` save & trophy backup/restore (Android ↔ PC)** in *Files* with automatic pre-import backups (`backups/`) and `:game`-running protection.
+* **[NEW - EXPERIMENTAL] Custom Vulkan GPU Drivers (`Drivers GPU (Exp.)`):** Dedicated sidebar tab clearly marked as experimental and powered by `libadrenotools`, supporting local `.zip` driver imports and an **online auto-installer** pulling from community repositories for **Adreno (Turnip / Gen8 / Qualcomm)** and **Mali / Immortalis (PanVK)**, with ELF64/API validation, per-driver shader/pipeline cache, **Adreno Turbo Mode (Exp.)**, **Turnip Sysmem Mode (`TU_DEBUG=sysmem`)** to avoid black flickering in Turnip GMEM, and **automatic Stock driver fallback** if boot fails.
+* **[NEW - EXPERIMENTAL] Experimental Cheats:** The *Cheats* tab now cleanly separates stable **Core Cheats** from a dedicated **Experimental Cheats** section.
 * **Hybrid Controls (`Zero` Default Template + Layout Editor):** Custom **`Zero`** action-icon touch template (auto-switches between ground and Dragon flight actions + native on-screen glyphs) alongside *Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*; HUD-safe layout + live move/resize editor in launcher and in-game (`✎`); Bluetooth/USB gamepad support (`SDL2` + `gamecontrollerdb.txt`) and Xbox *View* → `SELECT` mapping.
 * **Clean Exit to Launcher & Crash Reporting:** Pressing Android Back in-game shows a *Return to Launcher* confirmation overlay that cleanly terminates the isolated `:game` process; unexpected Java or native exits are automatically captured on relaunch with options to **copy to clipboard** or **export `.txt`** into `/sdcard/Drakengard3/logs/`.
+
+> [!WARNING]
+> **Experimental Zone (`Drivers GPU (Exp.)` & `Experimental Cheats`):** these features are experimental and depend on your SoC, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
 
 ---
 
@@ -80,7 +87,7 @@
 
 ## Installation Layout
 
-Place game assets directly inside internal storage without unpacking:
+Install `PDG3Android-v0.6.5.1-release.apk` from **[Releases](../../releases/latest)** and place game assets directly inside internal storage without unpacking:
 
 ```text
 /sdcard/Drakengard3/
@@ -90,6 +97,7 @@ Place game assets directly inside internal storage without unpacking:
 ├── mods/                                                    ← OPTIONAL (Optional .pkg / .zip mods & translations)
 ├── logs/                                                    ← Auto-generated (.txt crash & diagnostic logs)
 ├── cache/                                                   ← Auto-generated (EBOOT_101.ELF, SPIR-V, PSO)
+├── backups/                                                 ← Auto-generated (.zip save & trophy backups)
 └── gamedata/                                                ← Auto-generated (Save data)
 ```
 
@@ -101,14 +109,20 @@ Place game assets directly inside internal storage without unpacking:
 
 ## Known Issues
 
-* In specific areas or camera angles above 35 FPS on certain graphics presets, parts of the health bar HUD may temporarily flicker (returns to normal when moving away or changing angles; under investigation).
 * In ultrawide/widescreen aspect ratios (`20:9` / `21:9`), some HUD elements may appear slightly shifted compared to the original layout; select `16:9` in the launcher if you prefer exact HUD alignment.
+* **Custom GPU Drivers (`Drivers GPU (Exp.)`)** and **Experimental Cheats** are experimental features whose stability depends on your SoC, Android API level, and selected Vulkan driver: if a Turnip driver shows visual flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a driver fails to boot, the launcher automatically reverts to the Stock driver.
 
 ---
 
 ## Version History
 
-* **`v0.6.5` (Current):**
+* **`v0.6.5.1` (Current):**
+  * **Vulkan Visual & Stability Fixes (Stock & Turnip):** fixed HUD health-bar flickering above 35 FPS, added `R8_UNORM → RGBA8` expansion for crisp fonts/text and shadows on Qualcomm Adreno Stock drivers, fixed `preTransform` rotation, added strict render-pass dependencies and upload barriers for Mesa Turnip, and added a `Sync Shader Compile` toggle in *System*.
+  * **[NEW - EXPERIMENTAL] `Drivers GPU (Exp.)` Tab & Online Auto-Installer:** experimental custom Vulkan driver support via `libadrenotools` (local `.zip` + online catalog for **Adreno 6xx/7xx/8xx** and **Mali/Immortalis PanVK**), **Adreno Turbo Mode**, **Turnip Sysmem Mode (`TU_DEBUG=sysmem`)**, per-driver shader/pipeline cache, and boot crash guard with automatic Stock fallback.
+  * **In-Game Quick Menu & Safe Exit:** live settings overlay from the **Back** menu (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, cheats, Perf HUD, and touch controls) plus save-busy wait before terminating `:game`.
+  * **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** built-in `TROPHY.TRP` viewer, in-game PNG trophy unlock toast notifications, and Android ↔ PC `.zip` backup/restore in *Files* with automatic pre-import backups in `backups/`.
+  * **[NEW - EXPERIMENTAL] Reorganized Cheats (Core + Experimental):** clearly separates stable **Core Cheats** from the new **Experimental Cheats** section.
+* **`v0.6.5`:**
   * **Major Mobile GPU Performance & Stability Boost (Adreno & Mali):** streamlined the Vulkan backend to cut mid-frame render pass splits, redundant barriers, memory reloads, and per-frame CPU overhead.
   * **Lower RAM Usage & Less Thermal Throttling:** removed unnecessary CPU busy-wait pacing loops and tuned Android memory buffer limits.
   * **Sharper `High` & `Very High` Visuals:** fixed default Android post-processing behavior and tuned graphics presets to prevent pixelated textures or blurry text at higher internal resolutions.

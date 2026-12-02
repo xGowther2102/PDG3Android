@@ -69,6 +69,7 @@
 #include "ppu_recomp.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
 #include "cpu/ppu.h"
+#include "patches/hud_aspect.h"
 #include "patches/sysset.h"
 #ifdef _WIN32
 #define strcasecmp _stricmp   /* the CRT's spelling */
@@ -424,8 +425,10 @@ void hook_hud_blood_draw(ppu_context* ctx)
         }
         return;
     }
+    dod3_hud_aspect_blood(true);
     DOD3_FN_HUD_BLOOD_DRAW(ctx);
     dod3_drain(ctx);
+    dod3_hud_aspect_blood(false);
 }
 void hook_hud_dying_update(ppu_context* ctx)
 {
@@ -623,6 +626,17 @@ void dod3_sysset_rows(std::vector<Dod3RowSpec>& rows)
                      set_screen_blood,
                      PAGE_SYSTEM });
 #endif
+}
+
+void dod3_sysset_set_live(const char* key, const char* value)
+{
+    if (!key) return;
+    if (!strcmp(key, "DOD3_MOTION_BLUR")) set_motion_blur(value);
+    else if (!strcmp(key, "DOD3_POSTFX")) set_postfx(value);
+    else if (!strcmp(key, "DOD3_DOF")) set_dof(value);
+    else if (!strcmp(key, "DOD3_DRAW_DISTANCE")) set_draw_distance(value);
+    else if (!strcmp(key, "DOD3_TREE_LOD")) set_tree_lod(value);
+    else if (!strcmp(key, "DOD3_SCREEN_BLOOD")) set_screen_blood(value);
 }
 
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));

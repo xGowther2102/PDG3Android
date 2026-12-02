@@ -254,4 +254,9 @@ void dod3_camera_view(int pitch, int yaw, int gameplay)
 
 unsigned long long dod3_camera_mouse_time() { return s_mouse_time.load(std::memory_order_relaxed); }
 
-void dod3_camera_reload() { read_sensitivity(); }
+void dod3_camera_reload()
+{
+    read_sensitivity();
+    if (const char* e = getenv("DOD3_CAMERA_SPEED")) s_fps_fix = strcmp(e, "original") != 0;
+    else s_fps_fix = true;
+}

@@ -10,6 +10,7 @@
  * also tells the present the view's shape, every frame the HUD is drawn
  * (rsx_present_set_content_aspect). */
 void dod3_hud_aspect(int phase, uint32_t canvas, bool on);
+void dod3_hud_aspect_blood(bool begin);
 
 /* Once at boot, after the lifted function table is registered: the hooks
  * that keep the HUD's markers on the view. */

@@ -626,6 +626,38 @@ void rsx_fp_set_shadow_units(u32 mask, const u8* funcs)
 static u32 s_vol_mask;
 void rsx_fp_set_volume_units(u32 mask) { s_vol_mask = mask & 0xFFFFu; }
 
+static int s_half_mode;
+void rsx_fp_set_half_mode(int on) { s_half_mode = on ? 1 : 0; }
+
+static int s_hw_shadow;
+void rsx_fp_set_hw_shadow(int on) { s_hw_shadow = on ? 1 : 0; }
+
+/* Can this instruction's RHS safely evaluate in min16float4 (RelaxedPrecision)
+ * when writing a half register? Guards IEEE-754/range-sensitive ops in float4. */
+static int fp_op_half_safe(u32 opcode, const Src* s0, const Src* s1, int persp, int bx2, int has_texop)
+{
+    if (persp || bx2 || has_texop) return 0;
+    switch (opcode) {
+    case OP_MOV:
+    case OP_MUL:
+    case OP_ADD:
+    case OP_MAD:
+    case OP_MIN:
+    case OP_MAX:
+    case OP_LRP:
+        return 1;
+    case OP_DP2:
+    case OP_DP3:
+    case OP_DP4:
+        return s0->half && s1->half;
+    case OP_FRC:
+    case OP_FLR:
+        return s0->half || s0->prec >= 2;
+    default:
+        return 0;
+    }
+}
+
 /* A shadow unit's comparison written as "reference OP texel" (GL order); the
  * helper below flips it to the RSX's "texel OP reference" by default. */
 static const char* fp_shadow_op(u32 f)
@@ -663,15 +695,23 @@ static int rsx_fp_decompile_internal(
      * Emitting the preamble here would mean guessing it. */
     Out o = { out, out_size, 0, 1 };
     out[0] = '\0';
-    out_puts(&o,
-        "    float4 r[48]; float4 h[48];\n"
-        /* Fully initialise both register files: RSX programs routinely read a
-         * register lane before writing it (the hardware reads undefined), but
-         * HLSL rejects use-before-init (error X4000). Zero everything. */
-        "    [unroll] for (int _i = 0; _i < 48; _i++) { r[_i] = (float4)0; h[_i] = (float4)0; }\n"
-        /* Condition-code registers for exec_if predication / set_cond. Reset
-         * to 0 (NV40 CC power-up state). Dead in non-predicated programs. */
-        "    float4 cc0 = (float4)0; float4 cc1 = (float4)0;\n");
+    out_puts(&o, s_half_mode
+        ? "    float4 r[48]; min16float4 h[48];\n"
+          /* Fully initialise both register files: RSX programs routinely read a
+           * register lane before writing it (the hardware reads undefined), but
+           * HLSL rejects use-before-init (error X4000). Zero everything. */
+          "    [unroll] for (int _i = 0; _i < 48; _i++) { r[_i] = (float4)0; h[_i] = (min16float4)0; }\n"
+          /* Condition-code registers for exec_if predication / set_cond. Reset
+           * to 0 (NV40 CC power-up state). Dead in non-predicated programs. */
+          "    float4 cc0 = (float4)0; float4 cc1 = (float4)0;\n"
+        : "    float4 r[48]; float4 h[48];\n"
+          /* Fully initialise both register files: RSX programs routinely read a
+           * register lane before writing it (the hardware reads undefined), but
+           * HLSL rejects use-before-init (error X4000). Zero everything. */
+          "    [unroll] for (int _i = 0; _i < 48; _i++) { r[_i] = (float4)0; h[_i] = (float4)0; }\n"
+          /* Condition-code registers for exec_if predication / set_cond. Reset
+           * to 0 (NV40 CC power-up state). Dead in non-predicated programs. */
+          "    float4 cc0 = (float4)0; float4 cc1 = (float4)0;\n");
     /* RSX_FP_DEBUG=<structural hash hex>:<n>:<reg[.swz]>: in the program
      * with that structural hash (rsx_fp_structural_hash with the FNV offset
      * basis as seed, the "fp-struct=" the engine's pipeline log prints),
@@ -1199,6 +1239,20 @@ static int rsx_fp_decompile_internal(
             u32 res_scale = (w2 >> 28) & 0x7u;
             static const char* scale_txt[8] = { "", " * 2.0", " * 4.0", " * 8.0",
                                                 "", " / 2.0", " / 4.0", " / 8.0" };
+            const u32 prec = (w0 >> 22) & 3u;
+            const int is_tex_op = (opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB ||
+                                   opcode == OP_TXL || opcode == OP_TXD);
+            const int has_texop = is_tex_op && !bx2 && ((s_texop_mask >> tex_unit) & 1u) &&
+                                  !((s_shadow_mask >> tex_unit) & 1u);
+            static const char* const kHalfVec[5]  = { "", "(min16float)", "(min16float2)", "(min16float3)", "(min16float4)" };
+            static const char* const kFloatVec[5] = { "", "(float)",      "(float2)",      "(float3)",      "(float4)" };
+            const size_t mlen = strlen(m);
+            const size_t vw = mlen <= 4 ? mlen : 4;
+            const int v_half = s_half_mode && dst_half && res_scale == 0 &&
+                               !(prec == 1 && !(w0 & FP_OUT_SAT)) &&
+                               fp_op_half_safe(opcode, &s0, &s1, persp, bx2, has_texop);
+            const char* vtype = v_half ? "min16float4" : "float4";
+            const char* dcast = (s_half_mode && dst_half && !v_half) ? kHalfVec[vw] : "";
 
             /* Broadcast the result to float4 first so the write-mask picks the
              * CORRESPONDING components: `dst.w = rhs` would HLSL-truncate a
@@ -1210,24 +1264,25 @@ static int rsx_fp_decompile_internal(
                  * non-predicated programs in this capture emit unchanged. */
                 char line[800];
                 snprintf(line, sizeof(line),
-                         "    { float4 _v = (float4)(%s)%s;%s %s[%u].%s = _v.%s; }\n",
-                         rhs, scale_txt[res_scale], sat, reg, dst_idx, m, m);
+                         "    { %s _v = (%s)(%s)%s;%s %s[%u].%s = %s_v.%s; }\n",
+                         vtype, vtype, rhs, scale_txt[res_scale], sat, reg, dst_idx, m, dcast, m);
                 out_puts(&o, line);
             } else {
                 /* Predicated and/or CC-writing instruction. */
                 char buf[1200];
                 snprintf(buf, sizeof(buf),
-                         "    { float4 _v = (float4)(%s)%s;%s\n",
-                         rhs, scale_txt[res_scale], sat);
+                         "    { %s _v = (%s)(%s)%s;%s\n",
+                         vtype, vtype, rhs, scale_txt[res_scale], sat);
                 out_puts(&o, buf);
                 if (has_dest) {
                     if (is_uncond) {
                         snprintf(buf, sizeof(buf),
-                                 "      %s[%u].%s = _v.%s;\n", reg, dst_idx, m, m);
+                                 "      %s[%u].%s = %s_v.%s;\n", reg, dst_idx, m, dcast, m);
                     } else if (is_never) {
                         snprintf(buf, sizeof(buf),
                                  "      /* exec_if=none: write suppressed */\n");
                     } else {
+                        const char* arm_cast = (s_half_mode && dst_half && !v_half) ? kFloatVec[vw] : "";
                         /* Per-component select gated by the CC sign test.
                          * A real select, not lerp(dst, _v, mask): lerp is
                          * arithmetic (dst + mask * (_v - dst)), so an Inf or
@@ -1237,9 +1292,9 @@ static int rsx_fp_decompile_internal(
                          * patterns on the way through the ALU. */
                         snprintf(buf, sizeof(buf),
                                  "      float4 _p = (float4)((cc%u).%s %s (float4)0.0);\n"
-                                 "      %s[%u].%s = (_p.%s != 0.0) ? _v.%s : %s[%u].%s;\n",
+                                 "      %s[%u].%s = %s((_p.%s != 0.0) ? _v.%s : %s%s[%u].%s);\n",
                                  cc_read, cswz, cmp_op,
-                                 reg, dst_idx, m, m, m, reg, dst_idx, m);
+                                 reg, dst_idx, m, dcast, m, m, arm_cast, reg, dst_idx, m);
                     }
                     out_puts(&o, buf);
                 }
@@ -1248,10 +1303,12 @@ static int rsx_fp_decompile_internal(
                      * for no-dest set_cond it receives the raw result. */
                     if (has_dest)
                         snprintf(buf, sizeof(buf),
-                                 "      cc%u.%s = %s[%u].%s;\n", cc_write, m, reg, dst_idx, m);
+                                 "      cc%u.%s = %s%s[%u].%s;\n",
+                                 cc_write, m, (s_half_mode && dst_half) ? kFloatVec[vw] : "", reg, dst_idx, m);
                     else
                         snprintf(buf, sizeof(buf),
-                                 "      cc%u.%s = _v.%s;\n", cc_write, m, m);
+                                 "      cc%u.%s = %s_v.%s;\n",
+                                 cc_write, m, v_half ? kFloatVec[vw] : "", m);
                     out_puts(&o, buf);
                 }
                 out_puts(&o, "    }\n");
@@ -1304,14 +1361,18 @@ static int rsx_fp_decompile_internal(
                     (unsigned long long)dbg_hash, dbg_reg, dbg_n,
                     dbg_done ? "" : " not reached (program is shorter)");
         if (dbg_done)
-            out_puts(&o, "    { float4 _d = _rsx_dbg; _d.w = 1.0;"
-                         " r[0] = _d; h[0] = _d; }\n");
+            out_puts(&o, s_half_mode
+                         ? "    { float4 _d = _rsx_dbg; _d.w = 1.0;"
+                           " r[0] = _d; h[0] = (min16float4)_d; }\n"
+                         : "    { float4 _d = _rsx_dbg; _d.w = 1.0;"
+                           " r[0] = _d; h[0] = _d; }\n");
     }
+    const char* exp_cast = (s_half_mode && half_exports) ? "(float4)" : "";
     if (targets == 1) {
         char tail[160];
         snprintf(tail, sizeof(tail),
-                 "    float4 _o = %s[0];\n%s"
-                 "    return (_o == _o) ? _o : (float4)0;\n}\n", export_file,
+                 "    float4 _o = %s%s[0];\n%s"
+                 "    return (_o == _o) ? _o : (float4)0;\n}\n", exp_cast, export_file,
                  s_sat_alpha ? "    _o.w = saturate(_o.w);\n" : "");
         out_puts(&o, tail);
     } else {
@@ -1322,9 +1383,9 @@ static int rsx_fp_decompile_internal(
         for (u32 t = 0; t < targets; t++) {
             char line[240];
             snprintf(line, sizeof(line),
-                     "    float4 _o%u = %s[%u];\n%s"
+                     "    float4 _o%u = %s%s[%u];\n%s"
                      "    _out.t%u = (_o%u == _o%u) ? _o%u : (float4)0;\n",
-                     t, export_file, fp_export_reg[half_exports][t],
+                     t, exp_cast, export_file, fp_export_reg[half_exports][t],
                      (s_sat_alpha && t == 0) ? "    _o0.w = saturate(_o0.w);\n" : "",
                      t, t, t, t);
             out_puts(&o, line);
@@ -1408,6 +1469,8 @@ static int rsx_fp_decompile_internal(
     out_puts(&p,
         "SamplerState rsx_samp[16] : register(s0);\n"
     );
+    if (s_hw_shadow && s_shadow_mask)
+        out_puts(&p, "SamplerComparisonState rsx_csamp[16] : register(s20);\n");
     /* Shadow-map units: a depth texture whose unit has a compare function
      * returns, on the RSX, the fraction of the 2x2 footprint whose depth
      * passes "reference OP texel" (percentage-closer filtering), replicated
@@ -1433,6 +1496,11 @@ static int rsx_fp_decompile_internal(
                       op = flip[s_shadow_func[u] & 7u]; } }
         if (s_shadow_func[u] == 7u)
             snprintf(fn, sizeof fn, "float4 rsx_shadow%u(float3 c) { return (float4)1.0; }\n", u);
+        else if (s_hw_shadow)
+            snprintf(fn, sizeof fn,
+                "float4 rsx_shadow%u(float3 c) {\n"
+                "    return (float4)%s.SampleCmpLevelZero(rsx_csamp[%u], c.xy, saturate(c.z));\n"
+                "}\n", u, tn, u);
         else
             /* The four texels of the bilinear footprint, fetched by integer
              * coordinate (a gather at the exact texel corner can round into

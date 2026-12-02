@@ -388,6 +388,12 @@ public final class CrashReporter {
         sb.append(ctx.getString(R.string.crash_label_package, ctx.getPackageName()));
         sb.append(ctx.getString(R.string.crash_label_process, processName));
         sb.append(ctx.getString(R.string.crash_label_system, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, abi));
+        String vkInfo = readFileUtf8(new File("/sdcard/Drakengard3/cache/last_vk_driver.txt"), 512).trim();
+        if (vkInfo.isEmpty()) {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            vkInfo = DriverManager.getSelectedDriverId(prefs);
+        }
+        sb.append(ctx.getString(R.string.crash_label_driver, vkInfo));
     }
 
     private static void appendIniSummary(Context ctx, StringBuilder sb, File baseDir) {

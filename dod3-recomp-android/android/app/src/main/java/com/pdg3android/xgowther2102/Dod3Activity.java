@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -25,8 +27,11 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.libsdl.app.SDLActivity;
@@ -55,6 +60,9 @@ public class Dod3Activity extends SDLActivity {
     private VirtualPadView mPadView;
     private TextView mFpsView;
     private FrameLayout mExitOverlay;
+    private LinearLayout mExitConfirmCard;
+    private LinearLayout mQuickMenuCard;
+    private LinearLayout mTrophyToastView;
     private PadEditorToolbar mPadEditToolbar;
     private Object mBackCallback;
     private Object mPerfHintSession;
@@ -91,15 +99,34 @@ public class Dod3Activity extends SDLActivity {
     private static native long nativeGetPerfStats();
     private static native boolean nativeIsDragonMode();
     private static native void nativeSetBackground(boolean bg);
+    private static native Object[] nativePollTrophyToast();
+    private static native boolean nativeIsSaveBusy();
+    private static native void nativeSetRuntimeOption(String key, String value);
+    private static native void nativeConfigureVulkanDriver(
+            String hookLibDir, String tmpLibDir,
+            String driverDir, String driverLib,
+            String driverId, String driverLabel,
+            String probeLockPath, boolean turbo, boolean turnipSysmem);
+    private static native String nativeGetVulkanDriverInfo();
 
     private final Runnable mDragonModeTick = new Runnable() {
         @Override
         public void run() {
-            if (!mResumed || isFinishing() || isDestroyed() || mPadView == null) return;
+            if (!mResumed || isFinishing() || isDestroyed()) return;
             try {
-                mPadView.setDragonMode(nativeIsDragonMode());
+                if (mPadView != null) mPadView.setDragonMode(nativeIsDragonMode());
+                pollTrophyToast();
             } catch (UnsatisfiedLinkError ignored) {}
             mUiHandler.postDelayed(this, 500);
+        }
+    };
+
+    private final Runnable mHideTrophyToast = () -> {
+        if (mTrophyToastView != null) {
+            mTrophyToastView.animate().alpha(0f).setDuration(250L)
+                    .withEndAction(() -> {
+                        if (mTrophyToastView != null) mTrophyToastView.setVisibility(View.GONE);
+                    }).start();
         }
     };
 
@@ -182,6 +209,7 @@ public class Dod3Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         ensureShaderOverridesExtracted();
         super.onCreate(savedInstanceState);
+        configureVulkanDriverFromPrefs();
         CrashReporter.install(this);
         CrashReporter.markGameSessionStart(this);
         SDLActivity.mFullscreenModeActive = true;
@@ -221,6 +249,61 @@ public class Dod3Activity extends SDLActivity {
             setAndroidGameState(true, android.app.GameState.MODE_GAMEPLAY_INTERRUPTIBLE);
             mUiHandler.postDelayed(mGameplayStateRunnable, 8000L);
         }
+    }
+
+    private void configureVulkanDriverFromPrefs() {
+        try {
+            Intent in = getIntent();
+            SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+            String driverId = (in != null && in.hasExtra("custom_driver_id"))
+                    ? in.getStringExtra("custom_driver_id")
+                    : DriverManager.getSelectedDriverId(prefs);
+            if (driverId == null || driverId.isEmpty()) driverId = DriverManager.ID_SYSTEM;
+
+            String driverDir = (in != null && in.hasExtra("custom_driver_dir"))
+                    ? in.getStringExtra("custom_driver_dir") : "";
+            String driverLib = (in != null && in.hasExtra("custom_driver_lib"))
+                    ? in.getStringExtra("custom_driver_lib") : "";
+            String driverLabel = (in != null && in.hasExtra("custom_driver_label"))
+                    ? in.getStringExtra("custom_driver_label") : "System";
+
+            if ((driverDir == null || driverDir.isEmpty()) && !DriverManager.ID_SYSTEM.equals(driverId)) {
+                DriverManager.DriverInfo info = DriverManager.findDriverById(this, driverId);
+                if (info != null && info.dir != null) {
+                    driverDir = info.dir.getAbsolutePath();
+                    driverLib = info.libraryName;
+                    driverLabel = info.name;
+                } else {
+                    driverId = DriverManager.ID_SYSTEM;
+                    driverDir = "";
+                    driverLib = "";
+                    driverLabel = "System";
+                }
+            }
+
+            boolean turbo = (in != null && in.hasExtra("adreno_turbo"))
+                    ? in.getBooleanExtra("adreno_turbo", false)
+                    : prefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false);
+            boolean turnipSysmem = (in != null && in.hasExtra("turnip_sysmem"))
+                    ? in.getBooleanExtra("turnip_sysmem", false)
+                    : prefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false);
+
+            String hookLibDir = getApplicationInfo().nativeLibraryDir;
+            File tmpDir = DriverManager.getTmpLibDir(this);
+            if (Build.VERSION.SDK_INT < 29 && !tmpDir.exists()) tmpDir.mkdirs();
+            String probeLock = DriverManager.getProbeLockFile(this).getAbsolutePath();
+
+            nativeConfigureVulkanDriver(
+                    hookLibDir != null ? hookLibDir : "",
+                    tmpDir.getAbsolutePath(),
+                    driverDir != null ? driverDir : "",
+                    driverLib != null ? driverLib : "",
+                    driverId,
+                    driverLabel != null ? driverLabel : driverId,
+                    probeLock,
+                    turbo,
+                    turnipSysmem);
+        } catch (Throwable ignored) {}
     }
 
     private void applyPadPrefsFromIntent(Intent src) {
@@ -787,6 +870,8 @@ public class Dod3Activity extends SDLActivity {
 
     private void hideExitOverlay() {
         if (mExitOverlay != null) mExitOverlay.setVisibility(View.GONE);
+        if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.VISIBLE);
+        if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
         if (mPadView != null) mPadView.resetTouches();
         hideSystemUI();
         bringOverlaysToFront();
@@ -812,6 +897,7 @@ public class Dod3Activity extends SDLActivity {
         cardBg.setCornerRadius(14 * d);
         cardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
         card.setBackground(cardBg);
+        mExitConfirmCard = card;
 
         TextView title = new TextView(this);
         title.setText(R.string.exit_overlay_title);
@@ -831,12 +917,29 @@ public class Dod3Activity extends SDLActivity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.END);
 
+        TextView btnQuick = new TextView(this);
+        btnQuick.setText(R.string.qm_btn_open);
+        btnQuick.setTextColor(Color.WHITE);
+        btnQuick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnQuick.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        btnQuick.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
+        GradientDrawable qBg = new GradientDrawable();
+        qBg.setColor(Color.argb(220, 44, 52, 82));
+        qBg.setCornerRadius(8 * d);
+        qBg.setStroke(Math.max(1, dp), Color.argb(120, 130, 165, 255));
+        btnQuick.setBackground(qBg);
+        btnQuick.setOnClickListener(v -> showQuickMenuPanel());
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qLp.rightMargin = Math.round(8 * d);
+        btnRow.addView(btnQuick, qLp);
+
         TextView btnResume = new TextView(this);
         btnResume.setText(R.string.exit_overlay_resume);
         btnResume.setTextColor(Color.WHITE);
-        btnResume.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnResume.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnResume.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnResume.setPadding(Math.round(14 * d), Math.round(9 * d), Math.round(14 * d), Math.round(9 * d));
+        btnResume.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
         GradientDrawable resumeBg = new GradientDrawable();
         resumeBg.setColor(Color.argb(200, 56, 56, 74));
         resumeBg.setCornerRadius(8 * d);
@@ -845,15 +948,15 @@ public class Dod3Activity extends SDLActivity {
         btnResume.setOnClickListener(v -> hideExitOverlay());
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rLp.rightMargin = Math.round(10 * d);
+        rLp.rightMargin = Math.round(8 * d);
         btnRow.addView(btnResume, rLp);
 
         TextView btnExit = new TextView(this);
         btnExit.setText(R.string.exit_overlay_exit);
         btnExit.setTextColor(Color.WHITE);
-        btnExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         btnExit.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnExit.setPadding(Math.round(14 * d), Math.round(9 * d), Math.round(14 * d), Math.round(9 * d));
+        btnExit.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
         GradientDrawable exitBg = new GradientDrawable();
         exitBg.setColor(Color.rgb(198, 40, 48));
         exitBg.setCornerRadius(8 * d);
@@ -864,19 +967,379 @@ public class Dod3Activity extends SDLActivity {
 
         card.addView(btnRow);
         FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(
-                Math.round(350 * d), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                Math.round(390 * d), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         mExitOverlay.addView(card, cLp);
+
+        mQuickMenuCard = new LinearLayout(this);
+        mQuickMenuCard.setOrientation(LinearLayout.VERTICAL);
+        mQuickMenuCard.setPadding(Math.round(16 * d), Math.round(14 * d), Math.round(16 * d), Math.round(14 * d));
+        mQuickMenuCard.setBackground(cardBg);
+        mQuickMenuCard.setVisibility(View.GONE);
+        int qW = Math.min(Math.round(520 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
+        int qH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
+        FrameLayout.LayoutParams qCardLp = new FrameLayout.LayoutParams(qW, qH, Gravity.CENTER);
+        mExitOverlay.addView(mQuickMenuCard, qCardLp);
 
         RelativeLayout.LayoutParams oLp = new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
         mLayout.addView(mExitOverlay, oLp);
     }
 
+    private void showQuickMenuPanel() {
+        if (mQuickMenuCard == null || mExitConfirmCard == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
+        mQuickMenuCard.removeAllViews();
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setPadding(0, 0, 0, Math.round(8 * d));
+
+        TextView qt = new TextView(this);
+        qt.setText(R.string.qm_title);
+        qt.setTextColor(Color.rgb(245, 243, 240));
+        qt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        qt.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        hdr.addView(qt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnDone = new TextView(this);
+        btnDone.setText(R.string.exit_overlay_resume);
+        btnDone.setTextColor(Color.WHITE);
+        btnDone.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnDone.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        btnDone.setPadding(Math.round(12 * d), Math.round(6 * d), Math.round(12 * d), Math.round(6 * d));
+        GradientDrawable dBg = new GradientDrawable();
+        dBg.setColor(Color.rgb(198, 40, 48));
+        dBg.setCornerRadius(7 * d);
+        btnDone.setBackground(dBg);
+        btnDone.setOnClickListener(v -> hideExitOverlay());
+        hdr.addView(btnDone);
+        mQuickMenuCard.addView(hdr);
+
+        try {
+            String drvInfo = nativeGetVulkanDriverInfo();
+            if (drvInfo != null && !drvInfo.isEmpty()) {
+                TextView drvTv = new TextView(this);
+                drvTv.setText(drvInfo);
+                drvTv.setTextColor(Color.rgb(160, 160, 180));
+                drvTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                drvTv.setPadding(0, 0, 0, Math.round(6 * d));
+                mQuickMenuCard.addView(drvTv);
+            }
+        } catch (Throwable ignored) {}
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        addQmChoice(body, d, getString(R.string.gfx_fps_title),
+                new String[]{ "30", "40", "45", "60", "90", "120", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
+                new String[]{ "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
+                ini.get("DOD3_FPS", ""), v -> applyLiveIni(ini, "DOD3_FPS", v));
+
+        addQmChoice(body, d, getString(R.string.gfx_fov_title),
+                new String[]{ getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
+                new String[]{ "", "5", "10", "15", "20", "25", "30" },
+                ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
+
+        addQmChoice(body, d, getString(R.string.gfx_af_title),
+                new String[]{ "1x", "4x", "8x", "16x" },
+                new String[]{ "1", "4", "8", "16" },
+                ini.get("RSX_ANISO", "4"), v -> applyLiveIni(ini, "RSX_ANISO", v));
+
+        addQmChoice(body, d, getString(R.string.gfx_blood_title),
+                new String[]{ getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },
+                new String[]{ "", "border", "0" },
+                ini.get("DOD3_SCREEN_BLOOD", ""), v -> applyLiveIni(ini, "DOD3_SCREEN_BLOOD", v));
+
+        addQmSwitch(body, d, getString(R.string.gfx_aa_title), "fxaa".equalsIgnoreCase(ini.get("RSX_AA", "")),
+                on -> applyLiveIni(ini, "RSX_AA", on ? "fxaa" : ""));
+        addQmSwitch(body, d, getString(R.string.gfx_postfx_title), ini.getBool("DOD3_POSTFX", true),
+                on -> applyLiveIni(ini, "DOD3_POSTFX", on ? "" : "0"));
+        addQmSwitch(body, d, getString(R.string.gfx_dof_title), ini.getBool("DOD3_DOF", true),
+                on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
+        addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
+                on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
+
+        SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+        addQmSwitch(body, d, getString(R.string.perf_show_title), mHudEnabled, on -> {
+            mHudEnabled = on;
+            prefs.edit().putBoolean("fps_hud", on).apply();
+            if (on) {
+                ensurePerfHudCreated();
+                applyPerfHudStyle();
+                if (mHudHandler != null) {
+                    mHudHandler.removeCallbacks(mHudTick);
+                    mHudHandler.postDelayed(mHudTick, 200);
+                }
+            } else if (mFpsView != null) {
+                mFpsView.setVisibility(View.GONE);
+            }
+        });
+        addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
+            prefs.edit().putBoolean("pad_visible", on).apply();
+            if (mPadView != null) mPadView.setPadConfig(on, prefs.getInt("pad_opacity", 75) / 100f);
+        });
+
+        addQmLabel(body, d, getString(R.string.cheats_sec_title));
+        addQmSwitch(body, d, getString(R.string.cheat_health_title), ini.getBool("DOD3_CHEAT_HEALTH", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_HEALTH", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_intoner_title), ini.getBool("DOD3_CHEAT_INTONER", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_INTONER", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_items_title), ini.getBool("DOD3_CHEAT_ITEMS", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_ITEMS", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_time_title), ini.getBool("DOD3_CHEAT_TIME", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_TIME", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_song_title), ini.getBool("DOD3_SONG_AUTOPLAY", false),
+                on -> applyLiveIni(ini, "DOD3_SONG_AUTOPLAY", on ? "1" : ""));
+
+        addQmLabel(body, d, getString(R.string.cheats_exp_title));
+        addQmSwitch(body, d, getString(R.string.cheat_stamina_title), ini.getBool("DOD3_CHEAT_STAMINA", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_STAMINA", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_air_title), ini.getBool("DOD3_CHEAT_AIR_STEP", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_AIR_STEP", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_ohk_title), ini.getBool("DOD3_CHEAT_OHK", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_OHK", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_allies_title), ini.getBool("DOD3_CHEAT_ALLIES", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_ALLIES", on ? "1" : ""));
+        addQmChoice(body, d, getString(R.string.cheat_exp_title),
+                new String[]{ "1x", "2x", "5x" }, new String[]{ "", "2", "5" },
+                ini.get("DOD3_CHEAT_EXP", ""), v -> applyLiveIni(ini, "DOD3_CHEAT_EXP", v));
+        addQmSwitch(body, d, getString(R.string.cheat_materials_title), ini.getBool("DOD3_CHEAT_MATERIALS", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_MATERIALS", on ? "1" : ""));
+        addQmSwitch(body, d, getString(R.string.cheat_gold_title), ini.getBool("DOD3_CHEAT_GOLD", false),
+                on -> applyLiveIni(ini, "DOD3_CHEAT_GOLD", on ? "1" : ""));
+
+        sv.addView(body);
+        mQuickMenuCard.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        mExitConfirmCard.setVisibility(View.GONE);
+        mQuickMenuCard.setVisibility(View.VISIBLE);
+    }
+
+    private void applyLiveIni(IniStore ini, String key, String val) {
+        ini.set(key, val);
+        try {
+            nativeSetRuntimeOption(key, val != null ? val : "");
+        } catch (UnsatisfiedLinkError ignored) {}
+    }
+
+    private void addQmLabel(LinearLayout parent, float d, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.rgb(229, 90, 96));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        tv.setPadding(0, Math.round(10 * d), 0, Math.round(4 * d));
+        parent.addView(tv);
+    }
+
+    private interface QmStrCb { void onPick(String v); }
+    private interface QmBoolCb { void onToggle(boolean b); }
+
+    private void addQmChoice(LinearLayout parent, float d, String label, String[] names, String[] vals, String cur, QmStrCb cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, Math.round(4 * d), 0, Math.round(4 * d));
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(Color.rgb(225, 224, 232));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        row.addView(t);
+
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout pills = new LinearLayout(this);
+        pills.setOrientation(LinearLayout.HORIZONTAL);
+        TextView[] btns = new TextView[names.length];
+        for (int i = 0; i < names.length; i++) {
+            final int idx = i;
+            TextView b = new TextView(this);
+            b.setText(names[i]);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            b.setPadding(Math.round(9 * d), Math.round(4 * d), Math.round(9 * d), Math.round(4 * d));
+            styleQmPill(b, d, vals[i].equalsIgnoreCase(cur));
+            b.setOnClickListener(v -> {
+                for (int k = 0; k < btns.length; k++) styleQmPill(btns[k], d, k == idx);
+                cb.onPick(vals[idx]);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = Math.round(5 * d);
+            lp.topMargin = Math.round(3 * d);
+            pills.addView(b, lp);
+            btns[i] = b;
+        }
+        hs.addView(pills);
+        row.addView(hs);
+        parent.addView(row);
+    }
+
+    private void addQmSwitch(LinearLayout parent, float d, String label, boolean init, QmBoolCb cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Math.round(5 * d), 0, Math.round(5 * d));
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(Color.rgb(225, 224, 232));
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean[] st = { init };
+        TextView pill = new TextView(this);
+        pill.setText(init ? R.string.opt_on : R.string.opt_off);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        pill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        pill.setPadding(Math.round(11 * d), Math.round(4 * d), Math.round(11 * d), Math.round(4 * d));
+        styleQmPill(pill, d, init);
+        row.setOnClickListener(v -> {
+            st[0] = !st[0];
+            pill.setText(st[0] ? R.string.opt_on : R.string.opt_off);
+            styleQmPill(pill, d, st[0]);
+            cb.onToggle(st[0]);
+        });
+        row.addView(pill);
+        parent.addView(row);
+    }
+
+    private void styleQmPill(TextView b, float d, boolean active) {
+        b.setTextColor(active ? Color.WHITE : Color.rgb(175, 175, 190));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(active ? Color.rgb(198, 40, 48) : Color.argb(180, 46, 46, 62));
+        g.setCornerRadius(6 * d);
+        g.setStroke(Math.max(1, (int) d), active ? Color.rgb(229, 90, 96) : Color.argb(90, 255, 255, 255));
+        b.setBackground(g);
+    }
+
+    private void pollTrophyToast() {
+        Object[] arr;
+        try {
+            arr = nativePollTrophyToast();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (arr == null || arr.length < 3) return;
+        String grade = arr[0] instanceof String ? (String) arr[0] : "B";
+        String name = arr[1] instanceof String ? (String) arr[1] : "";
+        String detail = arr[2] instanceof String ? (String) arr[2] : "";
+        byte[] png = arr.length > 3 && arr[3] instanceof byte[] ? (byte[]) arr[3] : null;
+        showTrophyToast(grade, name, detail, png);
+    }
+
+    private void showTrophyToast(String grade, String name, String detail, byte[] png) {
+        if (mLayout == null || isFinishing() || isDestroyed()) return;
+        float d = getResources().getDisplayMetrics().density;
+        if (mTrophyToastView == null) {
+            mTrophyToastView = new LinearLayout(this);
+            mTrophyToastView.setOrientation(LinearLayout.HORIZONTAL);
+            mTrophyToastView.setGravity(Gravity.CENTER_VERTICAL);
+            mTrophyToastView.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(14 * d), Math.round(8 * d));
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                    RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_RIGHT);
+            lp.topMargin = Math.round(36 * d);
+            lp.rightMargin = Math.round(14 * d);
+            mLayout.addView(mTrophyToastView, lp);
+        }
+        mTrophyToastView.removeAllViews();
+
+        int strokeCol = Color.rgb(205, 127, 50); // Bronze
+        String gradeText = getString(R.string.trophy_grade_bronze);
+        if ("P".equalsIgnoreCase(grade)) {
+            strokeCol = Color.rgb(160, 220, 255);
+            gradeText = getString(R.string.trophy_grade_platinum);
+        } else if ("G".equalsIgnoreCase(grade)) {
+            strokeCol = Color.rgb(245, 200, 75);
+            gradeText = getString(R.string.trophy_grade_gold);
+        } else if ("S".equalsIgnoreCase(grade)) {
+            strokeCol = Color.rgb(210, 218, 230);
+            gradeText = getString(R.string.trophy_grade_silver);
+        }
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(235, 18, 18, 28));
+        bg.setCornerRadius(10 * d);
+        bg.setStroke(Math.max(1, (int) (1.5f * d)), strokeCol);
+        mTrophyToastView.setBackground(bg);
+
+        if (png != null && png.length > 0) {
+            Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Math.round(40 * d), Math.round(40 * d));
+                ilp.rightMargin = Math.round(10 * d);
+                mTrophyToastView.addView(iv, ilp);
+            }
+        }
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView top = new TextView(this);
+        top.setText(getString(R.string.trophy_toast_hdr, gradeText));
+        top.setTextColor(strokeCol);
+        top.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        top.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        col.addView(top);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(name);
+        titleTv.setTextColor(Color.WHITE);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        titleTv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        titleTv.setMaxWidth(Math.round(240 * d));
+        col.addView(titleTv);
+
+        if (detail != null && !detail.isEmpty()) {
+            TextView detTv = new TextView(this);
+            detTv.setText(detail);
+            detTv.setTextColor(Color.rgb(195, 195, 210));
+            detTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            detTv.setMaxWidth(Math.round(240 * d));
+            detTv.setMaxLines(2);
+            col.addView(detTv);
+        }
+        mTrophyToastView.addView(col);
+        mTrophyToastView.setAlpha(0f);
+        mTrophyToastView.setVisibility(View.VISIBLE);
+        mTrophyToastView.bringToFront();
+        mTrophyToastView.animate().alpha(1f).setDuration(220L).start();
+        mUiHandler.removeCallbacks(mHideTrophyToast);
+        mUiHandler.postDelayed(mHideTrophyToast, 4200L);
+    }
+
     private void exitToLauncher() {
         if (mExitingToLauncher) return;
         mExitingToLauncher = true;
         CrashReporter.markCleanExit(this);
+        try { DriverManager.getProbeLockFile(this).delete(); } catch (Throwable ignored) {}
 
+        boolean busy = false;
+        try { busy = nativeIsSaveBusy(); } catch (UnsatisfiedLinkError ignored) {}
+        if (busy) {
+            Toast.makeText(this, R.string.exit_saving_wait, Toast.LENGTH_SHORT).show();
+            waitSaveAndFinish(0);
+            return;
+        }
+        finishExitProcess();
+    }
+
+    private void waitSaveAndFinish(int attempt) {
+        boolean busy = false;
+        try { busy = nativeIsSaveBusy(); } catch (UnsatisfiedLinkError ignored) {}
+        if (busy && attempt < 25) {
+            mUiHandler.postDelayed(() -> waitSaveAndFinish(attempt + 1), 150L);
+            return;
+        }
+        finishExitProcess();
+    }
+
+    private void finishExitProcess() {
         Intent back = new Intent(this, LauncherActivity.class);
         back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(back);
@@ -936,6 +1399,9 @@ public class Dod3Activity extends SDLActivity {
     private void bringOverlaysToFront() {
         if (mPadView != null) mPadView.bringToFront();
         if (mFpsView != null) mFpsView.bringToFront();
+        if (mTrophyToastView != null && mTrophyToastView.getVisibility() == View.VISIBLE) {
+            mTrophyToastView.bringToFront();
+        }
         if (mPadEditToolbar != null && mPadEditToolbar.getView().getVisibility() == View.VISIBLE) {
             mPadEditToolbar.getView().bringToFront();
         }

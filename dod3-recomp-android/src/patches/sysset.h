@@ -34,3 +34,6 @@ void dod3_sysset_poll();
 
 /* Once at boot, after the lifted function table is registered. */
 void dod3_sysset_install();
+
+/* Live update from host UI / Quick Menu. */
+void dod3_sysset_set_live(const char* key, const char* value);

@@ -126,6 +126,10 @@ float rsx_fp_alpha_ref(u32 raw, u32 surface_color_format);
 typedef struct { u32 instrs, prec[4], exp_tex; } rsx_fp_decompile_stats;
 extern rsx_fp_decompile_stats g_rsx_fp_stats;
 void rsx_fp_set_shadow_units(u32 mask, const u8* funcs);
+/* For the NEXT decompile call: emit hardware SampleCmpLevelZero shadow
+ * comparison using SamplerComparisonState rsx_csamp[16] (s20) instead of
+ * 4x manual Load() on an R32F resolved snapshot. Reset to 0 after. */
+void rsx_fp_set_hw_shadow(int on);
 /* Unnormalised units for the NEXT decompile call: bit u of mask means unit u's
  * texture carries RSX_TEX_FMT_UNNORM (addressed in texels) and dim[u] is its
  * {width, height, depth}, so every sample of it scales the coordinate by
@@ -150,6 +154,10 @@ void rsx_fp_set_saturate_alpha(int on);
  * divides all three by w), as a cube unit is. Only for a backend that binds
  * 3D textures; key the pipeline on it, reset to 0 after. */
 void rsx_fp_set_volume_units(u32 mask);
+/* For the NEXT decompile call: declare half registers h[48] as min16float4
+ * (SPIR-V RelaxedPrecision) while keeping unsafe math/texcoords in float4.
+ * Reset to 0 after. */
+void rsx_fp_set_half_mode(int on);
 int rsx_fp_decompile_ex(const u8* ucode, u32 max_bytes, u32 ctrl,
                         u32 tex_cube_mask, char* out, u32 out_size);
 

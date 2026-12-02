@@ -81,9 +81,17 @@
  * Windows, and the Win32 locks and clocks come from the toolkit's shim. */
 #include "win32_compat.h"
 #define VK_NO_PROTOTYPES
+#ifdef __ANDROID__
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include <vulkan/vulkan.h>
 #include <SDL2/SDL.h>
+#ifdef __ANDROID__
+#include <SDL2/SDL_syswm.h>
+#include <android/native_window.h>
+#else
 #include <SDL2/SDL_vulkan.h>
+#endif
 #include <dlfcn.h>
 #include <strings.h>
 #include <unistd.h>
@@ -91,6 +99,18 @@
 #include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
+
+extern int dod3_vk_has_custom_driver(void) __attribute__((weak));
+extern const char* dod3_vk_custom_driver_name(void) __attribute__((weak));
+extern void dod3_vk_write_probe_lock(void) __attribute__((weak));
+extern void dod3_vk_clear_probe_lock(void) __attribute__((weak));
+extern void* dod3_vk_open_custom_libvulkan(void) __attribute__((weak));
+extern void dod3_vk_force_system_pipeline_cache(void) __attribute__((weak));
+extern void dod3_vk_apply_turbo_if_wanted(void) __attribute__((weak));
+extern void dod3_vk_set_active_info(const char* dev_name, uint32_t vendor_id, uint32_t driver_ver,
+                                    int is_custom, const char* fallback_reason) __attribute__((weak));
+static int s_probe_cleared = 0;
+static unsigned int s_present_frames = 0;
 #endif
 #define _stricmp strcasecmp
 #define _access access
@@ -116,7 +136,11 @@
 
 #define ENG_MAX_OBJECTS   4096
 #define ENG_MAX_PIPES     4096
+#ifdef __ANDROID__
+#define ENG_MAX_RECORDS   16384
+#else
 #define ENG_MAX_RECORDS   8192
+#endif
 #define ENG_MAX_VIEWS     256
 #define ENG_MAX_MODULES   4096
 #define ENG_MAX_SAMPLERS  256
@@ -162,6 +186,8 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
  * Windows; on Linux SDL_Vulkan_CreateSurface makes it (X11 or Wayland). */
 #ifdef _WIN32
 #define VK_PLATFORM_SURFACE_FN(X) X(vkCreateWin32SurfaceKHR)
+#elif defined(__ANDROID__)
+#define VK_PLATFORM_SURFACE_FN(X) X(vkCreateAndroidSurfaceKHR)
 #else
 #define VK_PLATFORM_SURFACE_FN(X)
 #endif
@@ -278,6 +304,8 @@ typedef struct {
     VkImageLayout ms_layout;
     int ms_stale;
     u8 sw_bc;                  /* 0=native, 1=BC1, 2=BC2, 3=BC3 decoded to RGBA8 on upload */
+    u8 sw_r8;                  /* 1=R8_UNORM expanded to RGBA8 on upload (Android Qualcomm swizzle workaround) */
+    u8 sw_r8_sel[4];           /* A, R, G, B selectors from rsx_texture_component_remap */
     u8 pend_clear_color;       /* deferred clear-before-pass -> VK_ATTACHMENT_LOAD_OP_CLEAR */
     u8 pend_clear_ds;          /* bitmask: RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL */
     u8 pend_stencil;
@@ -312,7 +340,7 @@ typedef struct { u32 surface, remap, format, view; } EngView;
 
 typedef enum {
     ENG_REC_DRAW, ENG_REC_CLEAR_COLOR, ENG_REC_CLEAR_DS, ENG_REC_DEPTH_RESOLVE,
-    ENG_REC_COLOR_COPY, ENG_REC_CLEAR_DS_RECT, ENG_REC_UPLOAD
+    ENG_REC_COLOR_COPY, ENG_REC_CLEAR_DS_RECT, ENG_REC_UPLOAD, ENG_REC_DEPTH_CROP
 } EngRecKind;
 
 typedef struct {
@@ -436,6 +464,14 @@ static VkSampler s_point_sampler, s_linear_sampler;
 static u32 s_ms_n = 1;                      /* MSAA samples in use */
 static VkShaderModule s_helper_ps_copy;     /* a target into its MSAA twin */
 static VkPipeline s_fxaa_pso, s_area_pso;   /* rsx_present_passes.h */
+static VkImageView s_swap_view[8];
+static VkExtent2D s_swap_log_ext;
+static VkSurfaceTransformFlagBitsKHR s_swap_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+static VkPipeline s_swap_pso;
+static VkShaderModule s_helper_ps_swap;
+static VkFormat s_swap_rp_fmt;
+static VkRenderPass s_swap_rp[2];
+static int s_depth_linear_ok, s_hw_shadow_ok, s_pretransform_on;
 static u32 s_aa_obj, s_area_obj;            /* their targets: frame-sized, window-sized */
 int rsx_aa_mode(void);                      /* rsx_draw_engine.c */
 
@@ -605,6 +641,22 @@ static VkCompareOp gcm_cmp(u32 f)
     case 0x0206: return VK_COMPARE_OP_GREATER_OR_EQUAL;
     default:     return VK_COMPARE_OP_ALWAYS;
     }
+}
+static VkCompareOp gcm_shadow_cmp(u32 f)
+{
+    static int fwd = -1;
+    if (fwd < 0) { const char* e = getenv("RSX_SHADOW_FORWARD"); fwd = (e && *e && e[0] != '0') ? 1 : 0; }
+    static const VkCompareOp rev_tbl[8] = {
+        VK_COMPARE_OP_GREATER, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_EQUAL,
+        VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_LESS, VK_COMPARE_OP_NOT_EQUAL,
+        VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_ALWAYS
+    };
+    static const VkCompareOp fwd_tbl[8] = {
+        VK_COMPARE_OP_NEVER, VK_COMPARE_OP_LESS, VK_COMPARE_OP_EQUAL,
+        VK_COMPARE_OP_LESS_OR_EQUAL, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_NOT_EQUAL,
+        VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS
+    };
+    return (fwd ? fwd_tbl : rev_tbl)[f & 7u];
 }
 static VkBlendFactor gcm_blend_factor(u32 f, int alpha)
 {
@@ -978,12 +1030,91 @@ static VkRenderPass eng_get_renderpass(u32 nrt, const VkFormat* rt_fmt, VkFormat
     VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
     rpi.attachmentCount = natt; rpi.pAttachments = att;
     rpi.subpassCount = 1; rpi.pSubpasses = &sp;
+#ifdef __ANDROID__
+    VkSubpassDependency deps[2];
+    memset(deps, 0, sizeof deps);
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_TRANSFER_BIT |
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_TRANSFER_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_SHADER_READ_BIT;
+
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                           VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                           VK_PIPELINE_STAGE_TRANSFER_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                            VK_ACCESS_TRANSFER_READ_BIT |
+                            VK_ACCESS_TRANSFER_WRITE_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    rpi.dependencyCount = 2;
+    rpi.pDependencies = deps;
+#endif
     VkRenderPass rp = VK_NULL_HANDLE;
     if (vkCreateRenderPass(s_dev, &rpi, NULL, &rp) != VK_SUCCESS) return VK_NULL_HANDLE;
     EngRpEntry* e = &s_rp_cache[s_rp_count++];
     e->nrt = nrt; e->depth_fmt = depth_fmt; e->samples = samples; e->dont_care = dont_care; e->clear_mask = clear_mask; e->depth_discard = depth_discard; e->rp = rp;
     for (u32 k = 0; k < nrt; k++) e->rt_fmt[k] = rt_fmt[k];
     return rp;
+}
+
+static VkRenderPass eng_swap_renderpass(VkFormat fmt, int clear)
+{
+    const int idx = clear ? 1 : 0;
+    if (s_swap_rp[idx] && s_swap_rp_fmt == fmt) return s_swap_rp[idx];
+    if (s_swap_rp[0]) { vkDestroyRenderPass(s_dev, s_swap_rp[0], NULL); s_swap_rp[0] = VK_NULL_HANDLE; }
+    if (s_swap_rp[1]) { vkDestroyRenderPass(s_dev, s_swap_rp[1], NULL); s_swap_rp[1] = VK_NULL_HANDLE; }
+    s_swap_rp_fmt = fmt;
+    for (int k = 0; k < 2; k++) {
+        VkAttachmentDescription att = {0};
+        att.format = fmt;
+        att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = k ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkAttachmentReference cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription sp = {0};
+        sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sp.colorAttachmentCount = 1; sp.pColorAttachments = &cref;
+        VkSubpassDependency dep = {0};
+        dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo rpi = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+        rpi.attachmentCount = 1; rpi.pAttachments = &att;
+        rpi.subpassCount = 1; rpi.pSubpasses = &sp;
+        rpi.dependencyCount = 1; rpi.pDependencies = &dep;
+        if (vkCreateRenderPass(s_dev, &rpi, NULL, &s_swap_rp[k]) != VK_SUCCESS)
+            s_swap_rp[k] = VK_NULL_HANDLE;
+    }
+    return s_swap_rp[idx];
 }
 
 static VkFramebuffer eng_get_framebuffer(VkRenderPass rp, u32 w, u32 h, u32 natt, const VkImageView* views)
@@ -1487,7 +1618,12 @@ static SDL_Window* eng_create_window(u32 width, u32 height, const char* title)
 {
     if (!eng_sdl_video()) return NULL;
     SDL_DisableScreenSaver();   /* SetThreadExecutionState's counterpart */
-    Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_VIDEO_EXTERNAL_CONTEXT, "1");
+#else
+    flags |= SDL_WINDOW_VULKAN;
+#endif
     flags |= s_display != DISP_WINDOWED ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE;
     SDL_Window* w = SDL_CreateWindow(title ? title : "ps3recomp (Vulkan)", SDL_WINDOWPOS_CENTERED,
                                      SDL_WINDOWPOS_CENTERED, (int)width, (int)height, flags);
@@ -2013,19 +2149,29 @@ static int eng_aniso_tex(u32 handle)
 }
 static int eng_sampler_slot(const rsx_be_sampler_desc* d, int aniso_ok)
 {
-    aniso_ok = aniso_ok && eng_aniso() > 1 && d->min_linear && d->mag_linear && d->mip_present;
+    const int cmp = d->compare_enable ? 1 : 0;
+    aniso_ok = aniso_ok && !cmp && eng_aniso() > 1 && d->min_linear && d->mag_linear && d->mip_present;
     const u64 key = ((u64)(aniso_ok ? eng_aniso() : 0) << 56) | (u64)d->min_linear | ((u64)d->mag_linear << 1)
                   | ((u64)d->mip_linear << 2) | ((u64)d->mip_present << 3)
                   | ((u64)d->wrap_s << 4) | ((u64)d->wrap_t << 8) | ((u64)d->wrap_r << 12)
                   | ((u64)(u32)(d->min_lod * 256.0f) << 16)
-                  | ((u64)(u32)(d->max_lod * 256.0f) << 32);
+                  | ((u64)(u32)(d->max_lod * 256.0f) << 32)
+                  | ((u64)(d->border & 3u) << 48)
+                  | ((u64)cmp << 50)
+                  | ((u64)(d->compare_func & 7u) << 51);
     for (u32 i = 0; i < s_samp_count; i++) if (s_samp[i].key == key) return (int)i;
     if (s_samp_count >= ENG_MAX_SAMPLERS) return -1;
     VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-    si.minFilter = d->min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    si.magFilter = d->mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    si.mipmapMode = d->mip_linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    const int filter_ok = !cmp || s_depth_linear_ok;
+    si.minFilter = (d->min_linear && filter_ok) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.magFilter = (d->mag_linear && filter_ok) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    si.mipmapMode = (d->mip_linear && filter_ok) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     si.addressModeU = gcm_wrap(d->wrap_s); si.addressModeV = gcm_wrap(d->wrap_t); si.addressModeW = gcm_wrap(d->wrap_r);
+    if (d->border == 3) {
+        if (si.addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) si.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (si.addressModeV == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) si.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (si.addressModeW == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    }
     si.minLod = d->min_lod;
     si.maxLod = d->mip_present ? d->max_lod : 0.0f;
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
@@ -2035,7 +2181,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d, int aniso_ok)
         si.maxAnisotropy = (float)eng_aniso();
         if (si.maxAnisotropy > s_props.limits.maxSamplerAnisotropy) si.maxAnisotropy = s_props.limits.maxSamplerAnisotropy;
     }
-    si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    if (cmp) {
+        si.compareEnable = VK_TRUE;
+        si.compareOp = gcm_shadow_cmp(d->compare_func);
+    }
+    si.borderColor = d->border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+                   : d->border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+                   : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     VkSampler s = VK_NULL_HANDLE;
     if (vkCreateSampler(s_dev, &si, NULL, &s) != VK_SUCCESS) return -1;
     s_samp[s_samp_count].key = key; s_samp[s_samp_count].smp = s;
@@ -2178,6 +2330,15 @@ static void eng_decode_bc_rgba8(u8 sw_bc, const u8* src, u32 row_bytes, u32 w, u
 
 /* ---- resources ------------------------------------------------------------------------ */
 
+static inline u8 eng_r8_chan(u8 v, u8 sel)
+{
+    switch (sel) {
+    case 0: return v;
+    case 1: case 2: case 4: return 0u;
+    default: return 255u; /* 3=A (1.0 in R8), 5+=ONE */
+    }
+}
+
 static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const void* src, u32 row_bytes, u32 rows)
 {
     EngObj* o = eng_obj(handle);
@@ -2194,6 +2355,34 @@ static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const 
         r->up_off = off; r->up_layer = layer; r->up_mip = mip; r->up_w = w; r->up_h = h;
         r->up_row_texels = w;
         r->up_rows_texels = h;
+        return;
+    }
+    if (o->sw_r8) {
+        u32 off;
+        const u32 nh = rows < h ? rows : h;
+        const u32 bytes = w * 4u * nh;
+        if (!eng_stage_reserve(bytes, &off)) return;
+        u8* dst = eng_stage_ptr(off);
+        const u8* s8 = (const u8*)src;
+        const u8 sr = o->sw_r8_sel[1], sg = o->sw_r8_sel[2], sb = o->sw_r8_sel[3], sa = o->sw_r8_sel[0];
+        for (u32 y = 0; y < nh; y++) {
+            const u8* row = s8 + (size_t)y * row_bytes;
+            u8* drow = dst + (size_t)y * w * 4u;
+            for (u32 x = 0; x < w; x++) {
+                const u8 v = row[x];
+                drow[x * 4u + 0u] = eng_r8_chan(v, sr);
+                drow[x * 4u + 1u] = eng_r8_chan(v, sg);
+                drow[x * 4u + 2u] = eng_r8_chan(v, sb);
+                drow[x * 4u + 3u] = eng_r8_chan(v, sa);
+            }
+        }
+        EngRecord* r = &s_rec[s_rec_count++];
+        memset(r, 0, sizeof *r);
+        r->kind = ENG_REC_UPLOAD;
+        r->depth = handle;
+        r->up_off = off; r->up_layer = layer; r->up_mip = mip; r->up_w = w; r->up_h = nh;
+        r->up_row_texels = w;
+        r->up_rows_texels = nh;
         return;
     }
     const u32 bpp = eng_bpp(o->fmt);
@@ -2219,19 +2408,38 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 m
 {
     (void)user;
     u8 sw_bc = 0;
+    u8 sw_r8 = 0;
+    u8 r8_sel[4] = { 3, 0, 1, 2 };
     VkFormat vf = eng_vkfmt(fmt);
     if (!s_has_bc) {
         if (fmt == RSX_BE_FMT_BC1) { sw_bc = 1; vf = VK_FORMAT_R8G8B8A8_UNORM; }
         else if (fmt == RSX_BE_FMT_BC2) { sw_bc = 2; vf = VK_FORMAT_R8G8B8A8_UNORM; }
         else if (fmt == RSX_BE_FMT_BC3) { sw_bc = 3; vf = VK_FORMAT_R8G8B8A8_UNORM; }
     }
+#ifdef __ANDROID__
+    {
+        static int no_r8_exp = -1;
+        if (no_r8_exp < 0) {
+            const char* e = getenv("RSX_VK_NO_R8_EXPAND");
+            no_r8_exp = (e && e[0] == '1') ? 1 : 0;
+        }
+        if (!no_r8_exp && fmt == RSX_BE_FMT_R8) {
+            sw_r8 = 1;
+            vf = VK_FORMAT_R8G8B8A8_UNORM;
+            rsx_texture_component_remap(remap, rsx_fmt & 0x9Fu, r8_sel);
+        }
+    }
+#endif
     const u32 handle = eng_image(OBJ_TEXTURE, vf, w, h, mips, faces,
                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!handle) return 0;
     EngObj* o = &s_obj[handle - 1];
     o->sw_bc = sw_bc;
+    o->sw_r8 = sw_r8;
+    if (sw_r8) memcpy(o->sw_r8_sel, r8_sel, sizeof r8_sel);
     o->view = make_view(o->img, vf, o->faces == 6 ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D,
-                        VK_IMAGE_ASPECT_COLOR_BIT, o->mips, o->faces, eng_mapping(remap, rsx_fmt));
+                        VK_IMAGE_ASPECT_COLOR_BIT, o->mips, o->faces,
+                        sw_r8 ? k_identity : eng_mapping(remap, rsx_fmt));
     return handle;
 }
 static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip, u32 w, u32 h, const void* src, u32 row_bytes, u32 rows)
@@ -2426,6 +2634,50 @@ static u32 eng_depth_snapshot_common(u32 depth, u32 w, u32 h, int packed)
 }
 static u32 eng_depth_snapshot(void* user, u32 depth, u32 w, u32 h) { (void)user; return eng_depth_snapshot_common(depth, w, h, 0); }
 static u32 eng_depth_snapshot_rgba8(void* user, u32 depth, u32 w, u32 h) { (void)user; return eng_depth_snapshot_common(depth, w, h, 1); }
+
+static struct { u32 depth, w, h, snap; } s_dcrop_pool[16];
+static u32 s_dcrop_npool;
+static u32 eng_depth_crop(void* user, u32 depth, u32 w, u32 h)
+{
+    (void)user;
+    EngObj* z = eng_obj(depth);
+    if (!z || !z->img || s_rec_count >= ENG_MAX_RECORDS) return 0;
+    const u32 gw = w, gh = h;
+    if (eng_obj_scaled(depth)) { w = sc_dim(w); h = sc_dim(h); }
+    u32 dst = 0, slot = s_dcrop_npool;
+    for (u32 i = 0; i < s_dcrop_npool; i++) {
+        if (s_dcrop_pool[i].depth == depth) { slot = i; break; }
+    }
+    if (slot < s_dcrop_npool) {
+        EngObj* d = eng_obj(s_dcrop_pool[slot].snap);
+        if (d && !d->retired && d->img && d->w == w && d->h == h && d->fmt == ENG_DEPTH_FMT) {
+            dst = s_dcrop_pool[slot].snap;
+            d->gw = gw; d->gh = gh;
+        }
+    }
+    if (!dst) {
+        dst = eng_image(OBJ_DEPTH, ENG_DEPTH_FMT, w, h, 1, 1,
+                        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (!dst) return 0;
+        EngObj* d = &s_obj[dst - 1];
+        d->gw = gw; d->gh = gh;
+        d->view = make_view(d->img, ENG_DEPTH_FMT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, k_identity);
+        d->att = make_view(d->img, ENG_DEPTH_FMT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 1, 1, k_identity);
+        if (slot < 16) {
+            if (slot == s_dcrop_npool) s_dcrop_npool++;
+            s_dcrop_pool[slot].depth = depth;
+            s_dcrop_pool[slot].w = w;
+            s_dcrop_pool[slot].h = h;
+            s_dcrop_pool[slot].snap = dst;
+        }
+    }
+    EngRecord* rec = &s_rec[s_rec_count++];
+    memset(rec, 0, sizeof *rec);
+    rec->kind = ENG_REC_DEPTH_CROP; rec->depth = depth; rec->resolve_dst = dst;
+    return dst;
+}
+static int eng_hw_shadow_compare(void* user) { (void)user; return s_hw_shadow_ok; }
 
 /* ---- occlusion queries -------------------------------------------------------------- */
 

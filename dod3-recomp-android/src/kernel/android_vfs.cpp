@@ -493,6 +493,17 @@ bool mount_iso(const fs::path& iso_path, const fs::path& cache_dir)
                     VFS_LOGI("Cached launcher backdrop: %s (%zu bytes)", pic_cache.c_str(), buf.size());
                 }
             }
+        } else if (u == "PS3_GAME/TROPDIR/NPWR04682_00/TROPHY.TRP") {
+            /* Extract TROPHY.TRP once so sceNpTrophy finds the real 72-trophy pack on Android */
+            fs::path trp_cache = cache_dir / "TROPDIR" / "NPWR04682_00" / "TROPHY.TRP";
+            std::error_code ec;
+            if (!fs::exists(trp_cache, ec) && f.size > 0 && f.size < 16 * 1024 * 1024) {
+                std::vector<uint8_t> buf((size_t)f.size);
+                if (pread_all(fd, buf.data(), buf.size(), f.offset) == (ssize_t)buf.size()) {
+                    write_file_atomic(trp_cache, buf.data(), buf.size());
+                    VFS_LOGI("Cached trophy pack: %s (%zu bytes)", trp_cache.c_str(), buf.size());
+                }
+            }
         }
     }
 

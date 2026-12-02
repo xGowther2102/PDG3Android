@@ -26,12 +26,15 @@
  */
 #include "cpu/ppu.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef DOD3_FN_SONG_JUDGE
 namespace {
+
+std::atomic<bool> s_autoplay{ false };
 
 /* The buttons the judge asks about, in its order. */
 const uint32_t kButtons[] = { 2, 3, 0, 1, 10, 13, 11, 14 };
@@ -53,6 +56,11 @@ bool song_log()
 
 void hook_song_judge(ppu_context* ctx)
 {
+    if (!s_autoplay.load(std::memory_order_relaxed)) {
+        DOD3_FN_SONG_JUDGE(ctx);
+        dod3_drain(ctx);
+        return;
+    }
     const uint32_t note = (uint32_t)ctx->gpr[3];
     /* The pad as the judge finds it (note +0x54, +0x410, +0x598); without
      * one it returns before asking. */
@@ -98,8 +106,18 @@ void dod3_song_autoplay_install()
 {
 #ifdef DOD3_FN_SONG_JUDGE
     const char* e = getenv("DOD3_SONG_AUTOPLAY");
-    if (!e || atoi(e) != 1) return;
+    const bool on = e && atoi(e) == 1;
+    s_autoplay.store(on, std::memory_order_relaxed);
     ppu_register_function(DOD3_A_SONG_JUDGE, hook_song_judge);
-    fprintf(stderr, "[song] auto-play: branch D's final song presses every note on its time\n");
+    if (on) fprintf(stderr, "[song] auto-play: branch D's final song presses every note on its time\n");
+#endif
+}
+
+void dod3_song_autoplay_set_live(bool on)
+{
+#ifdef DOD3_FN_SONG_JUDGE
+    s_autoplay.store(on, std::memory_order_relaxed);
+#else
+    (void)on;
 #endif
 }

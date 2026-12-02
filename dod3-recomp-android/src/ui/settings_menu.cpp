@@ -84,6 +84,8 @@ const char* dod3_menu_language();
 void dod3_quit();                                                 /* src/main.cpp */                                        /* src/kernel/mods.cpp */
 void dod3_fps_reload();             /* main.cpp: DOD3_FPS again */
 void dod3_unfocused_reload();       /* main.cpp: DOD3_UNFOCUSED again */
+void dod3_cheat_set_live(const char* key, const char* val);       /* patches/cheats.cpp */
+void dod3_song_autoplay_set_live(bool on);                        /* patches/song_autoplay.cpp */
 extern "C" volatile int g_rsx_display_reload;   /* rsx_draw_engine.c: the renderer re-reads its display settings */
 #if defined(_WIN32) || defined(__APPLE__) || defined(PS3RECOMP_VULKAN_ENGINE_SDL)
 extern "C" int g_rsx_aniso;         /* the live anisotropy level: rsx_d3d12_engine.c, rsx_metal_backend.m,
@@ -1071,4 +1073,44 @@ void dod3_setting_rows(std::vector<Dod3RowSpec>& rows)
 {
     build_rows(rows);
     std::erase_if(rows, [](const Dod3RowSpec& r) { return r.page == PAGE_QUIT; });   /* the settings alone */
+}
+
+void dod3_settings_apply_live(const char* key, const char* v)
+{
+    if (!key) return;
+    if (!strcmp(key, "DOD3_FOV")) set_fov(v);
+    else if (!strcmp(key, "DOD3_ASPECT")) set_aspect(v);
+    else if (!strcmp(key, "DOD3_PROMPTS")) dod3_prompts_poll(true);
+    else if (!strcmp(key, "DOD3_CAMERA_SPEED")) dod3_camera_reload();
+    else if (!strcmp(key, "DOD3_FPS")) dod3_fps_reload();
+    else if (!strcmp(key, "DOD3_UNFOCUSED")) dod3_unfocused_reload();
+#if defined(_WIN32) || defined(__APPLE__) || defined(PS3RECOMP_VULKAN_ENGINE_SDL)
+    else if (!strcmp(key, "RSX_ANISO")) g_rsx_aniso = (v && *v) ? atoi(v) : 16;
+#endif
+    else if (!strcmp(key, "RSX_AA")) {
+        g_rsx_aa = (!v || !*v)         ? 0
+                 : !strcmp(v, "fxaa")  ? 1
+                 : !strcmp(v, "msaa2") ? 2
+                 : !strcmp(v, "msaa4") ? 4
+                 : !strcmp(v, "msaa8") ? 8
+                                       : 0;
+        g_rsx_display_reload = 1;
+    } else if (!strcmp(key, "RSX_DISPLAY") || !strcmp(key, "RSX_VSYNC") || !strcmp(key, "RSX_SCALE") ||
+               !strcmp(key, "RSX_HDR") || !strcmp(key, "RSX_HDR_WHITE") ||
+               !strcmp(key, "RSX_HDR_PEAK") || !strcmp(key, "RSX_HDR_HUE")) {
+        g_rsx_display_reload = 1;
+    } else if (!strcmp(key, "DOD3_SONG_AUTOPLAY")) {
+        dod3_song_autoplay_set_live(v && atoi(v) == 1);
+    } else if (!strncmp(key, "DOD3_CHEAT_", 11)) {
+        dod3_cheat_set_live(key, v);
+    } else {
+        dod3_sysset_set_live(key, v);
+    }
+    if (s_init) {
+        for (Row& r : s_rows) {
+            if (strcmp(r.key, key) != 0) continue;
+            r.pending = r.saved = r.running = find_choice(r, (v && *v) ? v : nullptr);
+            if (r.running < 0) r.other = (v && *v) ? v : "";
+        }
+    }
 }
