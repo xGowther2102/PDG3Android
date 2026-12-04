@@ -8,10 +8,35 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Estado del proyecto:** **En desarrollo activo (`v0.6.5.1`)** — Funcional y jugable, con mejoras continuas de rendimiento Vulkan y launcher nativo.  
-> **Creador del port Android:** `xGowther2102` · Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
+> **Versión actual:** `v0.6.5.1` · **Creador del port Android:** `xGowther2102`  
+> Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
+
+---
+
+## Aviso Legal
+
+**PDG3Android** es un proyecto independiente y sin fines de lucro desarrollado con fines técnicos y de preservación. No tiene afiliación, respaldo ni relación alguna con **Square Enix**, **Access Games** ni **Sony Interactive Entertainment**. Todas las marcas registradas, nombres y derechos de autor pertenecen a sus respectivos propietarios.
+
+* Este repositorio y los APK publicados **no contienen material protegido por derechos de autor**: no incluyen imágenes `.iso`, ejecutables originales de consola (`EBOOT`), archivos `.pkg`, claves, texturas, audio ni cinemáticas del juego.
+* Para usar el port necesitas aportar tu propia **copia de respaldo legítima** de *Drakengard 3* (región USA `BLUS31197`) y su actualización oficial `1.01`.
+* No se ofrece soporte ni enlaces para descargar archivos con derechos de autor o copias no autorizadas.
+
+---
+
+## Estado del proyecto
+
+**Versión actual:** `v0.6.5.1` — **En desarrollo activo (Jugable)**
+
+| Área | Estado | Notas |
+| :--- | :--- | :--- |
+| Núcleo nativo ARM64 y motor Vulkan (Stock) | Funcional | Jugable en **Adreno** y **Mali**; mejoras continuas de rendimiento y estabilidad. |
+| Audio, VFS, DLCs, Mods y Traducción ES | Funcional | Lectura directa sin descomprimir y gestión individual desde el launcher. |
+| Controles táctiles, mandos, Menú Rápido, Trofeos y Respaldos `.zip` | Funcional | Plantilla `Zero`, editor de layout, ajustes en vivo y respaldo portátil. |
+| `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | Depende de SoC, versión de Android y driver; incluye reversión automática a Stock. |
+| `Trucos Experimentales` | Experimental | Separados de los trucos base estables dentro de la pestaña *Trucos*. |
+| Relación de aspecto panorámica (`20:9` / `21:9`) | Parcial | Desplazamiento leve en algunos elementos del HUD (`16:9` conserva alineación exacta). |
 
 ---
 
@@ -100,42 +125,12 @@
 
 ---
 
-## Cómo instalar y jugar
+## Instalación
 
-### 1. Instalar la aplicación
-* Descargar e instalar el archivo `PDG3Android-v0.6.5.1-release.apk` desde la sección **[Releases](../../releases/latest)**.
-
-### 2. Preparar los archivos en la ruta exacta
-En el almacenamiento interno del dispositivo (`Almacenamiento interno/Drakengard3/`), ubicar cada archivo en su carpeta dedicada:
-
-```text
-/sdcard/Drakengard3/
-├── Drakengard 3 (USA) (En,Fr).iso                          ← OBLIGATORIO (.iso USA desencriptada BLUS31197)
-├── UP0082-BLUS31197_00-DOD3PATCH0000000-A0101-V0101-PE.pkg  ← OBLIGATORIO (Update oficial 1.01)
-├── dlc/                                                     ← OPCIONAL (paquetes DLC oficiales NPUB31251 .pkg)
-├── mods/                                                    ← OPCIONAL (mods .pkg / .zip y Traducción ES + MOVIES.ZIP)
-├── logs/                                                    ← Generada automáticamente (diagnósticos y errores .txt)
-├── cache/                                                   ← Generada automáticamente (EBOOT_101.ELF, SPIR-V, PSO)
-├── backups/                                                 ← Generada automáticamente (respaldos .zip de partidas)
-└── gamedata/                                                ← Generada automáticamente (partidas guardadas)
-```
-
-> [!IMPORTANT]
-> Todos los archivos son aportados por el usuario desde sus propias copias de respaldo. El APK no incluye ISO, claves ni paquetes multimedia con derechos de autor.
-
-### 3. Traducción al Español (Opcional — TraduSquare / Traducciones Vacuno)
-* Descargar los paquetes de traducción desde la página oficial del proyecto en **[TraduSquare · Drakengard 3](https://tradusquare.es/proyectos/drakengard-3/)**.
-* Ubicar los archivos descargados (`.pkg` de traducción/DLC y `MOVIES.ZIP` para cinemáticas subtituladas) en la carpeta dedicada `/sdcard/Drakengard3/mods/`, o importarlos directamente desde el asistente o la pestaña **Mods**.
-* El launcher detecta los paquetes automáticamente y activa el idioma español en el sistema sin alterar la `.iso` base.
-
-### 4. Asistente inicial
-1. Abrir **PDG3Android**.
-2. Seguir la **Guía de Instalación (4 pasos)**:
-   * **Paso 1:** Conceder permiso de acceso a todos los archivos.
-   * **Paso 2:** Verificar o importar el archivo `.iso` base y el `.pkg` Update `1.01`.
-   * **Paso 3:** Verificar o importar DLCs opcionales en `dlc/`.
-   * **Paso 4:** Verificar o importar mods opcionales en `mods/` y finalizar.
-3. Ajustar el perfil gráfico deseado en *Inicio* o *Gráficos* y pulsar **▶ JUGAR**.
+1. Descarga e instala el APK más reciente desde **[Releases](../../releases/latest)** (las actualizaciones pueden instalarse encima sin desinstalar ni perder tus partidas).
+2. Abre **PDG3Android** y sigue el **asistente inicial integrado** para conceder permisos de almacenamiento y vincular tu copia de respaldo legítima del juego (USA `BLUS31197`) junto con su actualización `1.01` en `/sdcard/Drakengard3/`.
+3. Si deseas añadir tus DLCs o mods opcionales (incluida la traducción al español de **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/)**), impórtalos directamente desde el asistente o las pestañas del launcher.
+4. Selecciona el perfil gráfico adecuado para tu equipo y pulsa **Jugar**.
 
 ---
 
