@@ -2448,6 +2448,9 @@ int main(int argc, char** argv)
      * 4-minute battle, against 2 boosted (AUDIO_GAPS=1 counts them). */
     dod3_setenv("PPU_QOS_INTERACTIVE", "CDevSd", 0);
     dod3_setenv("SPU_QOS_INTERACTIVE", "1", 0);
+#ifdef __ANDROID__
+    dod3_setenv("AUDIO_PACE", "clock", 0);
+#endif
 
     if (!alloc_guest_vm()) {
         fprintf(stderr, "ERROR: could not allocate the guest address space\n");

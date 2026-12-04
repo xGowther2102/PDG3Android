@@ -403,6 +403,7 @@ static HWND s_hwnd; static int s_window_closed;
 static SDL_Window* s_hwnd; static int s_window_closed;   /* the SDL window off Windows; the name kept */
 #ifdef __ANDROID__
 static _Atomic int s_android_bg = 0;
+static _Atomic int s_android_in_present = 0;
 static _Atomic int s_android_surface_dirty = 0;
 static _Atomic int s_android_swapchain_dirty = 0;
 #endif
@@ -437,8 +438,10 @@ static VkPipeline s_depth_pso, s_depth_pack_pso;
 static VkShaderModule s_helper_vs, s_helper_ps_depth, s_helper_ps_pack;
 static SRWLOCK s_pipe_lock = SRWLOCK_INIT;
 static SRWLOCK s_mem_lock = SRWLOCK_INIT;
+static SRWLOCK s_rp_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
 static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp;
+static int s_has_independent_blend = 1, s_has_r16_unorm = 1, s_has_r16g16_unorm = 1;
 
 /* Vulkan 1.1 fallback caches (used when !s_has_dyn_rendering) */
 typedef struct {
@@ -452,6 +455,7 @@ typedef struct {
 } EngFbEntry;
 static EngRpEntry s_rp_cache[128]; static u32 s_rp_count;
 static EngFbEntry s_fb_cache[512]; static u32 s_fb_count; static u32 s_fb_evict;
+static VkFramebuffer s_fb_retire[ENG_FRAMES][128]; static u32 s_fb_retire_n[ENG_FRAMES];
 
 static VkCommandBuffer s_cmd; static u32 s_slot;
 static EngObj s_obj[ENG_MAX_OBJECTS];
@@ -887,6 +891,12 @@ static void mem_free(MemAlloc* a)
         memset(m, 0, sizeof *m);
     } else {
         blk_give(m, a->off, a->size);
+        if (m->nfr == 1 && m->fr[0].off == 0 && m->fr[0].size == m->size && m->mem) {
+            if (m->mapped) vkUnmapMemory(s_dev, m->mem);
+            vkFreeMemory(s_dev, m->mem, NULL);
+            free(m->fr);
+            memset(m, 0, sizeof *m);
+        }
     }
     ReleaseSRWLockExclusive(&s_mem_lock);
     memset(a, 0, sizeof *a);
@@ -977,16 +987,21 @@ static void fence_wait(u64 v)
 static VkRenderPass eng_get_renderpass(u32 nrt, const VkFormat* rt_fmt, VkFormat depth_fmt,
                                        VkSampleCountFlagBits samples, int dont_care, u32 clear_mask, int depth_discard)
 {
+    AcquireSRWLockExclusive(&s_rp_lock);
     for (u32 i = 0; i < s_rp_count; i++) {
         const EngRpEntry* e = &s_rp_cache[i];
         if (e->nrt == nrt && e->depth_fmt == depth_fmt && e->samples == samples &&
             e->dont_care == dont_care && e->clear_mask == clear_mask && e->depth_discard == depth_discard) {
             int ok = 1;
             for (u32 k = 0; k < nrt; k++) if (e->rt_fmt[k] != rt_fmt[k]) { ok = 0; break; }
-            if (ok) return e->rp;
+            if (ok) {
+                VkRenderPass cached = e->rp;
+                ReleaseSRWLockExclusive(&s_rp_lock);
+                return cached;
+            }
         }
     }
-    if (s_rp_count >= 128) return VK_NULL_HANDLE;
+    if (s_rp_count >= 128) { ReleaseSRWLockExclusive(&s_rp_lock); return VK_NULL_HANDLE; }
     VkAttachmentDescription att[RSX_BE_MAX_COLOR_TARGETS + 1];
     VkAttachmentReference cref[RSX_BE_MAX_COLOR_TARGETS];
     VkAttachmentReference dref;
@@ -1074,10 +1089,14 @@ static VkRenderPass eng_get_renderpass(u32 nrt, const VkFormat* rt_fmt, VkFormat
     rpi.pDependencies = deps;
 #endif
     VkRenderPass rp = VK_NULL_HANDLE;
-    if (vkCreateRenderPass(s_dev, &rpi, NULL, &rp) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (vkCreateRenderPass(s_dev, &rpi, NULL, &rp) != VK_SUCCESS) {
+        ReleaseSRWLockExclusive(&s_rp_lock);
+        return VK_NULL_HANDLE;
+    }
     EngRpEntry* e = &s_rp_cache[s_rp_count++];
     e->nrt = nrt; e->depth_fmt = depth_fmt; e->samples = samples; e->dont_care = dont_care; e->clear_mask = clear_mask; e->depth_discard = depth_discard; e->rp = rp;
     for (u32 k = 0; k < nrt; k++) e->rt_fmt[k] = rt_fmt[k];
+    ReleaseSRWLockExclusive(&s_rp_lock);
     return rp;
 }
 
@@ -1117,6 +1136,33 @@ static VkRenderPass eng_swap_renderpass(VkFormat fmt, int clear)
     return s_swap_rp[idx];
 }
 
+static void eng_fb_retire(VkFramebuffer fb)
+{
+    if (!fb || !s_dev) return;
+    const u32 slot = s_slot % ENG_FRAMES;
+    if (s_fb_retire_n[slot] < 128u) {
+        s_fb_retire[slot][s_fb_retire_n[slot]++] = fb;
+    } else {
+        /* Fallback only if >128 FBs retired in a single frame */
+        fence_wait(s_slot_fence[slot]);
+        vkDestroyFramebuffer(s_dev, fb, NULL);
+    }
+}
+
+static void eng_fb_drain_slot(u32 slot)
+{
+    if (!s_dev) { s_fb_retire_n[slot] = 0; return; }
+    for (u32 i = 0; i < s_fb_retire_n[slot]; i++) {
+        if (s_fb_retire[slot][i]) vkDestroyFramebuffer(s_dev, s_fb_retire[slot][i], NULL);
+    }
+    s_fb_retire_n[slot] = 0;
+}
+
+static void eng_fb_drain_all(void)
+{
+    for (u32 s = 0; s < ENG_FRAMES; s++) eng_fb_drain_slot(s);
+}
+
 static VkFramebuffer eng_get_framebuffer(VkRenderPass rp, u32 w, u32 h, u32 natt, const VkImageView* views)
 {
     for (u32 i = 0; i < s_fb_count; i++) {
@@ -1135,7 +1181,7 @@ static VkFramebuffer eng_get_framebuffer(VkRenderPass rp, u32 w, u32 h, u32 natt
     else {
         u32 idx = s_fb_evict++ & 511u;
         e = &s_fb_cache[idx];
-        if (e->fb) vkDestroyFramebuffer(s_dev, e->fb, NULL);
+        if (e->fb) eng_fb_retire(e->fb);
     }
     e->rp = rp; e->w = w; e->h = h; e->natt = natt; e->fb = fb;
     memcpy(e->att, views, natt * sizeof(VkImageView));
@@ -1150,7 +1196,7 @@ static void eng_fb_invalidate_view(VkImageView v)
         for (u32 k = 0; k < s_fb_cache[i].natt; k++)
             if (s_fb_cache[i].att[k] == v) { hit = 1; break; }
         if (hit) {
-            if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
+            if (s_fb_cache[i].fb) eng_fb_retire(s_fb_cache[i].fb);
             s_fb_cache[i] = s_fb_cache[--s_fb_count];
             i--;
         }
@@ -2430,6 +2476,8 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 m
         }
     }
 #endif
+    if (vf == VK_FORMAT_R16_UNORM && !s_has_r16_unorm) vf = VK_FORMAT_R16_SFLOAT;
+    else if (vf == VK_FORMAT_R16G16_UNORM && !s_has_r16g16_unorm) vf = VK_FORMAT_R16G16_SFLOAT;
     const u32 handle = eng_image(OBJ_TEXTURE, vf, w, h, mips, faces,
                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!handle) return 0;
@@ -2556,10 +2604,15 @@ static u32 eng_fallback_depth(u32 w, u32 h)
 {
     for (u32 i = 0; i < s_fallback_n; i++) {
         EngObj* o = eng_obj(s_fallback_depth[i]);
-        if (o && o->w == w && o->h == h) return s_fallback_depth[i];
+        if (o && !o->retired && o->w == w && o->h == h) return s_fallback_depth[i];
+    }
+    if (s_fallback_n >= 8) {
+        eng_obj_release(NULL, s_fallback_depth[0]);
+        memmove(&s_fallback_depth[0], &s_fallback_depth[1], 7 * sizeof(u32));
+        s_fallback_n = 7;
     }
     const u32 d = eng_depth_target_create_host(w, h, w, h);
-    if (d && s_fallback_n < 8) s_fallback_depth[s_fallback_n++] = d;
+    if (d) s_fallback_depth[s_fallback_n++] = d;
     return d;
 }
 
@@ -2573,9 +2626,18 @@ static u32 eng_color_snapshot(void* user, u32 surface)
     for (u32 i = 0; i < npool; i++) if (pool[i].surface == surface) { slot = i; break; }
     if (slot < npool) {
         EngObj* d = eng_obj(pool[slot].snap);
-        if (d && d->img && d->w == t->w && d->h == t->h && d->fmt == t->fmt) dst = pool[slot].snap;
+        if (d && !d->retired && d->img && d->w == t->w && d->h == t->h && d->fmt == t->fmt) dst = pool[slot].snap;
     }
     if (!dst) {
+        if (slot == npool && npool >= 32) {
+            eng_obj_release(NULL, pool[0].snap);
+            memmove(&pool[0], &pool[1], 31 * sizeof pool[0]);
+            npool = 31;
+            slot = 31;
+        } else if (slot < npool && pool[slot].snap) {
+            eng_obj_release(NULL, pool[slot].snap);
+            pool[slot].snap = 0;
+        }
         dst = eng_image(OBJ_SNAPSHOT, t->fmt, t->w, t->h, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         if (!dst) return 0;
@@ -2583,7 +2645,7 @@ static u32 eng_color_snapshot(void* user, u32 surface)
         EngObj* d = &s_obj[dst - 1];
         d->gw = t->gw; d->gh = t->gh;
         d->view = make_view(d->img, d->fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
-        if (slot == npool) { if (npool >= 32) return 0; npool++; }
+        if (slot == npool) npool++;
         pool[slot].surface = surface; pool[slot].snap = dst;
     }
     EngRecord* r = &s_rec[s_rec_count++];
@@ -2611,6 +2673,15 @@ static u32 eng_depth_snapshot_common(u32 depth, u32 w, u32 h, int packed)
         }
     }
     if (!dst) {
+        if (slot == s_dsnap_npool && s_dsnap_npool >= 32) {
+            eng_obj_release(NULL, s_dsnap_pool[0].snap);
+            memmove(&s_dsnap_pool[0], &s_dsnap_pool[1], 31 * sizeof s_dsnap_pool[0]);
+            s_dsnap_npool = 31;
+            slot = 31;
+        } else if (slot < s_dsnap_npool && s_dsnap_pool[slot].snap) {
+            eng_obj_release(NULL, s_dsnap_pool[slot].snap);
+            s_dsnap_pool[slot].snap = 0;
+        }
         dst = eng_image(OBJ_SNAPSHOT, f, w, h, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         if (!dst) return 0;
@@ -2618,14 +2689,12 @@ static u32 eng_depth_snapshot_common(u32 depth, u32 w, u32 h, int packed)
         d->gw = gw; d->gh = gh;
         d->view = make_view(d->img, f, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
         d->att = make_view(d->img, f, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, k_identity);
-        if (slot < 32) {
-            if (slot == s_dsnap_npool) s_dsnap_npool++;
-            s_dsnap_pool[slot].depth = depth;
-            s_dsnap_pool[slot].w = w;
-            s_dsnap_pool[slot].h = h;
-            s_dsnap_pool[slot].packed = packed;
-            s_dsnap_pool[slot].snap = dst;
-        }
+        if (slot == s_dsnap_npool) s_dsnap_npool++;
+        s_dsnap_pool[slot].depth = depth;
+        s_dsnap_pool[slot].w = w;
+        s_dsnap_pool[slot].h = h;
+        s_dsnap_pool[slot].packed = packed;
+        s_dsnap_pool[slot].snap = dst;
     }
     EngRecord* rec = &s_rec[s_rec_count++];
     memset(rec, 0, sizeof *rec);
@@ -2656,6 +2725,15 @@ static u32 eng_depth_crop(void* user, u32 depth, u32 w, u32 h)
         }
     }
     if (!dst) {
+        if (slot == s_dcrop_npool && s_dcrop_npool >= 16) {
+            eng_obj_release(NULL, s_dcrop_pool[0].snap);
+            memmove(&s_dcrop_pool[0], &s_dcrop_pool[1], 15 * sizeof s_dcrop_pool[0]);
+            s_dcrop_npool = 15;
+            slot = 15;
+        } else if (slot < s_dcrop_npool && s_dcrop_pool[slot].snap) {
+            eng_obj_release(NULL, s_dcrop_pool[slot].snap);
+            s_dcrop_pool[slot].snap = 0;
+        }
         dst = eng_image(OBJ_DEPTH, ENG_DEPTH_FMT, w, h, 1, 1,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -2664,13 +2742,11 @@ static u32 eng_depth_crop(void* user, u32 depth, u32 w, u32 h)
         d->gw = gw; d->gh = gh;
         d->view = make_view(d->img, ENG_DEPTH_FMT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, k_identity);
         d->att = make_view(d->img, ENG_DEPTH_FMT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 1, 1, k_identity);
-        if (slot < 16) {
-            if (slot == s_dcrop_npool) s_dcrop_npool++;
-            s_dcrop_pool[slot].depth = depth;
-            s_dcrop_pool[slot].w = w;
-            s_dcrop_pool[slot].h = h;
-            s_dcrop_pool[slot].snap = dst;
-        }
+        if (slot == s_dcrop_npool) s_dcrop_npool++;
+        s_dcrop_pool[slot].depth = depth;
+        s_dcrop_pool[slot].w = w;
+        s_dcrop_pool[slot].h = h;
+        s_dcrop_pool[slot].snap = dst;
     }
     EngRecord* rec = &s_rec[s_rec_count++];
     memset(rec, 0, sizeof *rec);

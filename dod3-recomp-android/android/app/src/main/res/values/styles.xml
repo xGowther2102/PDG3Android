@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="PDG3Theme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:colorPrimary">#14121A</item>
+        <item name="android:colorPrimaryDark">#0B0A10</item>
+        <item name="android:colorAccent">#C62830</item>
+        <item name="android:colorControlActivated">#C62830</item>
+        <item name="android:colorControlHighlight">#40E53941</item>
+        <item name="android:colorEdgeEffect">#C62830</item>
+        <item name="android:windowBackground">#0B0A10</item>
+        <item name="android:alertDialogTheme">@style/PDG3DialogTheme</item>
+    </style>
+
+    <style name="PDG3DialogTheme" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#E53941</item>
+        <item name="android:colorPrimary">#14121A</item>
+        <item name="android:windowBackground">@drawable/bg_dialog_rounded</item>
+        <item name="android:textColorPrimary">#F5F3F0</item>
+        <item name="android:textColorSecondary">#B4B2BE</item>
+    </style>
+
+</resources>

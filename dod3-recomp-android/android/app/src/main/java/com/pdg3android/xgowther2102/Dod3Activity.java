@@ -5,11 +5,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -904,6 +906,7 @@ public class Dod3Activity extends SDLActivity {
         cardBg.setCornerRadius(14 * d);
         cardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
         card.setBackground(cardBg);
+        card.setElevation(12 * d);
         mExitConfirmCard = card;
 
         TextView title = new TextView(this);
@@ -986,6 +989,7 @@ public class Dod3Activity extends SDLActivity {
         qCardBg.setCornerRadius(14 * d);
         qCardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
         mQuickMenuCard.setBackground(qCardBg);
+        mQuickMenuCard.setElevation(12 * d);
         mQuickMenuCard.setVisibility(View.GONE);
         int qW = Math.min(Math.round(520 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
         int qH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
@@ -1224,7 +1228,7 @@ public class Dod3Activity extends SDLActivity {
         g.setColor(active ? Color.rgb(198, 40, 48) : Color.argb(180, 46, 46, 62));
         g.setCornerRadius(6 * d);
         g.setStroke(Math.max(1, (int) d), active ? Color.rgb(229, 90, 96) : Color.argb(90, 255, 255, 255));
-        b.setBackground(g);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(64, 255, 255, 255)), g, null));
     }
 
     private void pollTrophyToast() {

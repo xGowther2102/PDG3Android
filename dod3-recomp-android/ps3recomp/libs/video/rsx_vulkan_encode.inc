@@ -435,7 +435,7 @@ static VkDescriptorSet eng_set(const EngSetDesc* d)
             vsi[u].sampler = VK_NULL_HANDLE; vsi[u].imageView = d->vs_view[u]; vsi[u].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             vss[u].sampler = d->vs_smp[u]; vss[u].imageView = VK_NULL_HANDLE; vss[u].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
-        VkWriteDescriptorSet w[2 + 1 + 15 + 4 + 1 + 4];
+        VkWriteDescriptorSet w[2 + 1 + 15 + 4 + 1 + 4 + 1];
         u32 n = 0;
 #define WR(bind, elem, cnt, type, img, buf) do { VkWriteDescriptorSet* x = &w[n++]; memset(x, 0, sizeof *x); \
         x->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; x->dstSet = set; x->dstBinding = (bind); \
@@ -448,7 +448,7 @@ static VkDescriptorSet eng_set(const EngSetDesc* d)
         for (u32 u = 0; u < 4; u++) WR(RSX_SPV_BIND_VS_TEX + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &vsi[u], NULL);
         WR(RSX_SPV_BIND_FS_SAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER, fss, NULL);
         for (u32 u = 0; u < 4; u++) WR(RSX_SPV_BIND_VS_SAMP + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &vss[u], NULL);
-        WR(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER, fss, NULL);
+        if (s_hw_shadow_ok) WR(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER, fss, NULL);
 #undef WR
         vkUpdateDescriptorSets(s_dev, n, w, 0, NULL);
     }
@@ -569,7 +569,7 @@ static int eng_ms_make(u32 h)
 }
 static void eng_ms_drop(EngObj* o)
 {
-    if (o->ms_att) vkDestroyImageView(s_dev, o->ms_att, NULL);
+    if (o->ms_att) { eng_fb_invalidate_view(o->ms_att); vkDestroyImageView(s_dev, o->ms_att, NULL); }
     if (o->ms_img) { vkDestroyImage(s_dev, o->ms_img, NULL); mem_free(&o->ms_mem); }
     o->ms_att = VK_NULL_HANDLE; o->ms_img = VK_NULL_HANDLE; o->ms_stale = 0;
     memset(&o->ms_mem, 0, sizeof o->ms_mem);
@@ -709,6 +709,7 @@ static int eng_hdr_plane_ready(u32 surface, u32 w, u32 h)
  * pass that needs WPOS undivided (eng_pso_for's other build). */
 static VkPipeline eng_pso_plane(u32 pipeline, int cls, int unscaled)
 {
+    if (!s_has_independent_blend) return VK_NULL_HANDLE;
     if (!pipeline || pipeline > s_pipe_count) return VK_NULL_HANDLE;
     EngPipeline* p = &s_pipe[pipeline - 1];
     if (!p->vs || !p->hdr_plane || p->rt_count != 1 || (unscaled && p->ps_plain && s_scale != 1.0f)) return VK_NULL_HANDLE;
@@ -1667,6 +1668,7 @@ static void eng_submit(u32 present_surface, int wait)
     s_slot = s_submit_seq % ENG_FRAMES;
     fence_wait(s_slot_fence[s_slot]);
     eng_poll_submits();   /* the slot's query results are read before its pool is reset */
+    eng_fb_drain_slot(s_slot);
     vkResetCommandPool(s_dev, s_pool[s_slot], 0);
     vkResetDescriptorPool(s_dev, s_dpool[s_slot], 0);
     s_set_gen++;
@@ -1700,6 +1702,7 @@ static void eng_submit(u32 present_surface, int wait)
     u32 img_index = 0; int presenting = 0;
 #ifdef __ANDROID__
     if (present_surface && !s_headless) {
+        atomic_store_explicit(&s_android_in_present, 1, memory_order_release);
         if (atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
             if (s_swap || s_surface) eng_android_drop_surface();
         } else if ((atomic_load_explicit(&s_android_surface_dirty, memory_order_acquire) || !s_surface || !s_swap)
@@ -1729,6 +1732,8 @@ static void eng_submit(u32 present_surface, int wait)
             } else if (ar == VK_ERROR_SURFACE_LOST_KHR) {
                 eng_android_drop_surface();
 #endif
+            } else if (ar == VK_ERROR_DEVICE_LOST) {
+                s_ready = 0;
             } else if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
                 presenting = 1;
                 /* RSX_AA=fxaa first, at the frame's size; then, scaling
@@ -1917,13 +1922,18 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
         if (s_pso_built_since_save > 0) eng_pso_cache_save(0);
 #ifdef __ANDROID__
-    } else if (present_surface && !s_headless && s_swap && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+    } else if (present_surface && !s_headless && s_swap && s_ready && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
 #else
-    } else if (present_surface && !s_headless && s_swap) {
+    } else if (present_surface && !s_headless && s_swap && s_ready) {
 #endif
         vkDeviceWaitIdle(s_dev);
         eng_swapchain_create();
     }
+#ifdef __ANDROID__
+    if (present_surface && !s_headless) {
+        atomic_store_explicit(&s_android_in_present, 0, memory_order_release);
+    }
+#endif
     if (wait || (present_surface && s_headless)) fence_wait(f);
     if (s_dropped) {
         fprintf(stderr, "[rsx engine/vulkan] dropped %u record(s) (cap %d)\n", s_dropped, ENG_MAX_RECORDS);
@@ -2371,7 +2381,14 @@ static int eng_swapchain_create(void)
     ci.presentMode = pm; ci.clipped = VK_TRUE;
     ci.oldSwapchain = s_swap;
     VkSwapchainKHR sw = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(s_dev, &ci, NULL, &sw) != VK_SUCCESS) return -1;
+    if (vkCreateSwapchainKHR(s_dev, &ci, NULL, &sw) != VK_SUCCESS) {
+#ifdef __ANDROID__
+        eng_destroy_swap_views();
+#endif
+        if (s_swap) { vkDestroySwapchainKHR(s_dev, s_swap, NULL); s_swap = VK_NULL_HANDLE; }
+        s_swap_n = 0;
+        return -1;
+    }
 #ifdef __ANDROID__
     eng_destroy_swap_views();
 #endif
@@ -2668,6 +2685,16 @@ static int eng_init_device_once(int try_custom)
     s_query_precise = f2.features.occlusionQueryPrecise ? 1 : 0;
 #endif
     e2.features.independentBlend = f2.features.independentBlend;
+    s_has_independent_blend = f2.features.independentBlend ? 1 : 0;
+    if (!s_has_independent_blend) s_hdr_highlights = 0;
+    {
+        VkFormatProperties fp16 = {0};
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_R16_UNORM, &fp16);
+        s_has_r16_unorm = (fp16.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? 1 : 0;
+        memset(&fp16, 0, sizeof fp16);
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_R16G16_UNORM, &fp16);
+        s_has_r16g16_unorm = (fp16.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? 1 : 0;
+    }
     e2.features.samplerAnisotropy = f2.features.samplerAnisotropy;
     s_has_aniso = f2.features.samplerAnisotropy ? 1 : 0;
     const float prio = 1.0f;
@@ -2738,7 +2765,7 @@ static int eng_init_device_once(int try_custom)
     for (u32 u = 0; u < 4; u++) BIND(RSX_SPV_BIND_VS_TEX + u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_VERTEX_BIT);
     BIND(RSX_SPV_BIND_FS_SAMP, VK_DESCRIPTOR_TYPE_SAMPLER, 16, VK_SHADER_STAGE_FRAGMENT_BIT);
     for (u32 u = 0; u < 4; u++) BIND(RSX_SPV_BIND_VS_SAMP + u, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT);
-    BIND(RSX_SPV_BIND_FS_CSAMP, VK_DESCRIPTOR_TYPE_SAMPLER, 16, VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (s_hw_shadow_ok) BIND(RSX_SPV_BIND_FS_CSAMP, VK_DESCRIPTOR_TYPE_SAMPLER, 16, VK_SHADER_STAGE_FRAGMENT_BIT);
 #undef BIND
     VkDescriptorSetLayoutCreateInfo dli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     dli.bindingCount = nb; dli.pBindings = b;
@@ -2763,7 +2790,7 @@ static int eng_init_device_once(int try_custom)
         TE(RSX_SPV_BIND_FS_SAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER,                offsetof(EngSetTemplateData, fs_smp), sizeof(VkDescriptorImageInfo));
         for (u32 u = 0; u < 4; u++)
             TE(RSX_SPV_BIND_VS_SAMP + u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, offsetof(EngSetTemplateData, vs_smp) + u * sizeof(VkDescriptorImageInfo), sizeof(VkDescriptorImageInfo));
-        TE(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER,               offsetof(EngSetTemplateData, fs_smp), sizeof(VkDescriptorImageInfo));
+        if (s_hw_shadow_ok) TE(RSX_SPV_BIND_FS_CSAMP, 0, 16, VK_DESCRIPTOR_TYPE_SAMPLER,               offsetof(EngSetTemplateData, fs_smp), sizeof(VkDescriptorImageInfo));
 #undef TE
         VkDescriptorUpdateTemplateCreateInfo tuci = { VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO };
         tuci.descriptorUpdateEntryCount = nte;
@@ -2992,6 +3019,7 @@ static void eng_release_device_inner(int destroy_window)
             if (s_timeline) { vkDestroySemaphore(s_dev, s_timeline, NULL); s_timeline = VK_NULL_HANDLE; }
             for (int i = 0; i < ENG_FRAMES; i++) { if (s_vk_fence[i]) vkDestroyFence(s_dev, s_vk_fence[i], NULL); s_vk_fence[i] = VK_NULL_HANDLE; }
             if (s_aux_fence) { vkDestroyFence(s_dev, s_aux_fence, NULL); s_aux_fence = VK_NULL_HANDLE; }
+            eng_fb_drain_all();
             for (u32 i = 0; i < s_fb_count; i++) if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
             s_fb_count = 0;
             for (u32 i = 0; i < s_rp_count; i++) if (s_rp_cache[i].rp) vkDestroyRenderPass(s_dev, s_rp_cache[i].rp, NULL);
@@ -3165,8 +3193,8 @@ static void eng_rescale(void)
         MemAlloc mem;
         if (!mem_alloc(&req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &mem)) { vkDestroyImage(s_dev, img, NULL); continue; }
         vkBindImageMemory(s_dev, img, s_blk[mem.block].mem, mem.off);
-        if (o->view) vkDestroyImageView(s_dev, o->view, NULL);
-        if (o->att) vkDestroyImageView(s_dev, o->att, NULL);
+        if (o->view) { eng_fb_invalidate_view(o->view); vkDestroyImageView(s_dev, o->view, NULL); }
+        if (o->att) { eng_fb_invalidate_view(o->att); vkDestroyImageView(s_dev, o->att, NULL); }
         vkDestroyImage(s_dev, o->img, NULL);
         mem_free(&o->mem);
         eng_ms_drop(o);   /* made again at its next MSAA pass */
@@ -3182,7 +3210,7 @@ static void eng_rescale(void)
             if (s_view[v].surface == h) {
                 EngObj* vo = eng_obj(s_view[v].view);
                 if (!vo) continue;
-                if (vo->view) vkDestroyImageView(s_dev, vo->view, NULL);
+                if (vo->view) { eng_fb_invalidate_view(vo->view); vkDestroyImageView(s_dev, vo->view, NULL); }
                 vo->view = make_view(img, o->fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1,
                                      eng_mapping(s_view[v].remap, s_view[v].format));
                 vo->w = nw; vo->h = nh;
@@ -3315,5 +3343,11 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetB
     (void)env; (void)cls;
     atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
     atomic_store_explicit(&s_android_bg, bg ? 1 : 0, memory_order_release);
+    if (bg) {
+        for (int i = 0; i < 80 && atomic_load_explicit(&s_android_in_present, memory_order_acquire); i++) {
+            struct timespec ts = { 0, 1000000L };
+            nanosleep(&ts, NULL);
+        }
+    }
 }
 #endif

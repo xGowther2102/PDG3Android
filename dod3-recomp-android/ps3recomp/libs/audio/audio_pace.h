@@ -23,12 +23,13 @@
 
 /* At a deadline with this many blocks queued, skip the period: the device's
  * clock runs slower than the host's. Six blocks bound the added latency at 32 ms. */
+#ifdef __ANDROID__
+#define AUDIO_PACE_QUEUE_HI_BLOCKS  10U
+#define AUDIO_PACE_QUEUE_LO_BLOCKS  4U
+#else
 #define AUDIO_PACE_QUEUE_HI_BLOCKS  6U
-
-/* Before a deadline with fewer blocks queued, mix now and restart the cadence:
- * the device's clock runs faster than the host's, or it just started. Two blocks
- * cover a device that pulls two at a time. */
 #define AUDIO_PACE_QUEUE_LO_BLOCKS  2U
+#endif
 
 /* More than this many periods late (a host stall, a debugger stop), restart the
  * cadence at now instead of mixing the backlog as a burst of guest events. */

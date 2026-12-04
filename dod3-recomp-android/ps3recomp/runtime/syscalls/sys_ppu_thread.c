@@ -5,6 +5,8 @@
 #include <setjmp.h>
 #if defined(__APPLE__)
 #include <pthread/qos.h>
+#elif defined(__ANDROID__)
+#include <sys/resource.h>
 #endif
 
 /* sys_ppu_thread_exit never returns on hardware. Returning CELL_OK to the
@@ -284,6 +286,17 @@ static void* ppu_host_thread_proc(void* param)
               SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
               fprintf(stderr, "[THREAD %llu] \"%s\" runs at THREAD_PRIORITY_HIGHEST\n",
                       (unsigned long long)info->ctx.thread_id, info->name);
+              break;
+          }
+          list = end ? end + 1 : NULL;
+      } }
+#elif defined(__ANDROID__)
+    { const char* list = getenv("PPU_QOS_INTERACTIVE");
+      while (list && *list) {
+          const char* end = strchr(list, ',');
+          const size_t n = end ? (size_t)(end - list) : strlen(list);
+          if (n && strncmp(info->name, list, n) == 0) {
+              setpriority(PRIO_PROCESS, 0, -16);
               break;
           }
           list = end ? end + 1 : NULL;

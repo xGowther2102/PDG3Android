@@ -23,7 +23,7 @@
         android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        android:theme="@style/PDG3Theme">
 
         <activity
             android:name=".LauncherActivity"

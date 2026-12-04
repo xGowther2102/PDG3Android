@@ -14,7 +14,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -1757,6 +1759,7 @@ public class LauncherActivity extends Activity {
         SeekBar perfOpBar = new SeekBar(this);
         perfOpBar.setMax(100);
         perfOpBar.setProgress(curPerfBg);
+        styleMaterialSeekBar(perfOpBar);
         perfOpBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 int v = Math.max(0, Math.min(100, Math.round(p / 5f) * 5));
@@ -1932,6 +1935,7 @@ public class LauncherActivity extends Activity {
         SeekBar sb = new SeekBar(this);
         sb.setMax(70); // 30..100
         sb.setProgress(Math.max(0, Math.min(70, curAlpha - 30)));
+        styleMaterialSeekBar(sb);
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
                 int v = p + 30;
@@ -3576,7 +3580,6 @@ public class LauncherActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(14), dp(16), dp(12));
-        root.setBackgroundColor(COL_BG);
 
         TextView sub = new TextView(this);
         sub.setText(getString(R.string.trophy_dlg_sub,
@@ -3661,6 +3664,11 @@ public class LauncherActivity extends Activity {
                 listBox.addView(row, rlp);
             }
         };
+        ScrollView sv = new ScrollView(this);
+        sv.setNestedScrollingEnabled(true);
+        sv.setScrollbarFadingEnabled(false);
+        sv.addView(listBox);
+
         for (int i = 0; i < 3; i++) {
             final int idx = i;
             TextView b = new TextView(this);
@@ -3669,6 +3677,7 @@ public class LauncherActivity extends Activity {
                 filter[0] = idx;
                 for (int k = 0; k < 3; k++) stylePill(fBtns[k], k == idx);
                 rebuildList.run();
+                sv.scrollTo(0, 0);
             });
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -3678,13 +3687,13 @@ public class LauncherActivity extends Activity {
         }
         root.addView(filters);
 
-        ScrollView sv = new ScrollView(this);
-        sv.addView(listBox);
+        int listH = Math.max(dp(140), Math.min(dp(360),
+                Math.round(getResources().getDisplayMetrics().heightPixels * 0.42f)));
         root.addView(sv, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(420)));
+                LinearLayout.LayoutParams.MATCH_PARENT, listH));
         rebuildList.run();
 
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.trophy_dlg_title))
                 .setView(root)
                 .setPositiveButton(android.R.string.ok, null)
@@ -3897,6 +3906,7 @@ public class LauncherActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(14), dp(10), dp(14), dp(10));
         card.setBackground(makeRounded(Color.argb(130, 28, 28, 38), dp(10), COL_BORDER));
+        card.setElevation(dp(3));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(8);
@@ -3959,7 +3969,7 @@ public class LauncherActivity extends Activity {
 
     private void stylePill(TextView p, boolean active) {
         p.setTextColor(active ? Color.WHITE : COL_MUTED);
-        p.setBackground(makeRounded(
+        p.setBackground(makeRippleRounded(
                 active ? COL_ACCENT : Color.argb(145, 44, 44, 60),
                 dp(7),
                 active ? COL_ACCENT2 : COL_BORDER));
@@ -4065,7 +4075,8 @@ public class LauncherActivity extends Activity {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setBackground(makeRounded(Color.argb(180, 70, 70, 92), dp(8), COL_BORDER));
+        b.setBackground(makeRippleRounded(Color.argb(180, 70, 70, 92), dp(8), COL_BORDER));
+        b.setElevation(dp(2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         b.setLayoutParams(lp);
@@ -4079,11 +4090,25 @@ public class LauncherActivity extends Activity {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setBackground(makeRounded(COL_ACCENT, dp(8), COL_ACCENT2));
+        b.setBackground(makeRippleRounded(COL_ACCENT, dp(8), COL_ACCENT2));
+        b.setElevation(dp(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    private Drawable makeRippleRounded(int fill, int radius, int stroke) {
+        GradientDrawable content = makeRounded(fill, radius, stroke);
+        return new RippleDrawable(ColorStateList.valueOf(Color.argb(64, 255, 255, 255)), content, null);
+    }
+
+    private void styleMaterialSeekBar(SeekBar sb) {
+        sb.setSplitTrack(false);
+        sb.setProgressTintList(ColorStateList.valueOf(COL_ACCENT));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(Color.argb(120, 120, 120, 145)));
+        sb.setThumbTintList(ColorStateList.valueOf(Color.rgb(229, 57, 65)));
+        sb.setPadding(dp(4), dp(8), dp(4), dp(6));
     }
 
     private GradientDrawable makeRounded(int fill, int radius, int stroke) {

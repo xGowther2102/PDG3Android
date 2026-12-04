@@ -110,6 +110,9 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
   #include <unistd.h>
   #include <time.h>
   #include <errno.h>   /* EINTR from clock_nanosleep */
+#if defined(__ANDROID__)
+  #include <sys/resource.h>
+#endif
   typedef pthread_t thread_t;
   typedef pthread_mutex_t mutex_t;
   #define mutex_init(m)    pthread_mutex_init(m, NULL)
@@ -674,11 +677,17 @@ static void audio_notify_event_queues(void)
      * registered notify queue, so the game's audio loop (blocked on
      * sys_event_queue_receive) wakes once per block and writes the next one.
      * Resolve the queue by its ipc_key (set via cellAudioSetNotifyEventQueue). */
+    u64 keys[CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES];
+    int nkeys = 0;
+    mutex_lock(&s_audio_mutex);
     for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {
-        if (!s_notify_queues[i].in_use) continue;
-        uint32_t qid = sys_event_find_queue_by_key(s_notify_queues[i].key);
+        if (s_notify_queues[i].in_use) keys[nkeys++] = s_notify_queues[i].key;
+    }
+    mutex_unlock(&s_audio_mutex);
+    for (int i = 0; i < nkeys; i++) {
+        uint32_t qid = sys_event_find_queue_by_key(keys[i]);
         if (qid)
-            sys_event_queue_push_by_id(qid, s_notify_queues[i].key,
+            sys_event_queue_push_by_id(qid, keys[i],
                                        0 /*CELL_AUDIO_EVENT_MIX*/, 0, 0);
     }
 }
@@ -824,6 +833,8 @@ static void* audio_mix_thread_func(void* arg)
 #ifdef __APPLE__
     /* The mixer is what keeps the device fed: let the scheduler treat it so. */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__ANDROID__)
+    setpriority(PRIO_PROCESS, 0, -16);
 #endif
 
     /* Pace to the device, as the Windows loop does. This used to mix a block
