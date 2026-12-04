@@ -192,6 +192,8 @@
     <string name="gfx_dof_desc">Desenfoque de fondo en combate y cinemáticas</string>
     <string name="gfx_mblur_title">Desenfoque de movimiento</string>
     <string name="gfx_mblur_desc">Motion blur de cámara</string>
+    <string name="gfx_low_latency_title">Modo Baja Latencia (OneFrameThreadLag=0)</string>
+    <string name="gfx_low_latency_desc">Elimina 1 frame de cola UE3 para reducir el lag de toque y mando</string>
     <string name="gfx_distort_title">Distorsión de partículas y combate</string>
     <string name="gfx_distort_desc">Desactivar reduce carga GPU en magia, fuego y explosiones</string>
     <string name="gfx_particles_title">Partículas, fuego y explosiones</string>
@@ -346,6 +348,15 @@
     <string name="trophy_toast_hdr">Trofeo Desbloqueado (%1$s)</string>
     <string name="qm_btn_open">Menú Rápido</string>
     <string name="qm_title">Ajustes Rápidos y Trucos</string>
+    <string name="qm_eboot_tools_title">Herramientas EBOOT 1.01 (Experimental)</string>
+    <string name="qm_eboot_cmd_hint">Comando UE3 (ej. ToggleDebugCamera, Show HUD)</string>
+    <string name="qm_eboot_cmd_run">Ejecutar</string>
+    <string name="qm_eboot_cmd_sent">Enviado: %1$s</string>
+    <string name="qm_eboot_exit_freecam">Salir FreeCam</string>
+    <string name="qm_eboot_reset_all">Restaurar todo</string>
+    <string name="qm_eboot_help_btn">Comandos</string>
+    <string name="qm_eboot_help_title">Comandos UE3 del EBOOT 1.01</string>
+    <string name="qm_eboot_help_body">Cámara y Modo Foto:\n• ToggleDebugCamera — activar/desactivar cámara libre\n• Show HUD — ocultar/mostrar el HUD del juego\n• FOV &lt;grados&gt; — FOV temporal (ej. FOV 95)\n• Pause / Slomo &lt;vel&gt; — ej. Slomo 0.5, Slomo 1.0\n• FreezeAll — congela mundo, partículas y animaciones\n• PauseRenderClock — congela el reloj de shaders/efectos\n\nGráficos y Render:\n• Viewmode Wireframe | Lit | LightingOnly\n• Show PostProcess | Particles | Fog | StaticMeshes | SkeletalMeshes | Decals | Terrain\n• KillParticles — limpia partículas activas en escena\n• ToggleFluids — activa/desactiva fluidos\n• Gamma &lt;valor&gt; — brillo gamma (normal ~2.2)\n\nTelemetría y Debug:\n• Stat FPS | Stat Unit | Stat Levels | Stat Sounds\n• DisplayAll &lt;Clase&gt; &lt;Prop&gt; / DisplayClear\n• Open &lt;Mapa&gt; — cargar un mapa directo</string>
     <string name="exit_saving_wait">Esperando a que termine el guardado...</string>
     <string name="perm_card_title">Permiso de almacenamiento requerido</string>
     <string name="perm_card_desc">Se requiere permiso de acceso a todos los archivos en /sdcard/Drakengard3/.</string>

@@ -161,8 +161,8 @@ void dod3_camera_frame(float delta, int dragon)
     if (!(dt > 0.0005f)) dt = 0.0005f;
     if (dt > 0.1f) dt = 0.1f;
     s_dt = dt;
-    /* Zero's camera is the one measured; the dragon's stick is left as the title has it. */
-    s_scale = s_fps_fix && !dragon && dt < kReferenceFrame ? kReferenceFrame / dt : 1.0f;
+    /* Apply 60+ FPS camera speed fix uniformly on foot and on dragonback. */
+    s_scale = s_fps_fix && dt < kReferenceFrame ? kReferenceFrame / dt : 1.0f;
 
     int dx = 0, dy = 0;
     if (s_mouse && t - s_cursor_time < 100000) {   /* the dragon's cursor has the mouse: what went past the edge */

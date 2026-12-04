@@ -3348,6 +3348,7 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetB
             struct timespec ts = { 0, 1000000L };
             nanosleep(&ts, NULL);
         }
+        if (s_pso_built_since_save > 0) eng_pso_cache_save(1);
     }
 }
 #endif

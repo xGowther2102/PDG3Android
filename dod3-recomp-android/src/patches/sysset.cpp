@@ -451,6 +451,12 @@ void set_screen_blood(const char* v)
     s_blood_mode = !v || !*v ? 0 : !strcmp(v, "border") ? 1 : off(v) ? 2 : 0;
 }
 
+void set_low_latency(const char* v)
+{
+    const bool enable = v && *v && !off(v);
+    if (s_loaded) apply_one(enable ? "OneFrameThreadLag=0" : "OneFrameThreadLag=1");
+}
+
 void set_draw_distance(const char* v)
 {
     const double x = v ? atof(v) : 1.0;
@@ -547,6 +553,7 @@ void apply_player_settings()
     if (const char* v = getenv("DOD3_POSTFX")) set_postfx(v);
     if (const char* v = getenv("DOD3_DOF")) set_dof(v);
     if (const char* v = getenv("DOD3_SCREEN_BLOOD")) set_screen_blood(v);
+    if (const char* v = getenv("DOD3_LOW_LATENCY")) set_low_latency(v);
     if (const char* v = getenv("DOD3_DRAW_DISTANCE")) set_draw_distance(v);
     if (const char* v = getenv("DOD3_TREE_LOD")) set_tree_lod(v);
     if (const char* v = getenv("DOD3_DISTORTION"); v && off(v)) {
@@ -637,6 +644,7 @@ void dod3_sysset_set_live(const char* key, const char* value)
     else if (!strcmp(key, "DOD3_DRAW_DISTANCE")) set_draw_distance(value);
     else if (!strcmp(key, "DOD3_TREE_LOD")) set_tree_lod(value);
     else if (!strcmp(key, "DOD3_SCREEN_BLOOD")) set_screen_blood(value);
+    else if (!strcmp(key, "DOD3_LOW_LATENCY")) set_low_latency(value);
 }
 
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));

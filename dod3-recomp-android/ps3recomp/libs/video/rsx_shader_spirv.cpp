@@ -39,6 +39,17 @@ void put_log(char* log, u32 log_size, const char* what, const char* detail)
 std::once_flag s_init_once;
 bool s_init_ok;
 
+#ifdef __ANDROID__
+int spv_opt_enabled()
+{
+    static const int enabled = []() {
+        const char* env_opt = getenv("RSX_SPV_OPT");
+        return (env_opt && env_opt[0] == '0') ? 0 : 1;
+    }();
+    return enabled;
+}
+#endif
+
 /* One translation through glslang. False with the reason in `log`. */
 bool translate(const char* hlsl, int stage, std::vector<unsigned int>& spirv, char* log, u32 log_size)
 {
@@ -84,17 +95,11 @@ bool translate(const char* hlsl, int stage, std::vector<unsigned int>& spirv, ch
     glslang::GlslangToSpv(*program.getIntermediate(lang), spirv, &logger, &opts);
     if (spirv.empty()) { put_log(log, log_size, "SPIR-V generation", logger.getAllMessages().c_str()); return false; }
 #ifdef __ANDROID__
-    /* Serialize SPIRV-Tools optimization across worker threads on multi-core SoCs.
+    /* Each thread uses its own stack-allocated Optimizer so async build workers
+     * translate and optimize SPIR-V in parallel without mutex contention.
      * Unoptimized glslang SPIR-V can trigger QGL compiler null derefs in vkCreateGraphicsPipelines;
      * allow opt-out via RSX_SPV_OPT=0 if needed. */
-    static std::mutex s_spv_opt_lock;
-    std::lock_guard<std::mutex> opt_guard(s_spv_opt_lock);
-    static int run_spv_opt = -1;
-    if (run_spv_opt < 0) {
-        const char* env_opt = getenv("RSX_SPV_OPT");
-        run_spv_opt = (env_opt && env_opt[0] == '0') ? 0 : 1;
-    }
-    if (run_spv_opt) {
+    if (spv_opt_enabled()) {
         spvtools::Optimizer spv_opt(SPV_ENV_VULKAN_1_1);
         spv_opt.RegisterPerformancePasses();
         std::vector<unsigned int> opt_spirv;
@@ -109,10 +114,14 @@ bool translate(const char* hlsl, int stage, std::vector<unsigned int>& spirv, ch
 
 const u32 kCacheFormat = 1;
 const u32 kCacheMagic = 0x56505352u;   /* "RSPV" */
-/* This file's compile time stands for translate()'s options and the binding
- * plan in rsx_shader_spirv.h: when either changes, this file is rebuilt, and
- * the files an older build wrote become misses. */
-const char kTranslatorBuild[24] = __DATE__ " " __TIME__;
+/* Manual translator tag (replaces __DATE__ " " __TIME__) so clean APK builds
+ * preserve the user's on-disk SPIR-V cache while keeping RSX_SPV_OPT separated. */
+const char kTranslatorBuildTag[24] =
+#ifdef __ANDROID__
+    "pdg3-spv-v2-opt1";
+#else
+    "pdg3-spv-v2";
+#endif
 
 struct Cache {
     std::mutex lock;
@@ -164,7 +173,14 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t nwords)
     const glslang::Version v = glslang::GetVersion();
     hdr[0] = kCacheMagic; hdr[1] = kCacheFormat;
     hdr[2] = (u32)v.major; hdr[3] = (u32)v.minor; hdr[4] = (u32)v.patch;
-    memcpy(&hdr[5], kTranslatorBuild, sizeof kTranslatorBuild);
+    char build_tag[24];
+    memset(build_tag, 0, sizeof build_tag);
+#ifdef __ANDROID__
+    snprintf(build_tag, sizeof build_tag, "pdg3-spv-v2-opt%d", spv_opt_enabled());
+#else
+    memcpy(build_tag, kTranslatorBuildTag, sizeof build_tag);
+#endif
+    memcpy(&hdr[5], build_tag, sizeof build_tag);
     hdr[11] = (u32)key.size(); hdr[12] = (u32)nwords;
 }
 

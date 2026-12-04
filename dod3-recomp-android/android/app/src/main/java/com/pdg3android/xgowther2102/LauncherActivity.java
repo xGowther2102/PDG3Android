@@ -1690,6 +1690,10 @@ public class LauncherActivity extends Activity {
                 mIni.getBool("DOD3_MOTION_BLUR", true),
                 on -> { mIni.set("DOD3_MOTION_BLUR", on ? "" : "0"); refreshPresetBanner(); });
 
+        addSwitchRow(getString(R.string.gfx_low_latency_title), getString(R.string.gfx_low_latency_desc),
+                mIni.getBool("DOD3_LOW_LATENCY", false),
+                on -> { mIni.set("DOD3_LOW_LATENCY", on ? "1" : ""); refreshPresetBanner(); });
+
         addSwitchRow(getString(R.string.gfx_distort_title), getString(R.string.gfx_distort_desc),
                 mIni.getBool("DOD3_DISTORTION", true),
                 on -> { mIni.set("DOD3_DISTORTION", on ? "" : "0"); refreshPresetBanner(); });

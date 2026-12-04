@@ -42,6 +42,7 @@
 
 #include "ps3emu/vm_watch.h"
 #include "ppu_recomp.h"                  /* the lifter's: ppu_context and the function table */
+#include "ppu_vm_page.h"                 /* safe page-permission checks for UE3 GObjObjects walks */
 #include "cpu/eboot.h"              /* the EBOOT version's addresses */
 #include "apu/mp3_standin.h"        /* our flashMP3.pic (tools/make_spu_overlays.py standin) */
 #include "input/kbm.h"                  /* the keyboard and mouse as the pad */
@@ -821,6 +822,224 @@ Java_com_pdg3android_xgowther2102_Dod3Activity_nativeIsSaveBusy(JNIEnv*, jclass)
 {
     return ps3_savedata_busy() ? JNI_TRUE : JNI_FALSE;
 }
+
+static std::mutex s_console_mu;
+static std::vector<std::string> s_console_q;
+static std::atomic<bool> s_console_pending{ false };
+static std::atomic<bool> s_freecam_active{ false };
+static std::string s_console_last_out;
+extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+
+static inline void dod3_drain_trampoline(ppu_context* ctx)
+{
+    while (g_trampoline_fn) {
+        void (*f)(void*) = g_trampoline_fn;
+        g_trampoline_fn = nullptr;
+        f((void*)ctx);
+    }
+}
+
+static bool vm_page_readable(uint32_t addr, uint32_t size)
+{
+    if (!addr || !size || addr + size < addr) return false;
+    const uint32_t first = addr >> 16;
+    const uint32_t last = (addr + size - 1u) >> 16;
+    for (uint32_t p = first; p <= last; p++) {
+        if (!(__atomic_load_n(&g_ppu_vm_page[p], __ATOMIC_RELAXED) & PPU_VM_PAGE_RD)) return false;
+    }
+    return true;
+}
+
+static uint32_t find_active_player_controller(bool* out_is_freecam = nullptr)
+{
+    if (out_is_freecam) *out_is_freecam = false;
+#ifdef DOD3_A_CONSOLE_COMMAND
+    if (!vm_page_readable(DOD3_A_GOBJOBJECTS, 8)) return 0;
+    const uint32_t objs = vm_read32(DOD3_A_GOBJOBJECTS);
+    const uint32_t nobj = vm_read32(DOD3_A_GOBJOBJECTS + 4u);
+    if (!objs || !nobj || nobj > 500000u) return 0;
+    uint32_t fallback_pc = 0;
+    for (uint32_t i = 0; i < nobj; i++) {
+        const uint32_t slot_ea = objs + i * 4u;
+        if (!vm_page_readable(slot_ea, 4)) break;
+        const uint32_t obj = vm_read32(slot_ea);
+        if (!obj || (obj & 3u) || !vm_page_readable(obj, 0x350u)) continue;
+        if (!vm_read32(obj + 0x34Cu)) continue;   /* APlayerController::Player != NULL */
+        const uint32_t vt = vm_read32(obj);
+        if (vt == DOD3_A_DEBUG_CAMERA_VTABLE) {
+            if (out_is_freecam) *out_is_freecam = true;
+            return obj;
+        }
+        if (vt == DOD3_A_PLAYER_CONTROLLER_VTABLE || vt == DOD3_A_GAME_PC_VTABLE || vt == DOD3_A_BASE_PC_VTABLE) {
+            fallback_pc = obj;
+            continue;
+        }
+        if (!fallback_pc && vt && !(vt & 3u) && vm_page_readable(vt + 0x128u, 4)) {
+            const uint32_t opd = vm_read32(vt + 0x128u);
+            const uint32_t fn = (opd && !(opd & 3u) && vm_page_readable(opd, 4)) ? vm_read32(opd) : 0;
+            if (fn == DOD3_A_CONSOLE_COMMAND || fn == DOD3_A_DEBUG_CAM_CONSOLE_CMD) {
+                if (fn == DOD3_A_DEBUG_CAM_CONSOLE_CMD && out_is_freecam) *out_is_freecam = true;
+                fallback_pc = obj;
+            }
+        }
+    }
+    if (fallback_pc) return fallback_pc;
+#endif
+    return 0;
+}
+
+static void refresh_freecam_state()
+{
+    bool fc = false;
+    find_active_player_controller(&fc);
+    s_freecam_active.store(fc, std::memory_order_relaxed);
+}
+
+static void dod3_console_drain(ppu_context* ctx)
+{
+    static unsigned s_fc_tick = 0;
+    const bool pending = s_console_pending.load(std::memory_order_acquire);
+    if (!pending) {
+        if ((++s_fc_tick % 30u) == 0u) refresh_freecam_state();
+        return;
+    }
+    std::vector<std::string> todo;
+    {
+        std::lock_guard<std::mutex> lk(s_console_mu);
+        s_console_pending.store(false, std::memory_order_release);
+        if (s_console_q.empty()) return;
+        todo.swap(s_console_q);
+    }
+#ifdef DOD3_FN_CONSOLE_COMMAND
+    const uint32_t sp = ((uint32_t)ctx->gpr[1] - 0x400u) & ~15u;
+    if (!vm_page_readable(sp, 0x380u)) {
+        std::lock_guard<std::mutex> lk(s_console_mu);
+        s_console_last_out = "Guest stack unavailable";
+        return;
+    }
+    uint64_t saved_gpr[32];
+    double saved_fpr[32];
+    memcpy(saved_gpr, ctx->gpr, sizeof saved_gpr);
+    memcpy(saved_fpr, ctx->fpr, sizeof saved_fpr);
+    const uint64_t saved_lr = ctx->lr;
+    const uint64_t saved_ctr = ctx->ctr;
+    const uint32_t saved_cr = ctx->cr;
+    const uint32_t saved_xer = ctx->xer;
+
+    for (const std::string& raw : todo) {
+        if (raw.empty()) continue;
+        bool fc_before = false;
+        const uint32_t pc = find_active_player_controller(&fc_before);
+        if (!pc) {
+            fprintf(stderr, "[eboot-console] no active PlayerController yet (cmd=\"%s\")\n", raw.c_str());
+            std::lock_guard<std::mutex> lk(s_console_mu);
+            s_console_last_out = "Wait for in-game / active controller";
+            continue;
+        }
+        const size_t n = std::min<size_t>(raw.size(), 239u);
+        const uint32_t out_fstr = sp + 0x80u;
+        const uint32_t cmd_fstr = sp + 0x90u;
+        const uint32_t cmd_buf = sp + 0xA0u;
+
+        vm_write32(out_fstr, 0);
+        vm_write32(out_fstr + 4u, 0);
+        vm_write32(out_fstr + 8u, 0);
+
+        vm_write32(cmd_fstr, cmd_buf);
+        vm_write32(cmd_fstr + 4u, (uint32_t)(n + 1u));
+        vm_write32(cmd_fstr + 8u, (uint32_t)(n + 1u));
+        for (size_t k = 0; k < n; k++) {
+            vm_write16(cmd_buf + (uint32_t)(k * 2u), (uint8_t)raw[k]);
+        }
+        vm_write16(cmd_buf + (uint32_t)(n * 2u), 0);
+
+        ctx->gpr[1] = sp;
+        ctx->gpr[3] = out_fstr;
+        ctx->gpr[4] = pc;
+        ctx->gpr[5] = cmd_fstr;
+        ctx->gpr[6] = 1;
+        if (fc_before) DOD3_FN_DEBUG_CAM_CONSOLE_CMD(ctx);
+        else DOD3_FN_CONSOLE_COMMAND(ctx);
+        dod3_drain_trampoline(ctx);
+
+        const uint32_t res_data = vm_read32(out_fstr);
+        const uint32_t res_num = vm_read32(out_fstr + 4u);
+        std::string out_utf8;
+        if (res_data && res_num > 1u && res_num <= 4096u) {
+            const uint32_t read_chars = std::min<uint32_t>(res_num - 1u, 512u);
+            if (vm_page_readable(res_data, read_chars * 2u)) {
+                for (uint32_t k = 0; k < read_chars; k++) {
+                    const uint16_t ch = vm_read16(res_data + k * 2u);
+                    if (!ch) break;
+                    if (ch < 0x80u) {
+                        out_utf8.push_back((char)ch);
+                    } else if (ch < 0x800u) {
+                        out_utf8.push_back((char)(0xC0u | (ch >> 6)));
+                        out_utf8.push_back((char)(0x80u | (ch & 0x3Fu)));
+                    } else {
+                        out_utf8.push_back((char)(0xE0u | (ch >> 12)));
+                        out_utf8.push_back((char)(0x80u | ((ch >> 6) & 0x3Fu)));
+                        out_utf8.push_back((char)(0x80u | (ch & 0x3Fu)));
+                    }
+                }
+            }
+        }
+        if (res_data) {
+            ctx->gpr[1] = sp;
+            ctx->gpr[3] = res_data;
+            DOD3_FN_APP_FREE(ctx);
+            dod3_drain_trampoline(ctx);
+        }
+        if (out_utf8.empty()) out_utf8 = "OK";
+        fprintf(stderr, "[eboot-console] > \"%s\" => \"%s\" (pc=0x%08X freecam=%d)\n",
+                raw.c_str(), out_utf8.c_str(), pc, fc_before ? 1 : 0);
+        {
+            std::lock_guard<std::mutex> lk(s_console_mu);
+            s_console_last_out = out_utf8;
+        }
+    }
+
+    refresh_freecam_state();
+    memcpy(ctx->gpr, saved_gpr, sizeof saved_gpr);
+    memcpy(ctx->fpr, saved_fpr, sizeof saved_fpr);
+    ctx->lr = saved_lr;
+    ctx->ctr = saved_ctr;
+    ctx->cr = saved_cr;
+    ctx->xer = saved_xer;
+#else
+    (void)ctx;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeIsFreeCamActive(JNIEnv*, jclass)
+{
+    return s_freecam_active.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeRunConsoleCommand(JNIEnv* env, jclass, jstring jcmd)
+{
+    if (!jcmd) return;
+    const char* cs = env->GetStringUTFChars(jcmd, nullptr);
+    if (cs && *cs) {
+        std::lock_guard<std::mutex> lk(s_console_mu);
+        s_console_q.emplace_back(cs);
+        s_console_pending.store(true, std::memory_order_release);
+    }
+    if (cs) env->ReleaseStringUTFChars(jcmd, cs);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetConsoleOutput(JNIEnv* env, jclass)
+{
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(s_console_mu);
+        out = s_console_last_out;
+    }
+    return env->NewStringUTF(out.c_str());
+}
 #endif
 static std::atomic<bool> s_quit_asked;
 void dod3_quit()
@@ -1000,6 +1219,9 @@ static double fps_adaptive_rate(double work)
  * own (0x00424460, a leaf) when there is no lock. */
 static void fps_get_max_tick_rate(ppu_context* ctx)
 {
+#ifdef __ANDROID__
+    dod3_console_drain(ctx);
+#endif
     if (s_fps_lock < 0) {
         DOD3_FN_GET_MAX_TICK_RATE(ctx);
         return;
@@ -2450,6 +2672,9 @@ int main(int argc, char** argv)
     dod3_setenv("SPU_QOS_INTERACTIVE", "1", 0);
 #ifdef __ANDROID__
     dod3_setenv("AUDIO_PACE", "clock", 0);
+#ifdef __aarch64__
+    dod3_setenv("SPU_FLOAT_RZ", "1", 0);
+#endif
 #endif
 
     if (!alloc_guest_vm()) {

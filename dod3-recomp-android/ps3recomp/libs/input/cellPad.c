@@ -88,7 +88,11 @@ static double pad_clock(unsigned long long t0_ms)
  * 4 ms is 250 Hz, well above the 60 Hz a title can actually observe (and above
  * a real DualShock 3's own report rate), so no game can tell the difference,
  * including one sampling for button-press edges. */
+#ifdef __ANDROID__
+#define PAD_POLL_INTERVAL_MS 2
+#else
 #define PAD_POLL_INTERVAL_MS 4
+#endif
 
 typedef struct {
     int  connected;
@@ -609,12 +613,13 @@ static void pad_sdl_load_mappings(void)
  * drifts. Radial, and scaled so the edge of the dead zone reads as the centre
  * and a full push as a full push. */
 static int s_sdl_deadzone = 32767 * 8 / 100;
+static int pad_sdl_is_virtual(SDL_GameController* gc);
 
 static void pad_sdl_stick(SDL_GameController* gc, SDL_GameControllerAxis ax, SDL_GameControllerAxis ay,
                           u8* out_x, u8* out_y)
 {
     int x = SDL_GameControllerGetAxis(gc, ax), y = SDL_GameControllerGetAxis(gc, ay);
-    const double dz = (double)s_sdl_deadzone;
+    const double dz = pad_sdl_is_virtual(gc) ? 0.0 : (double)s_sdl_deadzone;
     if (dz > 0.0) {
         const double m = sqrt((double)x * x + (double)y * y);
         if (m <= dz) {
@@ -1191,7 +1196,11 @@ static void pad_poll_backend(void)
 {
     static unsigned long long s_last_ms = 0;
     unsigned long long now = pad_now_ms();
+#if PAD_BACKEND_SDL2
+    if (!s_sdl_thread && s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) return;
+#else
     if (s_last_ms && now - s_last_ms < PAD_POLL_INTERVAL_MS) return;
+#endif
     if (!pad_lock_try()) return;   /* another thread is polling: its result serves this read */
     s_last_ms = now;
     /* A real pad streams reports at roughly this rate whether or not anything

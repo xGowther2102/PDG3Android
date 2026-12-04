@@ -38,6 +38,9 @@
 #define DOD3_FN_GET_MAX_TICK_RATE      func_00424380 /* UGameEngine::GetMaxTickRate, the title's own */
 #define DOD3_FN_PROCESS_ASYNC_LOADING  func_0005E59C /* UObject::ProcessAsyncLoading (src/patches/load_idle.cpp) */
 #define DOD3_FN_APP_REALLOC            func_0001028C
+#define DOD3_FN_APP_FREE               func_00010230 /* UE3 appFree / GMalloc::Free */
+#define DOD3_FN_CONSOLE_COMMAND        func_00321028 /* ASqex03GamePlayerController::ConsoleCommand (vt+0x128) */
+#define DOD3_FN_DEBUG_CAM_CONSOLE_CMD  func_0085B76C /* ADebugCameraController::ConsoleCommand (vt+0x128) */
 #define DOD3_FN_EXEC_GETSTRING         func_0145E274 /* USqex03DataMessage::execGetString */
 #define DOD3_FN_EXEC_BRIDGE            func_013F43A0 /* USqex03GameOption::execUpdateDisplayParam */
 #define DOD3_FN_GMALLOC_CREATE         func_008EBD40
@@ -84,6 +87,8 @@
 #define DOD3_GC_CODE_SHIFT       0x11F0u /* func_00EE6538 and its constants, 1.00 -> 1.01 */
 /* data */
 #define DOD3_A_FPS_NUMERATOR        0x008EDBCCu /* 1.0f in the frame limiter */
+#define DOD3_A_CONSOLE_COMMAND      0x00321028u
+#define DOD3_A_DEBUG_CAM_CONSOLE_CMD 0x0085B76Cu
 #define DOD3_A_GENGINE              0x01999164u
 #define DOD3_A_GOBJ_ASYNC_PACKAGES  0x01A0C2A0u /* GObjAsyncPackages, a TArray: data, num, max (src/patches/load_idle.cpp) */
 #define DOD3_A_RENDER_IDLE_TICK_HZ  0x01991234u /* GRenderingThreadMaxIdleTickFrequency (40.0f) */
@@ -129,7 +134,10 @@
 #define DOD3_A_PAWN_STEP_MOVE         0x00954200u
 #define DOD3_A_PAWN_FRAME_MOVE        0x00955740u
 #define DOD3_A_TEXT_REVEAL            0x009FCB78u
-#define DOD3_A_PLAYER_CONTROLLER_VTABLE 0x0173ADA0u /* the player's controller (patches/cheats.cpp) */
+#define DOD3_A_PLAYER_CONTROLLER_VTABLE 0x0173ADA0u /* ASqex03GamePlayerController (patches/cheats.cpp) */
+#define DOD3_A_GAME_PC_VTABLE           0x016F1500u /* AGamePlayerController */
+#define DOD3_A_DEBUG_CAMERA_VTABLE      0x016F1A30u /* ADebugCameraController (+0x128 -> func_0085B76C) */
+#define DOD3_A_BASE_PC_VTABLE           0x01671068u /* APlayerController base */
 #define DOD3_O_PAWN_CONTROLLER        0x1E8u /* APawn::Controller */
 #define DOD3_O_CONTROLLER_PAWN        0x1CCu /* AController::Pawn */
 #define DOD3_O_PAWN_GAMEINFO          0x460u /* ASqex03GamePawn -> ASqex03GameInfo* */

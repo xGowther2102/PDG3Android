@@ -462,6 +462,7 @@ static EngObj s_obj[ENG_MAX_OBJECTS];
 static u32 s_obj_count, s_obj_free[ENG_MAX_OBJECTS], s_obj_free_count;
 static u32 s_null_tex, s_null_cube;
 static EngPipeline s_pipe[ENG_MAX_PIPES]; static u32 s_pipe_count;
+static SRWLOCK s_mod_lock = SRWLOCK_INIT;
 static EngModule s_mod[ENG_MAX_MODULES]; static u32 s_mod_count;
 static EngSampler s_samp[ENG_MAX_SAMPLERS]; static u32 s_samp_count;
 static VkSampler s_point_sampler, s_linear_sampler;
@@ -1796,7 +1797,16 @@ int rsx_host_mouse_message(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, 
 static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
 {
     const u64 hash = fnv1a64(hlsl, strlen(hlsl), 1469598103934665603ull ^ (u64)stage);
-    for (u32 i = 0; i < s_mod_count; i++) if (s_mod[i].hash == hash) return s_mod[i].mod;
+    AcquireSRWLockShared(&s_mod_lock);
+    for (u32 i = 0; i < s_mod_count; i++) {
+        if (s_mod[i].hash == hash) {
+            VkShaderModule cached = s_mod[i].mod;
+            ReleaseSRWLockShared(&s_mod_lock);
+            return cached;
+        }
+    }
+    ReleaseSRWLockShared(&s_mod_lock);
+
     u32* words = NULL; char log[2048];
     const u32 n = rsx_hlsl_to_spirv(hlsl, stage, &words, log, sizeof log);
     if (!n) {
@@ -1810,7 +1820,18 @@ static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
     const VkResult r = vkCreateShaderModule(s_dev, &mi, NULL, &m);
     free(words);
     if (r != VK_SUCCESS) return VK_NULL_HANDLE;
+
+    AcquireSRWLockExclusive(&s_mod_lock);
+    for (u32 i = 0; i < s_mod_count; i++) {
+        if (s_mod[i].hash == hash) {
+            VkShaderModule existing = s_mod[i].mod;
+            ReleaseSRWLockExclusive(&s_mod_lock);
+            vkDestroyShaderModule(s_dev, m, NULL);
+            return existing;
+        }
+    }
     if (s_mod_count < ENG_MAX_MODULES) { s_mod[s_mod_count].hash = hash; s_mod[s_mod_count].mod = m; s_mod_count++; }
+    ReleaseSRWLockExclusive(&s_mod_lock);
     return m;
 }
 
@@ -2062,18 +2083,15 @@ static void eng_snap_find(const EngPipeline* p, const char* vs, size_t vs_len, u
     }
 }
 
-static u32 eng_pipeline_create_locked(const char* vs_hlsl, const char* ps_hlsl, const rsx_be_render_state* rs,
+static u32 eng_pipeline_create_locked(VkShaderModule vs, VkShaderModule fs,
+                                      const char* vs_hlsl, const char* ps_hlsl, const rsx_be_render_state* rs,
                                       const rsx_vertex_layout_plan* layout, u32 vertex_stride,
                                       rsx_be_format rt_fmt, u32 rt_count)
 {
     if (!s_dev || !vertex_stride || s_pipe_count >= ENG_MAX_PIPES) return 0;
     if (!rt_count) rt_count = 1;
     if (rt_count > RSX_BE_MAX_COLOR_TARGETS) rt_count = RSX_BE_MAX_COLOR_TARGETS;
-    VkShaderModule vs = eng_module(vs_hlsl, RSX_SPV_STAGE_VERTEX, "vp");
-    if (!vs) return 0;
     const int wp = strstr(ps_hlsl, "input.position") != NULL;
-    VkShaderModule fs = eng_fp_module(ps_hlsl);
-    if (!fs) return 0;
     EngPipeline* p = &s_pipe[s_pipe_count];
     memset(p, 0, sizeof *p);
     p->vs = vs; p->fs = fs;
@@ -2114,14 +2132,22 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
                                u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count)
 {
     (void)user;
+    if (!s_dev || !vertex_stride) return 0;
+    VkShaderModule vs = eng_module(vs_hlsl, RSX_SPV_STAGE_VERTEX, "vp");
+    if (!vs) return 0;
+    VkShaderModule fs = eng_fp_module(ps_hlsl);
+    if (!fs) return 0;
     AcquireSRWLockExclusive(&s_pipe_lock);
-    const u32 h = eng_pipeline_create_locked(vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count);
+    const u32 h = eng_pipeline_create_locked(vs, fs, vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count);
     ReleaseSRWLockExclusive(&s_pipe_lock);
-    /* The triangle pipeline here, on the engine's build thread, not at the
+    /* The triangle pipelines here, on the engine's build thread, not at the
      * first draw on the walker (RSX_PSO_PREWARM=0: on first use). */
     { static int warm = -1;
       if (warm < 0) { const char* e = getenv("RSX_PSO_PREWARM"); warm = !(e && e[0] == '0'); }
-      if (h && warm) eng_pso_for(h, 2, 0); }
+      if (h && warm) {
+          eng_pso_for(h, 2, 0);
+          if (!s_has_dyn_topo) eng_pso_for(h, 4, 0);
+      } }
     return h;
 }
 static void eng_pipeline_release(void* user, u32 pipeline)

@@ -590,7 +590,11 @@ int gc_par_threads(void)
     static int n = -1;
     if (n < 0) {
         const char* e = getenv("DOD3_GC_PAR");
+#ifdef __ANDROID__
+        n = e ? atoi(e) : 4;
+#else
         n = e ? atoi(e) : 8;
+#endif
         if (n < 0) n = 0;
         if (n > 32) n = 32;
     }

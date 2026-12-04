@@ -8,7 +8,7 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Versión actual:** `v0.6.5.1` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.6.6` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -27,11 +27,11 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.6.5.1` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.6.6` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
-| Núcleo nativo ARM64 y motor Vulkan (Stock) | Funcional | Jugable en **Adreno** y **Mali**; mejoras continuas de rendimiento y estabilidad. |
+| Núcleo nativo ARM64 y motor Vulkan (Stock) | Funcional | Jugable en **Adreno**, **Mali** y **PowerVR**; optimización paralela de shaders y caché persistente. |
 | Audio, VFS, DLCs, Mods y Traducción ES | Funcional | Lectura directa sin descomprimir y gestión individual desde el launcher. |
 | Controles táctiles, mandos, Menú Rápido, Trofeos y Respaldos `.zip` | Funcional | Plantilla `Zero`, editor de layout, ajustes en vivo y respaldo portátil. |
 | `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | Depende de SoC, versión de Android y driver; incluye reversión automática a Stock. |
@@ -87,7 +87,7 @@
 ### Motor nativo y renderizado Vulkan
 * **Perfiles gráficos rápidos:** *Recomendado*, *Baja* (`480p`, alcance y vegetación reducidos + modo UE3 bajo), *Media* (`540p · 30 FPS`), *Alta*, *Muy Alta* y *Personalizado* accesibles desde *Inicio* y *Gráficos*.
 * **Escalado, distancia y sincronización:** resolución configurable (`0.5x`, `0.67x` 480p hasta `2.0x`), alcance de dibujado (`0.5x`–`10x`), LOD de vegetación (`0.4x`–`10x`), **Geometría y texturas UE3 bajas** (mantiene nítido el HUD), límite de FPS (`30`, `60`, *Adaptativo*, *Sin límite*), V-Sync, FXAA, AF (`1x`–`16x`), sombras (*Off*–*Ultra*), Post-FX, DoF, Motion Blur y distorsión de combate.
-* **Optimizaciones Vulkan y SPU:** agrupado por pase para GPUs móviles, barreras de imagen y actualización de descriptores aceleradas, descarte de profundidad en pases 2D/Post-FX, menor consumo de RAM y CPU, caché de pipelines Vulkan y SPIR-V en `/sdcard/Drakengard3/cache/`, compilación asíncrona de shaders (con opción **`Sync Shader Compile`** en *Sistema* para evitar *pop-in*), expansión `R8_UNORM → RGBA8` para fuentes y sombras nítidas en drivers Qualcomm Stock, dependencias de *render pass* y barreras reforzadas para Turnip, corrección de `preTransform`, arreglo del parpadeo de la barra de vida del HUD sobre 35 FPS, fallback automático de formato de profundidad (`D24S8` / `D32FS8`) para GPUs **Mali**, función de contacto PhysX `0xDF90` recompilada en nativo y arreglos de timing a 60+ FPS.
+* **Optimizaciones Vulkan y SPU:** agrupado por pase para GPUs móviles, barreras de imagen y actualización de descriptores aceleradas, descarte de profundidad en pases 2D/Post-FX, menor consumo de RAM y CPU, caché de pipelines Vulkan y SPIR-V en `/sdcard/Drakengard3/cache/` (conservada entre actualizaciones del APK y guardada automáticamente al pasar a segundo plano), optimización SPIR-V en paralelo, opción **`Sync Shader Compile`** en *Sistema*, **Modo Baja Latencia (`OneFrameThreadLag=0`)**, expansión `R8_UNORM → RGBA8`, dependencias de *render pass* y barreras reforzadas para Turnip, corrección de `preTransform`, arreglo del parpadeo de la barra de vida del HUD sobre 35 FPS, fallback automático de formato de profundidad y compatibilidad de samplers para GPUs **Mali / PowerVR**, priorización QoS de audio y arreglos de timing/cámara en dragón a 60+ FPS.
 * **Medidor de rendimiento en juego:** barra HUD configurable con FPS, frametime (`ms`), carga/frecuencia de CPU, reloj/carga de GPU, RAM y temperatura.
 
 ### Gestor de archivos, DLCs y Mods
@@ -97,8 +97,9 @@
 * **Respaldo portátil de partidas (`.zip` Android ↔ PC):** desde *Archivos*, exporta e importa `savedata/` y `trophies/` en archivos `.zip` portátiles con copia de seguridad automática previa en `backups/` y verificación para evitar sobrescrituras mientras `:game` está en ejecución.
 
 ### Menú rápido, Trofeos, Trucos y Drivers GPU
-* **Menú Rápido en partida:** al pulsar **Atrás** durante el juego se despliega un panel con ajustes en tiempo real (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, trucos base, HUD de rendimiento y controles táctiles) junto con **protección de guardado al salir** que espera a que finalice el autoguardado antes de cerrar `:game`.
-* **Trofeos PS3 (`NPWR04682`):** visor integrado en el launcher que lee `TROPHY.TRP` y notificaciones *toast* en pantalla con el ícono PNG del trofeo al desbloquearse en partida.
+* **Menú Rápido en partida:** al pulsar **Atrás** durante el juego se despliega un panel Material Dark con ajustes en tiempo real (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, **Modo Baja Latencia**, trucos base, HUD de rendimiento y controles táctiles) junto con **protección de guardado al salir** que espera a que finalice el autoguardado antes de cerrar `:game`.
+* **[NUEVO - EXPERIMENTAL] Herramientas EBOOT 1.01 en Menú Rápido:** consola de comandos UE3 integrada con botones directos para activar/salir de **FreeCam**, ocultar **HUD** (modo foto), **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat Unit / Stat FPS**, catálogo de **Comandos**, entrada manual y **Restaurar todo**.
+* **Trofeos PS3 (`NPWR04682`):** visor integrado en el launcher (con desplazamiento corregido en la lista de trofeos desbloqueados) y notificaciones *toast* en pantalla con el ícono PNG del trofeo al desbloquearse en partida.
 * **[NUEVO - EXPERIMENTAL] Drivers GPU Vulkan (`Drivers GPU (Exp.)`):** nueva pestaña lateral destacada como zona experimental e impulsada por `libadrenotools`, con soporte para importar drivers locales `.zip` o usar el **instalador automático online** conectado a repositorios comunitarios de **Adreno (Turnip / Gen8 / Qualcomm)** y **Mali / Immortalis (PanVK)**; incluye validación ELF64/API, caché de shaders separada por driver, **Modo Turbo Adreno (Exp.)**, **Modo Turnip Sysmem (`TU_DEBUG=sysmem`)** para evitar parpadeos negros en Turnip GMEM y **reversión automática al driver Stock** si el juego falla al arrancar.
 * **[NUEVO - EXPERIMENTAL] Trucos Experimentales:** la pestaña *Trucos* ahora separa los trucos base estables de la nueva sección dedicada a **Trucos Experimentales**.
 
@@ -143,7 +144,13 @@
 
 ## Historial de versiones
 
-* **`v0.6.5.1` (Actual):**
+* **`v0.6.6` (Actual):**
+  * **Menos tirones de shaders y caché persistente:** optimización SPIR-V en paralelo sin cuellos de botella, reducción de variantes duplicadas de pipelines y conservación de la caché de shaders al actualizar el APK, además de guardado automático de pipelines Vulkan al pasar a segundo plano.
+  * **Mayor fluidez de CPU, audio y SPU:** mejoras en el despacho rápido SPU ARM64, ajuste de hilos en limpieza de memoria para Android y priorización de audio para evitar cortes en combates exigentes.
+  * **Respuesta más rápida en controles y cámara:** nueva opción **Modo Baja Latencia** (`OneFrameThreadLag=0`), menor intervalo de lectura de mandos en Android, eliminación de zona muerta forzada en los sticks táctiles, redibujo ligero del pad en pantalla y arreglo de la velocidad de cámara en dragón a 60+ FPS.
+  * **[NUEVO - EXPERIMENTAL] Herramientas EBOOT 1.01 en Menú Rápido:** consola de comandos UE3 integrada con accesos directos para **FreeCam** (activar y salir), ocultar **HUD**, **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat FPS / Stat Unit**, listado de **Comandos** y **Restaurar todo**.
+  * **Mejoras de diseño, Trofeos y estabilidad Vulkan:** acabado visual Material Dark en botones, deslizadores y diálogos, corrección de desplazamiento en trofeos desbloqueados y correcciones de memoria, fugas de render targets y compatibilidad de samplers/formatos en Vulkan (Adreno, Mali y PowerVR).
+* **`v0.6.5.1`:**
   * **Correcciones gráficas Vulkan (Stock y Turnip):** arreglo del parpadeo de la barra de vida del HUD por encima de 35 FPS, expansión `R8_UNORM → RGBA8` para fuentes/textos y sombras nítidas en Qualcomm Adreno Stock, corrección de `preTransform`, dependencias estrictas de *render pass* y barreras de subida para Mesa Turnip, y opción `Sync Shader Compile` en *Sistema*.
   * **[NUEVO - EXPERIMENTAL] Pestaña `Drivers GPU (Exp.)` e instalador automático:** soporte experimental de drivers Vulkan personalizados mediante `libadrenotools` (`.zip` local + catálogo online para **Adreno 6xx/7xx/8xx** y **Mali/Immortalis PanVK**), **Modo Turbo Adreno**, **Modo Turnip Sysmem (`TU_DEBUG=sysmem`)**, caché de shaders independiente por driver y protección de arranque con reversión automática a Stock.
   * **Menú Rápido en vivo y salida segura:** controles en tiempo real desde el menú **Atrás** (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, trucos, HUD y pad táctil) con espera automática si el juego está guardando partida.

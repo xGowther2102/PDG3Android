@@ -500,36 +500,44 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
      * Every field is listed by name so struct padding can never be identity
      * (rsx_live_draw.c:3151-3185). */
     ENG_HASH_FIELD(alpha_test_enable);
-    ENG_HASH_FIELD(alpha_func);
+    if (rs->alpha_test_enable) ENG_HASH_FIELD(alpha_func);
     ENG_HASH_FIELD(blend_enable);
-    ENG_HASH_FIELD(sf_rgb);
-    ENG_HASH_FIELD(df_rgb);
-    ENG_HASH_FIELD(sf_a);
-    ENG_HASH_FIELD(df_a);
-    ENG_HASH_FIELD(eq_rgb);
-    ENG_HASH_FIELD(eq_a);
+    if (rs->blend_enable || rs->blend_mrt) {
+        ENG_HASH_FIELD(sf_rgb);
+        ENG_HASH_FIELD(df_rgb);
+        ENG_HASH_FIELD(sf_a);
+        ENG_HASH_FIELD(df_a);
+        ENG_HASH_FIELD(eq_rgb);
+        ENG_HASH_FIELD(eq_a);
+    }
     ENG_HASH_FIELD(depth_test);
-    ENG_HASH_FIELD(depth_write);
-    ENG_HASH_FIELD(depth_func);
+    if (rs->depth_test) {
+        ENG_HASH_FIELD(depth_write);
+        ENG_HASH_FIELD(depth_func);
+    }
     ENG_HASH_FIELD(cull_enable);
-    ENG_HASH_FIELD(cull_face);
+    if (rs->cull_enable) ENG_HASH_FIELD(cull_face);
     ENG_HASH_FIELD(front_face);
     ENG_HASH_FIELD(color_mask);
     ENG_HASH_FIELD(color_mask_mrt);
     ENG_HASH_FIELD(blend_mrt);
     ENG_HASH_FIELD(rt_fp16);
     ENG_HASH_FIELD(stencil_enable);
-    ENG_HASH_FIELD(stencil_two_sided);
-    ENG_HASH_FIELD(s_func);
-    ENG_HASH_FIELD(s_func_mask);
-    ENG_HASH_FIELD(s_write_mask);
-    ENG_HASH_FIELD(s_fail);
-    ENG_HASH_FIELD(s_zfail);
-    ENG_HASH_FIELD(s_zpass);
-    ENG_HASH_FIELD(bs_func);
-    ENG_HASH_FIELD(bs_fail);
-    ENG_HASH_FIELD(bs_zfail);
-    ENG_HASH_FIELD(bs_zpass);
+    if (rs->stencil_enable) {
+        ENG_HASH_FIELD(stencil_two_sided);
+        ENG_HASH_FIELD(s_func);
+        ENG_HASH_FIELD(s_func_mask);
+        ENG_HASH_FIELD(s_write_mask);
+        ENG_HASH_FIELD(s_fail);
+        ENG_HASH_FIELD(s_zfail);
+        ENG_HASH_FIELD(s_zpass);
+        if (rs->stencil_two_sided) {
+            ENG_HASH_FIELD(bs_func);
+            ENG_HASH_FIELD(bs_fail);
+            ENG_HASH_FIELD(bs_zfail);
+            ENG_HASH_FIELD(bs_zpass);
+        }
+    }
     /* Each only when set, so a pipeline with neither keeps the key it had
      * before they were decoded (the guest pipeline list names pipelines by
      * key). The tags keep the two apart. */

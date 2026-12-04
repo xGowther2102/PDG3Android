@@ -192,6 +192,8 @@
     <string name="gfx_dof_desc">Background blur in combat and cutscenes</string>
     <string name="gfx_mblur_title">Motion Blur</string>
     <string name="gfx_mblur_desc">Camera motion blur effect</string>
+    <string name="gfx_low_latency_title">Low Latency Mode (OneFrameThreadLag=0)</string>
+    <string name="gfx_low_latency_desc">Removes 1-frame UE3 render thread buffer to cut touch and controller lag</string>
     <string name="gfx_distort_title">Particle &amp; Combat Distortion</string>
     <string name="gfx_distort_desc">Disabling reduces GPU load during magic, fire, and explosions</string>
     <string name="gfx_particles_title">Particles, Fire &amp; Explosions</string>
@@ -346,6 +348,15 @@
     <string name="trophy_toast_hdr">Trophy Unlocked (%1$s)</string>
     <string name="qm_btn_open">Quick Menu</string>
     <string name="qm_title">Quick Settings &amp; Cheats</string>
+    <string name="qm_eboot_tools_title">EBOOT 1.01 Tools (Experimental)</string>
+    <string name="qm_eboot_cmd_hint">UE3 command (e.g. ToggleDebugCamera, Show HUD)</string>
+    <string name="qm_eboot_cmd_run">Run</string>
+    <string name="qm_eboot_cmd_sent">Sent: %1$s</string>
+    <string name="qm_eboot_exit_freecam">Exit FreeCam</string>
+    <string name="qm_eboot_reset_all">Reset All</string>
+    <string name="qm_eboot_help_btn">Commands</string>
+    <string name="qm_eboot_help_title">UE3 Commands in EBOOT 1.01</string>
+    <string name="qm_eboot_help_body">Camera &amp; Photo Mode:\n• ToggleDebugCamera — toggle free camera on/off\n• Show HUD — toggle all game HUD elements\n• FOV &lt;degrees&gt; — temporary camera FOV (e.g. FOV 95)\n• Pause / Slomo &lt;speed&gt; — e.g. Slomo 0.5, Slomo 1.0\n• FreezeAll — freeze simulation, particles, and rendering\n• PauseRenderClock — freeze shaders/animations clock\n\nGraphics &amp; Rendering:\n• Viewmode Wireframe | Lit | LightingOnly\n• Show PostProcess | Particles | Fog | StaticMeshes | SkeletalMeshes | Decals | Terrain\n• KillParticles — clear active particles\n• ToggleFluids — toggle fluid simulation\n• Gamma &lt;val&gt; — adjust brightness (default ~2.2)\n\nTelemetry &amp; Debug:\n• Stat FPS | Stat Unit | Stat Levels | Stat Sounds\n• DisplayAll &lt;Class&gt; &lt;Prop&gt; / DisplayClear\n• Open &lt;MapName&gt; — load map directly</string>
     <string name="exit_saving_wait">Waiting for save data write to finish...</string>
     <string name="perm_card_title">Storage permission required</string>
     <string name="perm_card_desc">All files access to /sdcard/Drakengard3/ is required.</string>

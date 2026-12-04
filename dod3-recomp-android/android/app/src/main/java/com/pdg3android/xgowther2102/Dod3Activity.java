@@ -1,6 +1,7 @@
 package com.pdg3android.xgowther2102;
 
 import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -17,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -28,6 +30,8 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -75,6 +79,13 @@ public class Dod3Activity extends SDLActivity {
     private volatile boolean mPerfBusy;
     private boolean mResumed;
     private boolean mHudEnabled;
+    private boolean mQmHudHidden;
+    private boolean mQmPaused;
+    private boolean mQmFreezeAll;
+    private boolean mQmStatUnit;
+    private boolean mQmStatFps;
+    private boolean mQmSlomoHalf;
+    private boolean mQmWireframe;
     private int mPerfStyle = PERF_STYLE_BAR;
     private int mPerfPos = PERF_POS_LEFT;
     private int mPerfSize = 1;
@@ -104,6 +115,9 @@ public class Dod3Activity extends SDLActivity {
     private static native Object[] nativePollTrophyToast();
     private static native boolean nativeIsSaveBusy();
     private static native void nativeSetRuntimeOption(String key, String value);
+    private static native void nativeRunConsoleCommand(String cmd);
+    private static native String nativeGetConsoleOutput();
+    private static native boolean nativeIsFreeCamActive();
     private static native void nativeConfigureVulkanDriver(
             String hookLibDir, String tmpLibDir,
             String driverDir, String driverLib,
@@ -1077,6 +1091,8 @@ public class Dod3Activity extends SDLActivity {
                 on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
         addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
                 on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
+        addQmSwitch(body, d, getString(R.string.gfx_low_latency_title), ini.getBool("DOD3_LOW_LATENCY", false),
+                on -> applyLiveIni(ini, "DOD3_LOW_LATENCY", on ? "1" : ""));
 
         SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
         addQmSwitch(body, d, getString(R.string.perf_show_title), mHudEnabled, on -> {
@@ -1127,6 +1143,8 @@ public class Dod3Activity extends SDLActivity {
         addQmSwitch(body, d, getString(R.string.cheat_gold_title), ini.getBool("DOD3_CHEAT_GOLD", false),
                 on -> applyLiveIni(ini, "DOD3_CHEAT_GOLD", on ? "1" : ""));
 
+        addEbootToolsSection(body, d);
+
         sv.addView(body);
         mQuickMenuCard.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1139,6 +1157,207 @@ public class Dod3Activity extends SDLActivity {
         try {
             nativeSetRuntimeOption(key, val != null ? val : "");
         } catch (UnsatisfiedLinkError ignored) {}
+    }
+
+    private boolean safeIsFreeCamActive() {
+        try {
+            return nativeIsFreeCamActive();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void addEbootToolsSection(LinearLayout parent, float d) {
+        addQmLabel(parent, d, getString(R.string.qm_eboot_tools_title));
+
+        TextView statusTv = new TextView(this);
+        statusTv.setTextColor(Color.rgb(175, 175, 195));
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        statusTv.setPadding(0, Math.round(2 * d), 0, Math.round(6 * d));
+        statusTv.setVisibility(View.GONE);
+
+        final TextView[] freeCamBtnRef = { null };
+        final Runnable syncFreeCamBtn = () -> {
+            if (freeCamBtnRef[0] == null) return;
+            boolean active = safeIsFreeCamActive();
+            freeCamBtnRef[0].setText(active ? getString(R.string.qm_eboot_exit_freecam) : "FreeCam");
+            styleQmPill(freeCamBtnRef[0], d, active);
+        };
+
+        QmStrCb runCmd = rawCmd -> {
+            String cmd = rawCmd != null ? rawCmd.trim() : "";
+            if (cmd.isEmpty()) return;
+            statusTv.setVisibility(View.VISIBLE);
+            statusTv.setText(getString(R.string.qm_eboot_cmd_sent, cmd));
+            try {
+                nativeRunConsoleCommand(cmd);
+                mUiHandler.postDelayed(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    syncFreeCamBtn.run();
+                    try {
+                        String out = nativeGetConsoleOutput();
+                        if (out != null && !out.isEmpty()) {
+                            statusTv.setText(cmd + " -> " + out);
+                        }
+                    } catch (Throwable ignored) {}
+                }, 320L);
+            } catch (Throwable ignored) {}
+        };
+
+        HorizontalScrollView hs1 = new HorizontalScrollView(this);
+        hs1.setHorizontalScrollBarEnabled(false);
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+
+        final boolean freeCamNow = safeIsFreeCamActive();
+        TextView btnFreeCam = makeQmToolPill(d,
+                freeCamNow ? getString(R.string.qm_eboot_exit_freecam) : "FreeCam", freeCamNow);
+        freeCamBtnRef[0] = btnFreeCam;
+        btnFreeCam.setOnClickListener(v -> runCmd.onPick("ToggleDebugCamera"));
+
+        TextView btnHud = makeQmToolPill(d, "HUD", mQmHudHidden);
+        btnHud.setOnClickListener(v -> {
+            mQmHudHidden = !mQmHudHidden;
+            styleQmPill(btnHud, d, mQmHudHidden);
+            runCmd.onPick("Show HUD");
+        });
+
+        TextView btnPause = makeQmToolPill(d, "Pause", mQmPaused);
+        btnPause.setOnClickListener(v -> {
+            mQmPaused = !mQmPaused;
+            styleQmPill(btnPause, d, mQmPaused);
+            runCmd.onPick("Pause");
+        });
+
+        TextView btnFreeze = makeQmToolPill(d, "FreezeAll", mQmFreezeAll);
+        btnFreeze.setOnClickListener(v -> {
+            mQmFreezeAll = !mQmFreezeAll;
+            styleQmPill(btnFreeze, d, mQmFreezeAll);
+            runCmd.onPick("FreezeAll");
+        });
+
+        TextView btnStatUnit = makeQmToolPill(d, "Stat Unit", mQmStatUnit);
+        btnStatUnit.setOnClickListener(v -> {
+            mQmStatUnit = !mQmStatUnit;
+            styleQmPill(btnStatUnit, d, mQmStatUnit);
+            runCmd.onPick("Stat Unit");
+        });
+
+        TextView btnStatFps = makeQmToolPill(d, "Stat FPS", mQmStatFps);
+        btnStatFps.setOnClickListener(v -> {
+            mQmStatFps = !mQmStatFps;
+            styleQmPill(btnStatFps, d, mQmStatFps);
+            runCmd.onPick("Stat FPS");
+        });
+
+        for (TextView p : new TextView[]{ btnFreeCam, btnHud, btnPause, btnFreeze, btnStatUnit, btnStatFps }) {
+            addQmToolPillToRow(row1, p, d);
+        }
+        hs1.addView(row1);
+        parent.addView(hs1);
+
+        HorizontalScrollView hs2 = new HorizontalScrollView(this);
+        hs2.setHorizontalScrollBarEnabled(false);
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView btnSlomo = makeQmToolPill(d, "Slomo 0.5x", mQmSlomoHalf);
+        TextView btnWire = makeQmToolPill(d, "Wireframe", mQmWireframe);
+        TextView btnReset = makeQmToolPill(d, getString(R.string.qm_eboot_reset_all), false);
+        TextView btnHelp = makeQmToolPill(d, getString(R.string.qm_eboot_help_btn), false);
+
+        btnSlomo.setOnClickListener(v -> {
+            mQmSlomoHalf = !mQmSlomoHalf;
+            styleQmPill(btnSlomo, d, mQmSlomoHalf);
+            runCmd.onPick(mQmSlomoHalf ? "Slomo 0.5" : "Slomo 1.0");
+        });
+        btnWire.setOnClickListener(v -> {
+            mQmWireframe = !mQmWireframe;
+            styleQmPill(btnWire, d, mQmWireframe);
+            runCmd.onPick(mQmWireframe ? "Viewmode Wireframe" : "Viewmode Lit");
+        });
+        btnReset.setOnClickListener(v -> {
+            if (safeIsFreeCamActive()) runCmd.onPick("ToggleDebugCamera");
+            if (mQmHudHidden) { mQmHudHidden = false; styleQmPill(btnHud, d, false); runCmd.onPick("Show HUD"); }
+            if (mQmPaused) { mQmPaused = false; styleQmPill(btnPause, d, false); runCmd.onPick("Pause"); }
+            if (mQmFreezeAll) { mQmFreezeAll = false; styleQmPill(btnFreeze, d, false); runCmd.onPick("FreezeAll"); }
+            if (mQmStatUnit) { mQmStatUnit = false; styleQmPill(btnStatUnit, d, false); runCmd.onPick("Stat Unit"); }
+            if (mQmStatFps) { mQmStatFps = false; styleQmPill(btnStatFps, d, false); runCmd.onPick("Stat FPS"); }
+            mQmSlomoHalf = false; styleQmPill(btnSlomo, d, false); runCmd.onPick("Slomo 1.0");
+            mQmWireframe = false; styleQmPill(btnWire, d, false); runCmd.onPick("Viewmode Lit");
+        });
+        btnHelp.setOnClickListener(v -> {
+            new AlertDialog.Builder(this, R.style.PDG3DialogTheme)
+                    .setTitle(R.string.qm_eboot_help_title)
+                    .setMessage(R.string.qm_eboot_help_body)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+        });
+
+        for (TextView p : new TextView[]{ btnSlomo, btnWire, btnReset, btnHelp }) {
+            addQmToolPillToRow(row2, p, d);
+        }
+        hs2.addView(row2);
+        parent.addView(hs2);
+
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setPadding(0, Math.round(2 * d), 0, Math.round(4 * d));
+
+        EditText cmdInput = new EditText(this);
+        cmdInput.setHint(R.string.qm_eboot_cmd_hint);
+        cmdInput.setHintTextColor(Color.rgb(130, 130, 150));
+        cmdInput.setTextColor(Color.rgb(245, 243, 240));
+        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cmdInput.setSingleLine(true);
+        cmdInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        cmdInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        cmdInput.setPadding(Math.round(9 * d), Math.round(6 * d), Math.round(9 * d), Math.round(6 * d));
+        GradientDrawable inBg = new GradientDrawable();
+        inBg.setColor(Color.rgb(30, 30, 42));
+        inBg.setCornerRadius(6 * d);
+        inBg.setStroke(Math.max(1, (int) d), Color.argb(90, 255, 255, 255));
+        cmdInput.setBackground(inBg);
+        cmdInput.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                runCmd.onPick(cmdInput.getText().toString());
+                return true;
+            }
+            return false;
+        });
+        LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        inLp.rightMargin = Math.round(6 * d);
+        inputRow.addView(cmdInput, inLp);
+
+        TextView btnRun = new TextView(this);
+        btnRun.setText(R.string.qm_eboot_cmd_run);
+        btnRun.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        btnRun.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        btnRun.setPadding(Math.round(12 * d), Math.round(6 * d), Math.round(12 * d), Math.round(6 * d));
+        styleQmPill(btnRun, d, true);
+        btnRun.setOnClickListener(v -> runCmd.onPick(cmdInput.getText().toString()));
+        inputRow.addView(btnRun);
+        parent.addView(inputRow);
+        parent.addView(statusTv);
+    }
+
+    private TextView makeQmToolPill(float d, String label, boolean active) {
+        TextView pill = new TextView(this);
+        pill.setText(label);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        pill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        pill.setPadding(Math.round(9 * d), Math.round(5 * d), Math.round(9 * d), Math.round(5 * d));
+        styleQmPill(pill, d, active);
+        return pill;
+    }
+
+    private void addQmToolPillToRow(LinearLayout row, TextView pill, float d) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = Math.round(5 * d);
+        lp.bottomMargin = Math.round(5 * d);
+        row.addView(pill, lp);
     }
 
     private void addQmLabel(LinearLayout parent, float d, String text) {

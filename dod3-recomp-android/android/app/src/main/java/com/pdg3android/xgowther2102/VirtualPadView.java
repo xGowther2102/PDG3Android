@@ -917,6 +917,16 @@ public class VirtualPadView extends View {
         mGlyphPaint.setColor(oldColor);
     }
 
+    @SuppressWarnings("deprecation")
+    private void invalidateStickRect(float cx, float cy, float r) {
+        float pad = r * 1.35f + 4f;
+        invalidate(
+                Math.max(0, (int) Math.floor(cx - pad)),
+                Math.max(0, (int) Math.floor(cy - pad)),
+                Math.min(getWidth(), (int) Math.ceil(cx + pad)),
+                Math.min(getHeight(), (int) Math.ceil(cy + pad)));
+    }
+
     private void drawStick(Canvas c, float cx, float cy, float r, float dx, float dy, boolean active) {
         c.drawCircle(cx, cy, r, mFillPaint);
         c.drawCircle(cx, cy, r, mRingPaint);
@@ -973,14 +983,15 @@ public class VirtualPadView extends View {
             return false;
         } else if (action == MotionEvent.ACTION_MOVE) {
             if (!mVisible) return false;
-            boolean handled = false;
+            boolean lsMoved = false, rsMoved = false;
             for (int i = 0; i < e.getPointerCount(); i++) {
                 int p = e.getPointerId(i);
-                if (p == mLsPtr) { updateStick(true, e.getX(i), e.getY(i)); handled = true; }
-                else if (p == mRsPtr) { updateStick(false, e.getX(i), e.getY(i)); handled = true; }
+                if (p == mLsPtr) { updateStick(true, e.getX(i), e.getY(i)); lsMoved = true; }
+                else if (p == mRsPtr) { updateStick(false, e.getX(i), e.getY(i)); rsMoved = true; }
             }
-            if (handled) invalidate();
-            return handled;
+            if (lsMoved) invalidateStickRect(mLsCx, mLsCy, mLsR);
+            if (rsMoved) invalidateStickRect(mRsCx, mRsCy, mRsR);
+            return lsMoved || rsMoved;
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
                 || action == MotionEvent.ACTION_CANCEL) {
             boolean handled = false;
