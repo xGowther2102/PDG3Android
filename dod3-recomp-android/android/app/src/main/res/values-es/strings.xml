@@ -244,7 +244,7 @@
     <string name="sys_pad_tpl_match">Seguir iconos</string>
     <string name="sys_preview_title">Plantilla y Mapa de Controles — %1$s</string>
     <string name="sys_pad_vis_title">Mostrar controles táctiles al iniciar</string>
-    <string name="sys_pad_vis_desc">Se pueden ocultar en cualquier momento con el botón PAD</string>
+    <string name="sys_pad_vis_desc">Al desactivarlo se ocultan todos los botones (incluido PAD). Reactívalo desde Atrás → Menú rápido</string>
     <string name="sys_pad_opacity">Opacidad de controles táctiles: %1$d%%</string>
     <string name="sys_pad_customize_title">Personalizar posición y tamaño</string>
     <string name="sys_pad_customize_desc">Mueve y redimensiona cualquier botón o stick táctil a tu gusto</string>

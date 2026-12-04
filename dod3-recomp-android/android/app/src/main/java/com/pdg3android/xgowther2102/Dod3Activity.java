@@ -331,7 +331,14 @@ public class Dod3Activity extends SDLActivity {
                 : prefs.getInt("pad_opacity", 75);
         mPadView.reloadCustomLayout();
         mPadView.setPadTemplate(tpl);
-        mPadView.setPadConfig(padVis, padOp / 100f);
+        applyPadVisibility(padVis, padOp);
+    }
+
+    private void applyPadVisibility(boolean visible, int opacity) {
+        if (mPadView == null) return;
+        if (!visible) mPadView.resetTouches();
+        mPadView.setPadConfig(visible, opacity / 100f);
+        mPadView.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private void reloadPerfPrefs() {
@@ -966,14 +973,19 @@ public class Dod3Activity extends SDLActivity {
         btnRow.addView(btnExit);
 
         card.addView(btnRow);
+        int cW = Math.min(Math.round(390 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
         FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(
-                Math.round(390 * d), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                cW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         mExitOverlay.addView(card, cLp);
 
         mQuickMenuCard = new LinearLayout(this);
         mQuickMenuCard.setOrientation(LinearLayout.VERTICAL);
         mQuickMenuCard.setPadding(Math.round(16 * d), Math.round(14 * d), Math.round(16 * d), Math.round(14 * d));
-        mQuickMenuCard.setBackground(cardBg);
+        GradientDrawable qCardBg = new GradientDrawable();
+        qCardBg.setColor(Color.argb(245, 20, 18, 26));
+        qCardBg.setCornerRadius(14 * d);
+        qCardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
+        mQuickMenuCard.setBackground(qCardBg);
         mQuickMenuCard.setVisibility(View.GONE);
         int qW = Math.min(Math.round(520 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
         int qH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
@@ -1079,7 +1091,7 @@ public class Dod3Activity extends SDLActivity {
         });
         addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
             prefs.edit().putBoolean("pad_visible", on).apply();
-            if (mPadView != null) mPadView.setPadConfig(on, prefs.getInt("pad_opacity", 75) / 100f);
+            applyPadVisibility(on, prefs.getInt("pad_opacity", 75));
         });
 
         addQmLabel(body, d, getString(R.string.cheats_sec_title));

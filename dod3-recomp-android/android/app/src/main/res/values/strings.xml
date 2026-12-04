@@ -244,7 +244,7 @@
     <string name="sys_pad_tpl_match">Match Prompts</string>
     <string name="sys_preview_title">Controller Layout &amp; Mapping — %1$s</string>
     <string name="sys_pad_vis_title">Show Touch Controls on Launch</string>
-    <string name="sys_pad_vis_desc">Can be toggled anytime in-game using the PAD button</string>
+    <string name="sys_pad_vis_desc">When off, hides all buttons (including PAD). Re-enable anytime via Back → Quick Menu</string>
     <string name="sys_pad_opacity">Touch Controls Opacity: %1$d%%</string>
     <string name="sys_pad_customize_title">Customize Touch Layout</string>
     <string name="sys_pad_customize_desc">Reposition and resize every button or analog stick on screen</string>
