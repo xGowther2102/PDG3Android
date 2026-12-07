@@ -43,6 +43,7 @@ public class VirtualPadView extends View {
     private boolean mDragonMode = false;
     private boolean mEditorMode = false;
     private Runnable mOnEditRequested;
+    private Runnable mOnPhotoModeRequested;
     private OnSelectionListener mSelectionListener;
 
     private final Paint mRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -212,6 +213,7 @@ public class VirtualPadView extends View {
 
     private float mToggleCx, mToggleCy, mToggleR;
     private float mEditCx, mEditCy, mEditR;
+    private float mCamCx, mCamCy, mCamR;
     private float mLsCx, mLsCy, mLsR, mLsDx, mLsDy;
     private int mLsPtr = -1;
     private float mRsCx, mRsCy, mRsR, mRsDx, mRsDy;
@@ -296,6 +298,11 @@ public class VirtualPadView extends View {
 
     public void setOnEditRequestedListener(Runnable listener) {
         mOnEditRequested = listener;
+        invalidate();
+    }
+
+    public void setOnPhotoModeRequestedListener(Runnable listener) {
+        mOnPhotoModeRequested = listener;
         invalidate();
     }
 
@@ -610,9 +617,10 @@ public class VirtualPadView extends View {
         mSmallTextPaint.setTextSize(u * 2.9f);
         mSelectPaint.setStrokeWidth(Math.max(3f, u * 0.42f));
 
-        // Top-center quick toggles: PAD & Edit (kept right of left Perf HUD and left of Minimap)
+        // Top-center quick toggles: PAD, Edit & CAM (positioned cleanly right of the Detailed Perf HUD)
         mToggleCx = w * 0.495f; mToggleCy = u * 6.0f; mToggleR = u * 4.0f;
         mEditCx   = w * 0.558f; mEditCy   = u * 6.0f; mEditR   = u * 3.7f;
+        mCamCx    = w * 0.621f; mCamCy    = u * 6.0f; mCamR    = u * 3.7f;
 
         boolean asymmetric = mTemplate.equals("xbox") || mTemplate.equals("switch");
         boolean isActions = mTemplate.equals("actions");
@@ -726,11 +734,16 @@ public class VirtualPadView extends View {
         if (mEditorMode) {
             drawEditorGrid(c);
         } else {
-            // Tiny PAD visibility toggle (and Edit shortcut when visible + callback set)
+            // Tiny PAD visibility toggle (and CAM + Edit shortcuts when visible)
             c.drawCircle(mToggleCx, mToggleCy, mToggleR, mFillPaint);
             c.drawCircle(mToggleCx, mToggleCy, mToggleR, mRingPaint);
             c.drawText(mVisible ? "PAD" : "+PAD",
                     mToggleCx, mToggleCy + mSmallTextPaint.getTextSize() * 0.35f, mSmallTextPaint);
+            if (mVisible && mOnPhotoModeRequested != null) {
+                c.drawCircle(mCamCx, mCamCy, mCamR, mFillPaint);
+                c.drawCircle(mCamCx, mCamCy, mCamR, mRingPaint);
+                c.drawText("CAM", mCamCx, mCamCy + mSmallTextPaint.getTextSize() * 0.35f, mSmallTextPaint);
+            }
             if (mVisible && mOnEditRequested != null) {
                 c.drawCircle(mEditCx, mEditCy, mEditR, mFillPaint);
                 c.drawCircle(mEditCx, mEditCy, mEditR, mRingPaint);
@@ -950,6 +963,11 @@ public class VirtualPadView extends View {
             if (dist(x, y, mToggleCx, mToggleCy) <= mToggleR * 1.4f) {
                 mVisible = !mVisible;
                 invalidate();
+                return true;
+            }
+            if (mVisible && mOnPhotoModeRequested != null && dist(x, y, mCamCx, mCamCy) <= mCamR * 1.45f) {
+                resetTouches();
+                mOnPhotoModeRequested.run();
                 return true;
             }
             if (mVisible && mOnEditRequested != null && dist(x, y, mEditCx, mEditCy) <= mEditR * 1.45f) {

@@ -69,6 +69,14 @@ public class Dod3Activity extends SDLActivity {
     private LinearLayout mExitConfirmCard;
     private LinearLayout mQuickMenuCard;
     private LinearLayout mTrophyToastView;
+    private LinearLayout mPhotoBarView;
+    private TextView mPhotoLegendView;
+    private TextView mPhotoFreezeBtn;
+    private TextView mPhotoHudBtn;
+    private TextView mPhotoSlomoBtn;
+    private TextView mPhotoFovTv;
+    private TextView mComboToastView;
+    private View mScreenshotCatcher;
     private PadEditorToolbar mPadEditToolbar;
     private Object mBackCallback;
     private Object mPerfHintSession;
@@ -79,12 +87,16 @@ public class Dod3Activity extends SDLActivity {
     private volatile boolean mPerfBusy;
     private boolean mResumed;
     private boolean mHudEnabled;
-    private boolean mQmHudHidden;
+    private boolean mPhotoLegendEnabled = true;
+    private boolean mPhotoLegendManualHidden = false;
+    private boolean mCleanScreenshotHidden = false;
+    private int mPreHidePadVis = View.VISIBLE;
+    private boolean mLastFreeCamPoll = false;
+    private int mLastLegendSeq = 0;
     private boolean mQmPaused;
     private boolean mQmFreezeAll;
     private boolean mQmStatUnit;
     private boolean mQmStatFps;
-    private boolean mQmSlomoHalf;
     private boolean mQmWireframe;
     private int mPerfStyle = PERF_STYLE_BAR;
     private int mPerfPos = PERF_POS_LEFT;
@@ -118,6 +130,9 @@ public class Dod3Activity extends SDLActivity {
     private static native void nativeRunConsoleCommand(String cmd);
     private static native String nativeGetConsoleOutput();
     private static native boolean nativeIsFreeCamActive();
+    private static native String nativePollComboToast();
+    private static native int nativeGetPhotoModeState();
+    private static native void nativeRunPhotoAction(int action);
     private static native void nativeConfigureVulkanDriver(
             String hookLibDir, String tmpLibDir,
             String driverDir, String driverLib,
@@ -132,8 +147,18 @@ public class Dod3Activity extends SDLActivity {
             try {
                 if (mPadView != null) mPadView.setDragonMode(nativeIsDragonMode());
                 pollTrophyToast();
+                pollPhotoAndComboUi();
             } catch (UnsatisfiedLinkError ignored) {}
-            mUiHandler.postDelayed(this, 500);
+            mUiHandler.postDelayed(this, 200);
+        }
+    };
+
+    private final Runnable mHideComboToast = () -> {
+        if (mComboToastView != null) {
+            mComboToastView.animate().alpha(0f).setDuration(200L)
+                    .withEndAction(() -> {
+                        if (mComboToastView != null) mComboToastView.setVisibility(View.GONE);
+                    }).start();
         }
     };
 
@@ -242,6 +267,9 @@ public class Dod3Activity extends SDLActivity {
 
         mPadView = new VirtualPadView(this);
         mPadView.setOnEditRequestedListener(this::enterInGamePadEditor);
+        mPadView.setOnPhotoModeRequestedListener(() -> nativeRunPhotoAction(0));
+        mPhotoLegendEnabled = getSharedPreferences("dod3_android", MODE_PRIVATE)
+                .getBoolean("photo_legend_enabled", true);
         applyPadPrefsFromIntent(getIntent());
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT,
@@ -459,7 +487,7 @@ public class Dod3Activity extends SDLActivity {
     }
 
     private void renderPerfHud(long packed, PerfSample perf) {
-        if (!mResumed || !mHudEnabled || mFpsView == null || isFinishing() || isDestroyed()) return;
+        if (!mResumed || !mHudEnabled || mCleanScreenshotHidden || mFpsView == null || isFinishing() || isDestroyed()) return;
         long fpsX10 = (packed >>> 32) & 0xFFFFFFFFL;
         long msX10  = packed & 0xFFFFFFFFL;
         double fps = fpsX10 / 10.0;
@@ -735,7 +763,7 @@ public class Dod3Activity extends SDLActivity {
             mHudHandler.postDelayed(mHudTick, 500);
         }
         mUiHandler.removeCallbacks(mDragonModeTick);
-        mUiHandler.postDelayed(mDragonModeTick, 500);
+        mUiHandler.postDelayed(mDragonModeTick, 200);
     }
 
     @Override
@@ -1063,15 +1091,37 @@ public class Dod3Activity extends SDLActivity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
+        String rawScale = ini.get("RSX_SCALE", "1").trim();
+        if (rawScale.isEmpty() || "1.0".equals(rawScale)) rawScale = "1";
+        addQmChoice(body, d, getString(R.string.gfx_res_title),
+                new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x" },
+                new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
+                rawScale, v -> applyLiveIni(ini, "RSX_SCALE", v));
+
         addQmChoice(body, d, getString(R.string.gfx_fps_title),
                 new String[]{ "30", "40", "45", "60", "90", "120", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
                 new String[]{ "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
                 ini.get("DOD3_FPS", ""), v -> applyLiveIni(ini, "DOD3_FPS", v));
 
+        addQmChoice(body, d, getString(R.string.gfx_aspect_title),
+                new String[]{ "16:9", "16:10", getString(R.string.opt_auto), "20:9", "21:9" },
+                new String[]{ "", "16:10", "auto", "20:9", "21:9" },
+                ini.get("DOD3_ASPECT", ""), v -> applyLiveIni(ini, "DOD3_ASPECT", v));
+
         addQmChoice(body, d, getString(R.string.gfx_fov_title),
                 new String[]{ getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
                 new String[]{ "", "5", "10", "15", "20", "25", "30" },
                 ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
+
+        addQmChoice(body, d, getString(R.string.gfx_fsr_title),
+                new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS" },
+                new String[]{ "", "1", "2" },
+                ini.get("RSX_FSR", "").toLowerCase(), v -> applyLiveIni(ini, "RSX_FSR", v));
+
+        addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
+                new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
 
         addQmChoice(body, d, getString(R.string.gfx_af_title),
                 new String[]{ "1x", "4x", "8x", "16x" },
@@ -1209,17 +1259,36 @@ public class Dod3Activity extends SDLActivity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
 
-        final boolean freeCamNow = safeIsFreeCamActive();
+        final int st0 = safeGetPhotoModeState();
+        final boolean freeCamNow = (st0 & 1) != 0;
+        final boolean frozenNow = (st0 & 2) != 0;
+        final boolean hudHiddenNow = (st0 & 4) != 0;
+        final int slomoNow = (st0 >>> 3) & 0xF;
+
         TextView btnFreeCam = makeQmToolPill(d,
                 freeCamNow ? getString(R.string.qm_eboot_exit_freecam) : "FreeCam", freeCamNow);
         freeCamBtnRef[0] = btnFreeCam;
-        btnFreeCam.setOnClickListener(v -> runCmd.onPick("ToggleDebugCamera"));
+        btnFreeCam.setOnClickListener(v -> {
+            nativeRunPhotoAction(0);
+            syncFreeCamBtn.run();
+        });
 
-        TextView btnHud = makeQmToolPill(d, "HUD", mQmHudHidden);
+        TextView btnPhotoCombo = makeQmToolPill(d, "Photo Mode", freeCamNow && frozenNow && hudHiddenNow);
+        btnPhotoCombo.setOnClickListener(v -> {
+            nativeRunPhotoAction(8);
+            hideExitOverlay();
+        });
+
+        TextView btnHud = makeQmToolPill(d, "HUD", hudHiddenNow);
         btnHud.setOnClickListener(v -> {
-            mQmHudHidden = !mQmHudHidden;
-            styleQmPill(btnHud, d, mQmHudHidden);
-            runCmd.onPick("Show HUD");
+            nativeRunPhotoAction(2);
+            styleQmPill(btnHud, d, (safeGetPhotoModeState() & 4) != 0);
+        });
+
+        TextView btnFreeze = makeQmToolPill(d, getString(R.string.photo_btn_freeze), frozenNow);
+        btnFreeze.setOnClickListener(v -> {
+            nativeRunPhotoAction(1);
+            styleQmPill(btnFreeze, d, (safeGetPhotoModeState() & 2) != 0);
         });
 
         TextView btnPause = makeQmToolPill(d, "Pause", mQmPaused);
@@ -1227,13 +1296,6 @@ public class Dod3Activity extends SDLActivity {
             mQmPaused = !mQmPaused;
             styleQmPill(btnPause, d, mQmPaused);
             runCmd.onPick("Pause");
-        });
-
-        TextView btnFreeze = makeQmToolPill(d, "FreezeAll", mQmFreezeAll);
-        btnFreeze.setOnClickListener(v -> {
-            mQmFreezeAll = !mQmFreezeAll;
-            styleQmPill(btnFreeze, d, mQmFreezeAll);
-            runCmd.onPick("FreezeAll");
         });
 
         TextView btnStatUnit = makeQmToolPill(d, "Stat Unit", mQmStatUnit);
@@ -1250,7 +1312,7 @@ public class Dod3Activity extends SDLActivity {
             runCmd.onPick("Stat FPS");
         });
 
-        for (TextView p : new TextView[]{ btnFreeCam, btnHud, btnPause, btnFreeze, btnStatUnit, btnStatFps }) {
+        for (TextView p : new TextView[]{ btnFreeCam, btnPhotoCombo, btnHud, btnFreeze, btnPause, btnStatUnit, btnStatFps }) {
             addQmToolPillToRow(row1, p, d);
         }
         hs1.addView(row1);
@@ -1261,29 +1323,43 @@ public class Dod3Activity extends SDLActivity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView btnSlomo = makeQmToolPill(d, "Slomo 0.5x", mQmSlomoHalf);
+        final String[] slomoLabels = { "Slomo 1.0x", "Slomo 0.5x", "Slomo 0.25x" };
+        TextView btnSlomo = makeQmToolPill(d, slomoLabels[slomoNow % 3], slomoNow != 0);
+        TextView btnFovMinus = makeQmToolPill(d, "FOV -", false);
+        TextView btnFovReset = makeQmToolPill(d, "FOV 0", false);
+        TextView btnFovPlus = makeQmToolPill(d, "FOV +", false);
+        TextView btnTeleport = makeQmToolPill(d, getString(R.string.photo_btn_tp), false);
         TextView btnWire = makeQmToolPill(d, "Wireframe", mQmWireframe);
         TextView btnReset = makeQmToolPill(d, getString(R.string.qm_eboot_reset_all), false);
         TextView btnHelp = makeQmToolPill(d, getString(R.string.qm_eboot_help_btn), false);
 
         btnSlomo.setOnClickListener(v -> {
-            mQmSlomoHalf = !mQmSlomoHalf;
-            styleQmPill(btnSlomo, d, mQmSlomoHalf);
-            runCmd.onPick(mQmSlomoHalf ? "Slomo 0.5" : "Slomo 1.0");
+            nativeRunPhotoAction(3);
+            int idx = (safeGetPhotoModeState() >>> 3) & 0xF;
+            btnSlomo.setText(slomoLabels[idx % 3]);
+            styleQmPill(btnSlomo, d, idx != 0);
         });
+        btnFovMinus.setOnClickListener(v -> nativeRunPhotoAction(4));
+        btnFovReset.setOnClickListener(v -> nativeRunPhotoAction(6));
+        btnFovPlus.setOnClickListener(v -> nativeRunPhotoAction(5));
+        btnTeleport.setOnClickListener(v -> nativeRunPhotoAction(7));
         btnWire.setOnClickListener(v -> {
             mQmWireframe = !mQmWireframe;
             styleQmPill(btnWire, d, mQmWireframe);
             runCmd.onPick(mQmWireframe ? "Viewmode Wireframe" : "Viewmode Lit");
         });
         btnReset.setOnClickListener(v -> {
-            if (safeIsFreeCamActive()) runCmd.onPick("ToggleDebugCamera");
-            if (mQmHudHidden) { mQmHudHidden = false; styleQmPill(btnHud, d, false); runCmd.onPick("Show HUD"); }
+            nativeRunPhotoAction(9);
+            styleQmPill(btnFreeCam, d, false);
+            styleQmPill(btnPhotoCombo, d, false);
+            styleQmPill(btnHud, d, false);
+            styleQmPill(btnFreeze, d, false);
+            btnSlomo.setText(slomoLabels[0]);
+            styleQmPill(btnSlomo, d, false);
             if (mQmPaused) { mQmPaused = false; styleQmPill(btnPause, d, false); runCmd.onPick("Pause"); }
-            if (mQmFreezeAll) { mQmFreezeAll = false; styleQmPill(btnFreeze, d, false); runCmd.onPick("FreezeAll"); }
+            if (mQmFreezeAll) { mQmFreezeAll = false; runCmd.onPick("FreezeAll"); }
             if (mQmStatUnit) { mQmStatUnit = false; styleQmPill(btnStatUnit, d, false); runCmd.onPick("Stat Unit"); }
             if (mQmStatFps) { mQmStatFps = false; styleQmPill(btnStatFps, d, false); runCmd.onPick("Stat FPS"); }
-            mQmSlomoHalf = false; styleQmPill(btnSlomo, d, false); runCmd.onPick("Slomo 1.0");
             mQmWireframe = false; styleQmPill(btnWire, d, false); runCmd.onPick("Viewmode Lit");
         });
         btnHelp.setOnClickListener(v -> {
@@ -1294,11 +1370,19 @@ public class Dod3Activity extends SDLActivity {
                     .show();
         });
 
-        for (TextView p : new TextView[]{ btnSlomo, btnWire, btnReset, btnHelp }) {
+        for (TextView p : new TextView[]{ btnSlomo, btnFovMinus, btnFovReset, btnFovPlus, btnTeleport, btnWire, btnReset, btnHelp }) {
             addQmToolPillToRow(row2, p, d);
         }
         hs2.addView(row2);
         parent.addView(hs2);
+
+        addQmSwitch(parent, d, getString(R.string.photo_legend_switch), mPhotoLegendEnabled, on -> {
+            mPhotoLegendEnabled = on;
+            mPhotoLegendManualHidden = false;
+            getSharedPreferences("dod3_android", MODE_PRIVATE)
+                    .edit().putBoolean("photo_legend_enabled", on).apply();
+            updatePhotoBarVisibility(safeGetPhotoModeState());
+        });
 
         LinearLayout inputRow = new LinearLayout(this);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1548,6 +1632,216 @@ public class Dod3Activity extends SDLActivity {
         mUiHandler.postDelayed(mHideTrophyToast, 4200L);
     }
 
+    private int safeGetPhotoModeState() {
+        try {
+            return nativeGetPhotoModeState();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private void pollPhotoAndComboUi() {
+        String toast = null;
+        try {
+            toast = nativePollComboToast();
+        } catch (Throwable ignored) {}
+        if (toast != null && !toast.isEmpty() && !mCleanScreenshotHidden) {
+            showComboToast(toast);
+        }
+        int st = safeGetPhotoModeState();
+        boolean fc = (st & 1) != 0;
+        int seq = (st >>> 16) & 0xFF;
+        if (fc != mLastFreeCamPoll) {
+            mLastFreeCamPoll = fc;
+            mPhotoLegendManualHidden = false;
+            if (!fc && mCleanScreenshotHidden) restoreFromCleanScreenshot();
+        }
+        if (seq != mLastLegendSeq) {
+            mLastLegendSeq = seq;
+            if (fc) {
+                if (mCleanScreenshotHidden) {
+                    restoreFromCleanScreenshot();
+                } else {
+                    mPhotoLegendManualHidden = !mPhotoLegendManualHidden;
+                    showComboToast(mPhotoLegendManualHidden ? "Legend Hidden (R1)" : "Legend Shown (R1)");
+                }
+            }
+        }
+        updatePhotoBarVisibility(st);
+    }
+
+    private void showComboToast(String msg) {
+        if (mLayout == null || isFinishing() || isDestroyed() || msg == null || msg.isEmpty()) return;
+        float d = getResources().getDisplayMetrics().density;
+        if (mComboToastView == null) {
+            mComboToastView = new TextView(this);
+            mComboToastView.setTextColor(Color.WHITE);
+            mComboToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            mComboToastView.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            mComboToastView.setPadding(Math.round(14 * d), Math.round(6 * d), Math.round(14 * d), Math.round(6 * d));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.argb(225, 22, 22, 34));
+            bg.setCornerRadius(16 * d);
+            bg.setStroke(Math.max(1, (int) d), Color.argb(190, 229, 57, 65));
+            mComboToastView.setBackground(bg);
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                    RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            lp.addRule(RelativeLayout.CENTER_HORIZONTAL);
+            lp.topMargin = Math.round(52 * d);
+            mLayout.addView(mComboToastView, lp);
+        }
+        RelativeLayout.LayoutParams clp = (RelativeLayout.LayoutParams) mComboToastView.getLayoutParams();
+        if (clp != null) {
+            boolean barUp = !mCleanScreenshotHidden && mPhotoBarView != null && mPhotoBarView.getVisibility() == View.VISIBLE;
+            clp.topMargin = Math.round((barUp ? 118 : mCleanScreenshotHidden ? 16 : 52) * d);
+            mComboToastView.setLayoutParams(clp);
+        }
+        mComboToastView.setText(msg);
+        mComboToastView.setAlpha(0f);
+        mComboToastView.setVisibility(View.VISIBLE);
+        mComboToastView.bringToFront();
+        mComboToastView.animate().alpha(1f).setDuration(140L).start();
+        mUiHandler.removeCallbacks(mHideComboToast);
+        mUiHandler.postDelayed(mHideComboToast, 1500L);
+    }
+
+    private void ensurePhotoBarCreated() {
+        if (mPhotoBarView != null || mLayout == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        mPhotoBarView = new LinearLayout(this);
+        mPhotoBarView.setOrientation(LinearLayout.VERTICAL);
+        mPhotoBarView.setGravity(Gravity.CENTER_HORIZONTAL);
+        mPhotoBarView.setPadding(Math.round(8 * d), Math.round(5 * d), Math.round(8 * d), Math.round(5 * d));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(215, 16, 16, 24));
+        bg.setCornerRadius(10 * d);
+        bg.setStroke(Math.max(1, (int) d), Color.argb(135, 229, 57, 65));
+        mPhotoBarView.setBackground(bg);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        mPhotoFreezeBtn = makeQmToolPill(d, getString(R.string.photo_btn_freeze), false);
+        mPhotoFreezeBtn.setOnClickListener(v -> nativeRunPhotoAction(1));
+
+        mPhotoHudBtn = makeQmToolPill(d, getString(R.string.photo_btn_hud), false);
+        mPhotoHudBtn.setOnClickListener(v -> nativeRunPhotoAction(2));
+
+        mPhotoSlomoBtn = makeQmToolPill(d, "1.0x", false);
+        mPhotoSlomoBtn.setOnClickListener(v -> nativeRunPhotoAction(3));
+
+        TextView btnFovM = makeQmToolPill(d, "FOV-", false);
+        btnFovM.setOnClickListener(v -> nativeRunPhotoAction(4));
+
+        mPhotoFovTv = new TextView(this);
+        mPhotoFovTv.setText("70");
+        mPhotoFovTv.setTextColor(Color.rgb(225, 225, 238));
+        mPhotoFovTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        mPhotoFovTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mPhotoFovTv.setPadding(Math.round(4 * d), 0, Math.round(6 * d), 0);
+
+        TextView btnFovP = makeQmToolPill(d, "FOV+", false);
+        btnFovP.setOnClickListener(v -> nativeRunPhotoAction(5));
+
+        TextView btnTp = makeQmToolPill(d, getString(R.string.photo_btn_tp), false);
+        btnTp.setOnClickListener(v -> nativeRunPhotoAction(7));
+
+        TextView btnHideUi = makeQmToolPill(d, getString(R.string.photo_btn_hide_ui), false);
+        btnHideUi.setOnClickListener(v -> enterCleanScreenshotMode());
+
+        TextView btnExit = makeQmToolPill(d, getString(R.string.photo_btn_exit), true);
+        btnExit.setOnClickListener(v -> nativeRunPhotoAction(0));
+
+        addQmToolPillToRow(btnRow, mPhotoFreezeBtn, d);
+        addQmToolPillToRow(btnRow, mPhotoHudBtn, d);
+        addQmToolPillToRow(btnRow, mPhotoSlomoBtn, d);
+        addQmToolPillToRow(btnRow, btnFovM, d);
+        btnRow.addView(mPhotoFovTv);
+        addQmToolPillToRow(btnRow, btnFovP, d);
+        addQmToolPillToRow(btnRow, btnTp, d);
+        addQmToolPillToRow(btnRow, btnHideUi, d);
+        btnRow.addView(btnExit);
+
+        mPhotoLegendView = new TextView(this);
+        mPhotoLegendView.setText(R.string.photo_legend_controls);
+        mPhotoLegendView.setTextColor(Color.rgb(190, 195, 212));
+        mPhotoLegendView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        mPhotoLegendView.setPadding(Math.round(2 * d), Math.round(4 * d), Math.round(2 * d), 0);
+
+        mPhotoBarView.addView(btnRow);
+        mPhotoBarView.addView(mPhotoLegendView);
+        mPhotoBarView.setVisibility(View.GONE);
+
+        RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        lp.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        lp.topMargin = Math.round(48 * d);
+        mLayout.addView(mPhotoBarView, lp);
+    }
+
+    private void updatePhotoBarVisibility(int st) {
+        boolean fc = (st & 1) != 0;
+        boolean shouldShow = fc && mPhotoLegendEnabled && !mPhotoLegendManualHidden && !mCleanScreenshotHidden
+                && (mExitOverlay == null || mExitOverlay.getVisibility() != View.VISIBLE);
+        if (!shouldShow) {
+            if (mPhotoBarView != null) mPhotoBarView.setVisibility(View.GONE);
+            return;
+        }
+        ensurePhotoBarCreated();
+        if (mPhotoBarView == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        boolean frozen = (st & 2) != 0;
+        boolean hudHidden = (st & 4) != 0;
+        int slomoIdx = (st >>> 3) & 0xF;
+        int fov = (st >>> 8) & 0xFF;
+        styleQmPill(mPhotoFreezeBtn, d, frozen);
+        styleQmPill(mPhotoHudBtn, d, hudHidden);
+        final String[] slabels = { "1.0x", "0.5x", "0.25x" };
+        mPhotoSlomoBtn.setText(slabels[slomoIdx % 3]);
+        styleQmPill(mPhotoSlomoBtn, d, slomoIdx != 0);
+        if (mPhotoFovTv != null) mPhotoFovTv.setText(fov > 0 ? (fov + "°") : "70°");
+        if (mPhotoBarView.getVisibility() != View.VISIBLE) {
+            mPhotoBarView.setVisibility(View.VISIBLE);
+            bringOverlaysToFront();
+        }
+    }
+
+    private void enterCleanScreenshotMode() {
+        if (mLayout == null || mCleanScreenshotHidden) return;
+        mCleanScreenshotHidden = true;
+        if (mPadView != null) {
+            mPreHidePadVis = mPadView.getVisibility();
+            mPadView.resetTouches();
+            mPadView.setVisibility(View.GONE);
+        }
+        if (mFpsView != null) mFpsView.setVisibility(View.GONE);
+        if (mPhotoBarView != null) mPhotoBarView.setVisibility(View.GONE);
+        if (mScreenshotCatcher == null) {
+            mScreenshotCatcher = new View(this);
+            mScreenshotCatcher.setBackgroundColor(Color.TRANSPARENT);
+            mScreenshotCatcher.setOnClickListener(v -> restoreFromCleanScreenshot());
+            RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
+                    RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
+            mLayout.addView(mScreenshotCatcher, lp);
+        }
+        mScreenshotCatcher.setVisibility(View.VISIBLE);
+        mScreenshotCatcher.bringToFront();
+        showComboToast(getString(R.string.photo_tap_restore));
+    }
+
+    private void restoreFromCleanScreenshot() {
+        if (!mCleanScreenshotHidden) return;
+        mCleanScreenshotHidden = false;
+        if (mScreenshotCatcher != null) mScreenshotCatcher.setVisibility(View.GONE);
+        if (mPadView != null) mPadView.setVisibility(mPreHidePadVis);
+        if (mFpsView != null && mHudEnabled) mFpsView.setVisibility(View.VISIBLE);
+        updatePhotoBarVisibility(safeGetPhotoModeState());
+        bringOverlaysToFront();
+    }
+
     private void exitToLauncher() {
         if (mExitingToLauncher) return;
         mExitingToLauncher = true;
@@ -1634,8 +1928,17 @@ public class Dod3Activity extends SDLActivity {
     private void bringOverlaysToFront() {
         if (mPadView != null) mPadView.bringToFront();
         if (mFpsView != null) mFpsView.bringToFront();
+        if (mPhotoBarView != null && mPhotoBarView.getVisibility() == View.VISIBLE) {
+            mPhotoBarView.bringToFront();
+        }
+        if (mComboToastView != null && mComboToastView.getVisibility() == View.VISIBLE) {
+            mComboToastView.bringToFront();
+        }
         if (mTrophyToastView != null && mTrophyToastView.getVisibility() == View.VISIBLE) {
             mTrophyToastView.bringToFront();
+        }
+        if (mScreenshotCatcher != null && mScreenshotCatcher.getVisibility() == View.VISIBLE) {
+            mScreenshotCatcher.bringToFront();
         }
         if (mPadEditToolbar != null && mPadEditToolbar.getView().getVisibility() == View.VISIBLE) {
             mPadEditToolbar.getView().bringToFront();

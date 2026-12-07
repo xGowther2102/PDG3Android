@@ -41,6 +41,8 @@
 #define DOD3_FN_APP_FREE               func_00010230 /* UE3 appFree / GMalloc::Free */
 #define DOD3_FN_CONSOLE_COMMAND        func_00321028 /* ASqex03GamePlayerController::ConsoleCommand (vt+0x128) */
 #define DOD3_FN_DEBUG_CAM_CONSOLE_CMD  func_0085B76C /* ADebugCameraController::ConsoleCommand (vt+0x128) */
+#define DOD3_FN_VIEWPORT_EXEC          func_005066F8 /* UGameViewportClient::Exec */
+#define DOD3_FN_VIEWPORT_FEXEC         func_00508708 /* UGameViewportClient::FExec::Exec thunk */
 #define DOD3_FN_EXEC_GETSTRING         func_0145E274 /* USqex03DataMessage::execGetString */
 #define DOD3_FN_EXEC_BRIDGE            func_013F43A0 /* USqex03GameOption::execUpdateDisplayParam */
 #define DOD3_FN_GMALLOC_CREATE         func_008EBD40
@@ -50,6 +52,8 @@
 #define DOD3_FN_GC_REACH_B             func_00EE75F8
 #define DOD3_FN_APP_ERRORF             func_00012538
 #define DOD3_FN_TREE_CREATE_PROXY      func_00817FD4 /* USpeedTreeComponent::CreateSceneProxy (patches/sysset.cpp) */
+#define DOD3_FN_TREE_UPDATE_WIND       func_008176F0 /* USpeedTreeComponent::UpdateWind (patches/sysset.cpp) */
+#define DOD3_FN_PARTICLE_LOD           func_0077F810 /* UParticleSystemComponent::DetermineLODLevelForLocation (patches/sysset.cpp) */
 #define DOD3_FN_CANVAS_PROJECT         func_00643480 /* UCanvas::execProject (patches/hud_aspect.cpp) */
 #define DOD3_FN_HUD_CALC_TRANSFORM     func_009DEAB8 /* ASqex03GameHUD::CalcTransformPosition (patches/hud_aspect.cpp) */
 #define DOD3_FN_SONG_JUDGE             func_0091D8F0 /* the note judge of branch D's final song (patches/song_autoplay.cpp) */
@@ -71,12 +75,20 @@
 #define DOD3_FN_PAWN_STEP              func_009533C4 /* a pawn's 1/60 s step: its move algorithms (patches/pawn_step.cpp) */
 #define DOD3_FN_PAWN_STEP_MOVE         func_00954200 /* the step's move into the frame's, times its weight */
 #define DOD3_FN_PAWN_FRAME_MOVE        func_00955740 /* a pawn's frame move, with the push away from its camera (patches/camera_push.cpp) */
+#define DOD3_FN_PROJECTILE_UPDATE      func_00A4A5F8 /* a projectile's update, with its range rule (patches/projectile_expiry.cpp) */
+#define DOD3_FN_MODE_UPDATE            func_00986C40 /* a pawn's mode update: the Intoner gauge's drain (patches/gauge_drain.cpp) */
+#define DOD3_FN_PAWN_RATE              func_00959B28 /* one of a pawn's rates (r4) */
+#define DOD3_FN_GAUGE_CHANGE           func_0095BA40 /* a pawn's gauge (r4) changed by f1 */
 #define DOD3_FN_TEXT_REVEAL            func_009FCB78 /* a text's letters uncovered, one call a frame (patches/text_reveal.cpp) */
 #define DOD3_FN_SHOOTING_CURSOR_ON     func_0096B9A8 /* ASqex03GamePawn::IsEnableShootingCursor */
 #define DOD3_FN_UBER_CREATE_PROXY      func_00306728 /* UUberPostProcessEffect::CreateSceneProxy (patches/sysset.cpp) */
 #define DOD3_FN_DOFBLOOM_CREATE_PROXY  func_001B1B64 /* UDOFAndBloomEffect::CreateSceneProxy */
 #define DOD3_FN_HUD_BLOOD_DRAW         func_009E5150 /* USqex03GameHUDBlood::Draw (patches/sysset.cpp) */
 #define DOD3_FN_HUD_DYING_UPDATE       func_009E8028 /* USqex03GameHUDDying::Update */
+#define DOD3_FN_HUD_LOCKON_DRAW        func_009E1840 /* lock-on marker projection (patches/hud_aspect.cpp) */
+#define DOD3_FN_HUD_ENEMY_GAUGE        func_009E2930 /* enemy HP bar projection (patches/hud_aspect.cpp) */
+#define DOD3_FN_HUD_INDICATOR_DRAW     func_009E5BB0 /* talk / objective indicator (patches/hud_aspect.cpp) */
+#define DOD3_FN_HUD_DAMAGE_DRAW        func_009E8490 /* damage number projection (patches/hud_aspect.cpp) */
 /* code addresses */
 #define DOD3_A_EXEC_GETSTRING    0x0145E274u
 #define DOD3_A_EXEC_BRIDGE       0x013F43A0u
@@ -89,6 +101,8 @@
 #define DOD3_A_FPS_NUMERATOR        0x008EDBCCu /* 1.0f in the frame limiter */
 #define DOD3_A_CONSOLE_COMMAND      0x00321028u
 #define DOD3_A_DEBUG_CAM_CONSOLE_CMD 0x0085B76Cu
+#define DOD3_A_VIEWPORT_EXEC        0x005066F8u
+#define DOD3_A_VIEWPORT_FEXEC       0x00508708u
 #define DOD3_A_GENGINE              0x01999164u
 #define DOD3_A_GOBJ_ASYNC_PACKAGES  0x01A0C2A0u /* GObjAsyncPackages, a TArray: data, num, max (src/patches/load_idle.cpp) */
 #define DOD3_A_RENDER_IDLE_TICK_HZ  0x01991234u /* GRenderingThreadMaxIdleTickFrequency (40.0f) */
@@ -106,6 +120,8 @@
 #define DOD3_A_GC_ERROR_FMT         0x01639D0Cu
 #define DOD3_A_SYSTEM_SETTINGS_DATA 0x01A12D8Cu /* GSystemSettings + 4 (src/patches/sysset.cpp) */
 #define DOD3_A_TREE_CREATE_PROXY    0x00817FD4u
+#define DOD3_A_TREE_UPDATE_WIND     0x008176F0u
+#define DOD3_A_PARTICLE_LOD         0x0077F810u
 #define DOD3_A_CANVAS_PROJECT       0x00643480u
 #define DOD3_A_HUD_CALC_TRANSFORM   0x009DEAB8u
 #define DOD3_A_SONG_JUDGE           0x0091D8F0u
@@ -118,6 +134,10 @@
 #define DOD3_A_DOFBLOOM_CREATE_PROXY 0x001B1B64u
 #define DOD3_A_HUD_BLOOD_DRAW       0x009E5150u
 #define DOD3_A_HUD_DYING_UPDATE     0x009E8028u
+#define DOD3_A_HUD_LOCKON_DRAW      0x009E1840u
+#define DOD3_A_HUD_ENEMY_GAUGE      0x009E2930u
+#define DOD3_A_HUD_INDICATOR_DRAW   0x009E5BB0u
+#define DOD3_A_HUD_DAMAGE_DRAW      0x009E8490u
 #define DOD3_O_HUD_DYING_ALPHA      0xB4u   /* USqex03GameHUDDying: m_fFrameColor */
 #define DOD3_O_DOF_PROXY_BLUR_NEAR  0x14u   /* FDOFPostProcessSceneProxy: MaxNearBlurAmount (MaxFar at +0x1C) */
 #define DOD3_A_ARCHIVE_ASYNC_SERIALIZE 0x00141420u
@@ -133,6 +153,10 @@
 #define DOD3_A_PAWN_STEP              0x009533C4u
 #define DOD3_A_PAWN_STEP_MOVE         0x00954200u
 #define DOD3_A_PAWN_FRAME_MOVE        0x00955740u
+#define DOD3_A_PROJECTILE_UPDATE      0x00A4A5F8u
+#define DOD3_A_MODE_UPDATE            0x00986C40u
+#define DOD3_A_PAWN_RATE              0x00959B28u
+#define DOD3_A_GAUGE_CHANGE           0x0095BA40u
 #define DOD3_A_TEXT_REVEAL            0x009FCB78u
 #define DOD3_A_PLAYER_CONTROLLER_VTABLE 0x0173ADA0u /* ASqex03GamePlayerController (patches/cheats.cpp) */
 #define DOD3_A_GAME_PC_VTABLE           0x016F1500u /* AGamePlayerController */

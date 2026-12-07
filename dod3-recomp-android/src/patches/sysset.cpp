@@ -67,6 +67,7 @@
 #include <string>
 #include <sys/stat.h>
 #include "ppu_recomp.h"
+#include "ppu_vm_page.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
 #include "cpu/ppu.h"
 #include "patches/hud_aspect.h"
@@ -314,7 +315,8 @@ const char* const kShadows[][2] = {
     { "low",  "MaxShadowResolution=256,MaxWholeSceneDominantShadowResolution=512,ShadowTexelsPerPixel=1.0,"
               "ShadowFilterQualityBias=0,MinShadowResolution=64,ShadowFadeResolution=96,"
               "PreShadowFadeResolution=48,bEnableForegroundSelfShadowing=0,"
-              "bEnableBranchingPCFShadows=0,bEnableForegroundShadowsOnWorld=0,PreShadowResolutionFactor=0.25,ShadowFilterRadius=1.0" },
+              "bEnableBranchingPCFShadows=0,bEnableForegroundShadowsOnWorld=0,PreShadowResolutionFactor=0.25,ShadowFilterRadius=1.0,"
+              "UnbuiltNumWholeSceneDynamicShadowCascades=1" },
     { "high", "MaxShadowResolution=1536,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2,"
               "MinShadowResolution=48,ShadowFadeResolution=64,PreShadowFadeResolution=12" },
     { "ultra", "MaxShadowResolution=2048,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2.5,"
@@ -494,6 +496,55 @@ void set_draw_distance(const char* v)
  * by branch, and a tree past the far bank that was not drawn is. */
 #ifdef DOD3_FN_TREE_CREATE_PROXY
 std::atomic<float> s_tree_lod{ 1.0f };   /* DOD3_TREE_LOD */
+std::atomic<bool> s_skip_tree_wind{ false };   /* DOD3_TREE_WIND=0 (auto in low/low-ram profiles) */
+std::atomic<int> s_particle_lod_bias{ 0 };     /* DOD3_PARTICLE_LOD_BIAS / low/low-ram */
+
+#ifdef DOD3_FN_PARTICLE_LOD
+inline bool particle_page_readable(uint32_t addr, uint32_t size)
+{
+    if (!addr || !size || addr + size < addr) return false;
+    const uint32_t p0 = addr >> 16, p1 = (addr + size - 1u) >> 16;
+    for (uint32_t p = p0; p <= p1; p++) {
+        if (!(__atomic_load_n(&g_ppu_vm_page[p], __ATOMIC_RELAXED) & PPU_VM_PAGE_RD)) return false;
+    }
+    return true;
+}
+
+void hook_particle_lod(ppu_context* ctx)
+{
+    const uint32_t comp = (uint32_t)ctx->gpr[3];
+    DOD3_FN_PARTICLE_LOD(ctx);
+    dod3_drain(ctx);
+    const int bias = s_particle_lod_bias.load(std::memory_order_relaxed);
+    if (bias <= 0 || !comp || (comp & 3u) || !particle_page_readable(comp + 0x1D8u, 4u)) return;
+    const uint32_t tmpl = vm_read32(comp + 0x1D8u);
+    if (!tmpl || (tmpl & 3u) || !particle_page_readable(tmpl + 0x7Cu, 4u)) return;
+    const uint32_t num_lods = vm_read32(tmpl + 0x7Cu);
+    if (num_lods <= 1u || num_lods > 16u) return;
+    const int32_t lod = (int32_t)ctx->gpr[3];
+    if (lod >= 0 && lod < (int32_t)num_lods - 1) {
+        int32_t biased = lod + bias;
+        if (biased >= (int32_t)num_lods) biased = (int32_t)num_lods - 1;
+        ctx->gpr[3] = (uint64_t)(uint32_t)biased;
+    }
+}
+#endif
+
+#ifdef DOD3_FN_TREE_UPDATE_WIND
+void hook_tree_update_wind(ppu_context* ctx)
+{
+    if (s_skip_tree_wind.load(std::memory_order_relaxed)) {
+        static bool said;
+        if (!said) {
+            said = true;
+            fprintf(stderr, "[sysset] SpeedTree UpdateWind skipped\n");
+        }
+        return;
+    }
+    DOD3_FN_TREE_UPDATE_WIND(ctx);
+    dod3_drain(ctx);
+}
+#endif
 
 void hook_tree_create_proxy(ppu_context* ctx)
 {
@@ -562,14 +613,53 @@ void apply_player_settings()
     if (const char* v = getenv("DOD3_PARTICLES"); v && *v) {
         if (!strcasecmp(v, "low")) {
             apply_list("ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,LensFlares=0,bAllowLightShafts=0,DynamicDecals=0,UnbatchedDecals=0,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
+            s_particle_lod_bias.store(1, std::memory_order_relaxed);
         } else if (!strcasecmp(v, "medium")) {
             apply_list("ParticleLODBias=1,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
         }
     }
     if (const char* v = getenv("DOD3_LOW_QUALITY"); v && *v && !off(v)) {
         apply_list("DetailMode=0,StaticDecals=0,DecalCullDistanceScale=0.5,FogVolumes=0,SkeletalMeshLODBias=1,bAllowHighQualityMaterials=0,CompositeDynamicLights=1,SHSecondaryLighting=0,AmbientOcclusion=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0", ',');
+#ifdef DOD3_FN_TREE_UPDATE_WIND
+        s_skip_tree_wind.store(true, std::memory_order_relaxed);
+#endif
         for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "Character", "Effects" })
             add_tex_lod_bias(g, 1);
+    }
+    const char* tq = getenv("DOD3_TEX_QUALITY");
+    int tq_bias = 0;
+    if (tq && *tq) {
+        if (!strcasecmp(tq, "medium") || !strcmp(tq, "1")) tq_bias = 1;
+        else if (!strcasecmp(tq, "low") || !strcmp(tq, "2")) tq_bias = 2;
+    }
+    if (tq_bias > 0) {
+        for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "CharacterNormalMap",
+                               "CharacterSpecular", "WeaponNormalMap", "WeaponSpecular", "Effects", "Lightmap" })
+            add_tex_lod_bias(g, tq_bias);
+        if (tq_bias >= 2) add_tex_lod_bias("Character", 1);
+    }
+    if (const char* v = getenv("DOD3_LOW_RAM"); v && *v && !off(v)) {
+        apply_list("SpeedTreeLeaves=0,SpeedTreeFronds=0,NumFracturedPartsScale=0.25,FractureCullDistanceScale=0.35,DetailMode=0,StaticDecals=0,DynamicDecals=0,UnbatchedDecals=0,DecalCullDistanceScale=0.35,FogVolumes=0,SkeletalMeshLODBias=1,ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,bAllowHighQualityMaterials=0,LensFlares=0,bAllowLightShafts=0,CompositeDynamicLights=1,AmbientOcclusion=0,SHSecondaryLighting=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0,UnbuiltNumWholeSceneDynamicShadowCascades=1,bAllowWholeSceneDominantShadows=0,DirectionalLightmaps=0,Bloom=0,MaxAnisotropy=1,bAllowFracturedDamage=0", ',');
+        s_particle_lod_bias.store(1, std::memory_order_relaxed);
+#ifdef DOD3_FN_TREE_UPDATE_WIND
+        s_skip_tree_wind.store(true, std::memory_order_relaxed);
+#endif
+        if (!getenv("DOD3_SCREEN_BLOOD")) set_screen_blood("0");
+        if (tq_bias == 0) {
+            for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "CharacterNormalMap",
+                                   "CharacterSpecular", "WeaponNormalMap", "WeaponSpecular", "Effects", "Lightmap" })
+                add_tex_lod_bias(g, 1);
+        }
+        fprintf(stderr, "[sysset] 6GB / low-end profile active\n");
+    }
+#ifdef DOD3_FN_TREE_UPDATE_WIND
+    if (const char* w = getenv("DOD3_TREE_WIND"); w && *w) {
+        s_skip_tree_wind.store(off(w), std::memory_order_relaxed);
+    }
+#endif
+    if (const char* pb = getenv("DOD3_PARTICLE_LOD_BIAS"); pb && *pb) {
+        const int v = atoi(pb);
+        s_particle_lod_bias.store(v >= 0 && v <= 4 ? v : 0, std::memory_order_relaxed);
     }
 }
 
@@ -653,6 +743,12 @@ void dod3_sysset_install()
 {
 #ifdef DOD3_FN_TREE_CREATE_PROXY
     ppu_register_function(DOD3_A_TREE_CREATE_PROXY, hook_tree_create_proxy);
+#endif
+#ifdef DOD3_FN_TREE_UPDATE_WIND
+    ppu_register_function(DOD3_A_TREE_UPDATE_WIND, hook_tree_update_wind);
+#endif
+#ifdef DOD3_FN_PARTICLE_LOD
+    ppu_register_function(DOD3_A_PARTICLE_LOD, hook_particle_lod);
 #endif
 #ifdef DOD3_FN_SET_MOTION_BLUR
     ppu_register_function(DOD3_A_SET_MOTION_BLUR, hook_set_motion_blur);

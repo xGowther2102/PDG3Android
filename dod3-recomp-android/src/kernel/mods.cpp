@@ -177,7 +177,14 @@ void hook(char* path, size_t cap)
 
 /* With the DLC chapters' Japanese voices installed (and the voice pack they
  * join), bridge 18 keeps the chapters in Japanese. */
-bool dod3_dlc_jpvoice() { return s_jpvoice; }
+bool dod3_dlc_jpvoice()
+{
+#ifdef __ANDROID__
+    return s_jpvoice || dod3_android_vfs_undub_active();
+#else
+    return s_jpvoice;
+#endif
+}
 
 /* The language of the Settings pages (src/ui/settings_menu.cpp): "fr" with
  * the game in French (DOD3_LANGUAGE; a translation mod's text is English-named

@@ -14,6 +14,7 @@ dod3-recomp-android/spu/
 dod3-recomp-android/out/
 dod3-recomp-android/dist/
 dod3-recomp-android/deps/
+dod3-recomp-android/decomp/
 dod3-recomp-android/.venv/
 dod3-recomp-android/third_party_android/
 dod3-recomp-android/android/.gradle/
@@ -64,6 +65,8 @@ dod3.prev.log
 
 # Notas privadas, estudios de ingeniería inversa y capturas internas (no subir)
 capturas_nosubir/
+docs/RE_*.md
+docs/*_AUDIT.md
 dod3-recomp-android/docs/REVERSE_ENGINEERING_NOTES.md
 *REVERSE_ENGINEERING*.md
 *_NOTES.md

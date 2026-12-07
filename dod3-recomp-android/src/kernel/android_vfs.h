@@ -18,6 +18,9 @@ bool dod3_android_vfs_init(const char* base_dir);
 /* True if the Spanish translation mod packages are currently mounted & active. */
 bool dod3_android_vfs_spanish_active(void);
 
+/* True if the JP DLC Undub (ADDSCENARIO00000..5 + base JPV) is mounted & active. */
+bool dod3_android_vfs_undub_active(void);
+
 /* Path to the cached decrypted EBOOT_101.ELF (empty string if not ready). */
 const char* dod3_android_vfs_eboot_path(void);
 

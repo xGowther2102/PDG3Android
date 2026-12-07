@@ -161,6 +161,7 @@ static int s_cur_vp_valid;
 static VkViewport s_cur_vp;
 static VkRect2D s_cur_sc;
 static u32 s_cur_stencil;
+static float s_cur_db_min, s_cur_db_max;
 
 static void render_end(void)
 {
@@ -867,6 +868,14 @@ static void eng_encode_draw(const EngRecord* r)
         vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_AND_BACK, r->stencil_ref);
         s_cur_stencil = r->stencil_ref;
     }
+    if (s_has_depth_bounds && (!s_cur_vp_valid || r->depth_bounds_min != s_cur_db_min || r->depth_bounds_max != s_cur_db_max)) {
+        float mn = r->depth_bounds_min, mx = r->depth_bounds_max;
+        if (!(mn >= 0.0f)) mn = 0.0f; else if (mn > 1.0f) mn = 1.0f;
+        if (!(mx >= 0.0f)) mx = 0.0f; else if (mx > 1.0f) mx = 1.0f;
+        vkCmdSetDepthBounds(s_cmd, mn, mx);
+        s_cur_db_min = r->depth_bounds_min;
+        s_cur_db_max = r->depth_bounds_max;
+    }
     s_cur_vp_valid = 1;
 
     const VkDescriptorSet set = eng_set(&d);
@@ -1394,7 +1403,18 @@ static void eng_pso_cache_save(int force)
     size_t sz = 0;
     void* buf = NULL;
     VkResult cache_r = VK_ERROR_INITIALIZATION_FAILED;
+#ifdef __ANDROID__
+    if (!force) {
+        if (!TryAcquireSRWLockExclusive(&s_pipe_lock)) {
+            __atomic_store_n(&s_pso_save_busy, 0, __ATOMIC_RELEASE);
+            return;
+        }
+    } else {
+        AcquireSRWLockExclusive(&s_pipe_lock);
+    }
+#else
     AcquireSRWLockExclusive(&s_pipe_lock);
+#endif
     if (vkGetPipelineCacheData(s_dev, s_pso_cache, &sz, NULL) == VK_SUCCESS && sz > 0) {
         buf = malloc(sz);
         if (buf) {
@@ -1772,10 +1792,42 @@ static void eng_submit(u32 present_surface, int wait)
                         eng_present_pass(s_present_hdr_pso, shown, ho);
                         shown = ho;
                     }
-                } else if (s_area_pso && vw <= 16384 && vh <= 16384 &&
-                    (src->w > vw + vw / 4 || src->h > vh + vh / 4)) {
-                    const u32 ar2 = eng_present_target(&s_area_obj, vw, vh);
-                    if (ar2) { eng_present_pass(s_area_pso, shown, ar2); shown = ar2; }
+                } else if (vw <= 16384 && vh <= 16384) {
+                    const int fsr_m = rsx_fsr_mode();
+                    {
+                        static int s_fsr_logged_m = -1;
+                        static u32 s_fsr_logged_sw, s_fsr_logged_sh, s_fsr_logged_dw, s_fsr_logged_dh;
+                        if (fsr_m > 0 && (fsr_m != s_fsr_logged_m || src->w != s_fsr_logged_sw ||
+                                          src->h != s_fsr_logged_sh || vw != s_fsr_logged_dw || vh != s_fsr_logged_dh)) {
+                            fprintf(stderr, "[rsx engine/vulkan] FSR 1.0 active: mode=%d (%s) %ux%u -> %ux%u (sharp=%.2f)\n",
+                                    fsr_m, (fsr_m == 1 && (src->w < vw || src->h < vh)) ? "EASU+RCAS" : "RCAS",
+                                    src->w, src->h, vw, vh, rsx_fsr_sharpness());
+                            s_fsr_logged_m = fsr_m;
+                            s_fsr_logged_sw = src->w; s_fsr_logged_sh = src->h;
+                            s_fsr_logged_dw = vw; s_fsr_logged_dh = vh;
+                        }
+                    }
+                    if (s_area_pso && (src->w > vw + vw / 4 || src->h > vh + vh / 4)) {
+                        const u32 ar2 = eng_present_target(&s_area_obj, vw, vh);
+                        if (ar2) { eng_present_pass(s_area_pso, shown, ar2); shown = ar2; }
+                    } else if (fsr_m == 1 && s_fsr_easu_pso && (src->w < vw || src->h < vh)) {
+                        const u32 easu = eng_present_target(&s_fsr_easu_obj, vw, vh);
+                        if (easu) { eng_present_pass(s_fsr_easu_pso, shown, easu); shown = easu; }
+                    }
+                    if (fsr_m > 0 && s_fsr_rcas_pso) {
+                        EngObj* cur = eng_owner(shown);
+                        if (cur && cur->w <= 16384 && cur->h <= 16384) {
+                            const u32 rcas_t = eng_present_target(&s_fsr_rcas_obj, cur->w, cur->h);
+                            if (rcas_t) {
+                                const float sharp = rsx_fsr_sharpness();
+                                const float stops = (1.0f - sharp) * 2.0f;
+                                const float k[8] = { exp2f(-stops), 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                                eng_helper_constants(k, 8);
+                                eng_present_pass(s_fsr_rcas_pso, shown, rcas_t);
+                                shown = rcas_t;
+                            }
+                        }
+                    }
                 }
                 if (s_pretransform_on && eng_swap_pso(s_swap_fmt) && s_swap_view[img_index]) {
                     eng_swap_present_pass(shown, img_index, lvp, lrect, part);
@@ -2113,7 +2165,7 @@ static void eng_present(void* user, u32 surface)
 static int eng_init(void* user, u32 width, u32 height) { (void)user; (void)width; (void)height; return s_dev ? 0 : -1; }
 static void eng_shutdown(void* user);
 
-static const rsx_draw_backend s_engine_backend = {
+static rsx_draw_backend s_engine_backend = {
     .user                 = NULL,
     .init                 = eng_init,
     .shutdown             = eng_shutdown,
@@ -2656,8 +2708,12 @@ static int eng_init_device_once(int try_custom)
 #endif
     s_has_bc            = f2.features.textureCompressionBC ? 1 : 0;
     s_has_mirror_clamp  = (is_v12 && f12.samplerMirrorClampToEdge) ? 1 : 0;
-    fprintf(stderr, "[rsx engine/vulkan] caps: bc=%d dyn_render=%d timeline=%d dyn_topo=%d mirror_clamp=%d depth=%d\n",
-            s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp,
+    {
+        const char* db = getenv("RSX_VK_DEPTH_BOUNDS");
+        s_has_depth_bounds = (f2.features.depthBounds && !(db && db[0] == '0')) ? 1 : 0;
+    }
+    fprintf(stderr, "[rsx engine/vulkan] caps: bc=%d dyn_render=%d timeline=%d dyn_topo=%d mirror_clamp=%d depth_bounds=%d depth=%d\n",
+            s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds,
             s_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? 24 : 32);
     VkPhysicalDeviceVulkan13Features e13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkPhysicalDeviceVulkan12Features e12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
@@ -2696,6 +2752,7 @@ static int eng_init_device_once(int try_custom)
         s_has_r16g16_unorm = (fp16.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? 1 : 0;
     }
     e2.features.samplerAnisotropy = f2.features.samplerAnisotropy;
+    e2.features.depthBounds = s_has_depth_bounds ? VK_TRUE : VK_FALSE;
     s_has_aniso = f2.features.samplerAnisotropy ? 1 : 0;
     const float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -2709,6 +2766,10 @@ static int eng_init_device_once(int try_custom)
     VK_DEVICE_FNS(VK_LOAD_D)
 #undef VK_LOAD_D
     if (s_has_timeline && (!vkWaitSemaphores || !vkGetSemaphoreCounterValue)) s_has_timeline = 0;
+    if (s_has_depth_bounds && !vkCmdSetDepthBounds) s_has_depth_bounds = 0;
+    s_engine_backend.set_depth_bounds = s_has_depth_bounds ? eng_set_depth_bounds : NULL;
+    s_pending.depth_bounds_min = 0.0f;
+    s_pending.depth_bounds_max = 1.0f;
     vkGetDeviceQueue(s_dev, s_qfam, 0, &s_queue);
     eng_pso_cache_init();
 
@@ -2882,6 +2943,12 @@ static int eng_init_device_once(int try_custom)
           }
           free(t);
       } }
+    s_fsr_easu_pso = eng_helper_pso(eng_module(kPresentFsrEasuHLSL, RSX_SPV_STAGE_FRAGMENT, "present fsr easu"),
+                                    VK_FORMAT_R8G8B8A8_UNORM);
+    s_fsr_rcas_pso = eng_helper_pso(eng_module(kPresentFsrRcasHLSL, RSX_SPV_STAGE_FRAGMENT, "present fsr rcas"),
+                                    VK_FORMAT_R8G8B8A8_UNORM);
+    fprintf(stderr, "[rsx engine/vulkan] FSR 1.0 pipelines: easu=%s rcas=%s\n",
+            s_fsr_easu_pso ? "ready" : "FAILED", s_fsr_rcas_pso ? "ready" : "FAILED");
     /* RSX_HDR's present pass (kPresentHdrHLSL): its entry renamed main, its
      * sampler at s0 and its constants at b1, the fragment stage's buffer. Its
      * pipeline is made for the swap chain's format (eng_hdr_pso). */
@@ -2992,6 +3059,8 @@ static void eng_release_device_inner(int destroy_window)
             if (s_linear_sampler) { vkDestroySampler(s_dev, s_linear_sampler, NULL); s_linear_sampler = VK_NULL_HANDLE; }
             if (s_fxaa_pso) { vkDestroyPipeline(s_dev, s_fxaa_pso, NULL); s_fxaa_pso = VK_NULL_HANDLE; }
             if (s_area_pso) { vkDestroyPipeline(s_dev, s_area_pso, NULL); s_area_pso = VK_NULL_HANDLE; }
+            if (s_fsr_easu_pso) { vkDestroyPipeline(s_dev, s_fsr_easu_pso, NULL); s_fsr_easu_pso = VK_NULL_HANDLE; }
+            if (s_fsr_rcas_pso) { vkDestroyPipeline(s_dev, s_fsr_rcas_pso, NULL); s_fsr_rcas_pso = VK_NULL_HANDLE; }
             if (s_present_hdr_pso) { vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL); s_present_hdr_pso = VK_NULL_HANDLE; }
             s_present_hdr_ps = VK_NULL_HANDLE;
             if (s_swap_pso) { vkDestroyPipeline(s_dev, s_swap_pso, NULL); s_swap_pso = VK_NULL_HANDLE; }
@@ -3045,6 +3114,7 @@ static void eng_release_device_inner(int destroy_window)
     s_cmd = VK_NULL_HANDLE;
     s_null_tex = 0; s_null_cube = 0; s_plane_obj = 0; s_plane_surface = 0;
     s_aa_obj = 0; s_area_obj = 0; s_hdr_obj = 0;
+    s_fsr_easu_obj = 0; s_fsr_rcas_obj = 0;
     s_ready = 0;
     rsx_hdr_display_release();
     if (destroy_window) {

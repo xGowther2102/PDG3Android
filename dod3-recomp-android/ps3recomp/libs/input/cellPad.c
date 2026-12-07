@@ -118,6 +118,12 @@ typedef struct {
 
 static int           s_pad_initialized = 0;
 static u32           s_max_connect = 0;
+
+/* Optional host input filter invoked on port 0 for each fresh poll packet
+ * right before pressure derivation and big-endian guest serialization. */
+typedef void (*cell_pad_filter_fn)(u32 port_no, u16* digital1, u16* digital2);
+static cell_pad_filter_fn s_pad_filter = NULL;
+void cell_pad_set_filter(cell_pad_filter_fn fn) { s_pad_filter = fn; }
 static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
 static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
 /* Per-port "a report has arrived since your last read" flag; see cellPadGetData. */
@@ -1615,6 +1621,12 @@ skip_inject: ;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
+
+    if (port_no == 0 && data->len > 0 && s_pad_filter) {
+        s_pad_filter(port_no,
+                     &data->button[CELL_PAD_BTN_OFFSET_DIGITAL1],
+                     &data->button[CELL_PAD_BTN_OFFSET_DIGITAL2]);
+    }
 
     /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
     if (setting & CELL_PAD_SETTING_PRESS_ON) {

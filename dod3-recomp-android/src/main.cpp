@@ -119,7 +119,13 @@ static std::vector<std::pair<std::string, std::string>> s_opt_q;
 #endif
 void dod3_dragon_cursor_install();  /* src/patches/dragon_cursor.cpp */
 void dod3_pawn_step_install();      /* src/patches/pawn_step.cpp */
+void dod3_projectile_expiry_install(); /* src/patches/projectile_expiry.cpp */
+void dod3_gauge_drain_install();    /* src/patches/gauge_drain.cpp */
 void dod3_camera_push_install();    /* src/patches/camera_push.cpp */
+#ifdef DOD3_DECOMP
+void dod3_decomp_init();
+void dod3_decomp_ab(int on);
+#endif
 void dod3_text_reveal_install();    /* src/patches/text_reveal.cpp */
 void dod3_archive_native_install(); /* src/patches/archive_native.cpp */
 void dod3_dlc_prepare();            /* src/kernel/dlc.cpp: the installed DLC's file lists */
@@ -784,6 +790,7 @@ static void pgo_write(void) {}
  * window's close button takes, from the frame loop, once no save is being
  * written. */
 extern "C" int ps3_savedata_busy(void);   /* libs/system/cellSaveData.c */
+extern "C" void cell_pad_set_filter(void (*fn)(uint32_t, uint16_t*, uint16_t*));   /* libs/input/cellPad.c */
 
 #ifdef __ANDROID__
 static void drain_runtime_options()
@@ -827,8 +834,44 @@ static std::mutex s_console_mu;
 static std::vector<std::string> s_console_q;
 static std::atomic<bool> s_console_pending{ false };
 static std::atomic<bool> s_freecam_active{ false };
+static std::atomic<bool> s_photo_frozen{ false };
+static std::atomic<bool> s_photo_hud_hidden{ false };
+static std::atomic<int>  s_photo_slomo_idx{ 0 };   /* 0=1.0x, 1=0.5x, 2=0.25x */
+static std::atomic<int>  s_photo_fov{ 70 };
+static std::atomic<int>  s_legend_toggle_seq{ 0 };
+static std::atomic<bool> s_pad_combos_on{ true };
 static std::string s_console_last_out;
+static std::mutex s_toast_mu;
+static std::string s_combo_toast;
 extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+
+static void push_combo_toast(const char* msg)
+{
+    if (!msg || !*msg) return;
+    std::lock_guard<std::mutex> lk(s_toast_mu);
+    s_combo_toast = msg;
+}
+
+static void queue_console_cmd(const std::string& cmd)
+{
+    if (cmd.empty()) return;
+    std::lock_guard<std::mutex> lk(s_console_mu);
+    s_console_q.push_back(cmd);
+    s_console_pending.store(true, std::memory_order_release);
+}
+
+static bool ci_starts_with(const std::string& s, const char* prefix)
+{
+    size_t i = 0;
+    for (; prefix[i]; i++) {
+        if (i >= s.size()) return false;
+        char a = s[i], b = prefix[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
+        if (a != b) return false;
+    }
+    return i == s.size() || s[i] == ' ' || s[i] == '\t';
+}
 
 static inline void dod3_drain_trampoline(ppu_context* ctx)
 {
@@ -850,40 +893,53 @@ static bool vm_page_readable(uint32_t addr, uint32_t size)
     return true;
 }
 
-static uint32_t find_active_player_controller(bool* out_is_freecam = nullptr)
+static uint32_t find_active_player_controller(bool* out_is_freecam = nullptr, uint32_t* out_orig_pc = nullptr)
 {
     if (out_is_freecam) *out_is_freecam = false;
+    if (out_orig_pc) *out_orig_pc = 0;
 #ifdef DOD3_A_CONSOLE_COMMAND
     if (!vm_page_readable(DOD3_A_GOBJOBJECTS, 8)) return 0;
     const uint32_t objs = vm_read32(DOD3_A_GOBJOBJECTS);
     const uint32_t nobj = vm_read32(DOD3_A_GOBJOBJECTS + 4u);
     if (!objs || !nobj || nobj > 500000u) return 0;
-    uint32_t fallback_pc = 0;
+    uint32_t active_pc = 0;
+    uint32_t orig_pc = 0;
+    static uint32_t s_last_live_pc = 0;
     for (uint32_t i = 0; i < nobj; i++) {
         const uint32_t slot_ea = objs + i * 4u;
         if (!vm_page_readable(slot_ea, 4)) break;
         const uint32_t obj = vm_read32(slot_ea);
         if (!obj || (obj & 3u) || !vm_page_readable(obj, 0x350u)) continue;
-        if (!vm_read32(obj + 0x34Cu)) continue;   /* APlayerController::Player != NULL */
         const uint32_t vt = vm_read32(obj);
+        if (vt == DOD3_A_PLAYER_CONTROLLER_VTABLE) {
+            if (obj == s_last_live_pc ||
+                (vm_page_readable(obj + 0x1CCu, 4) && vm_read32(obj + 0x1CCu) != 0) ||
+                vm_read32(obj + 0x34Cu) != 0) {
+                orig_pc = obj;
+            }
+        }
+        if (!vm_read32(obj + 0x34Cu)) continue;   /* APlayerController::Player != NULL */
         if (vt == DOD3_A_DEBUG_CAMERA_VTABLE) {
             if (out_is_freecam) *out_is_freecam = true;
-            return obj;
-        }
-        if (vt == DOD3_A_PLAYER_CONTROLLER_VTABLE || vt == DOD3_A_GAME_PC_VTABLE || vt == DOD3_A_BASE_PC_VTABLE) {
-            fallback_pc = obj;
+            active_pc = obj;
             continue;
         }
-        if (!fallback_pc && vt && !(vt & 3u) && vm_page_readable(vt + 0x128u, 4)) {
+        if (vt == DOD3_A_PLAYER_CONTROLLER_VTABLE || vt == DOD3_A_GAME_PC_VTABLE || vt == DOD3_A_BASE_PC_VTABLE) {
+            if (vt == DOD3_A_PLAYER_CONTROLLER_VTABLE) s_last_live_pc = obj;
+            if (!active_pc) active_pc = obj;
+            continue;
+        }
+        if (!active_pc && vt && !(vt & 3u) && vm_page_readable(vt + 0x128u, 4)) {
             const uint32_t opd = vm_read32(vt + 0x128u);
             const uint32_t fn = (opd && !(opd & 3u) && vm_page_readable(opd, 4)) ? vm_read32(opd) : 0;
             if (fn == DOD3_A_CONSOLE_COMMAND || fn == DOD3_A_DEBUG_CAM_CONSOLE_CMD) {
                 if (fn == DOD3_A_DEBUG_CAM_CONSOLE_CMD && out_is_freecam) *out_is_freecam = true;
-                fallback_pc = obj;
+                active_pc = obj;
             }
         }
     }
-    if (fallback_pc) return fallback_pc;
+    if (out_orig_pc) *out_orig_pc = orig_pc;
+    if (active_pc) return active_pc;
 #endif
     return 0;
 }
@@ -893,6 +949,216 @@ static void refresh_freecam_state()
     bool fc = false;
     find_active_player_controller(&fc);
     s_freecam_active.store(fc, std::memory_order_relaxed);
+}
+
+static void dod3_clamp_physics_substeps()
+{
+    static int s_cap = -2;
+    if (s_cap == -2) {
+        const char* e = getenv("DOD3_PHYSICS_SUBSTEPS");
+        if (e && *e) {
+            int v = atoi(e);
+            s_cap = (v >= 1 && v <= 5) ? v : 0;   /* 0 disables override */
+        } else {
+            s_cap = 2;   /* default Android clamp prevents <30 FPS physics spiral-of-death */
+        }
+    }
+    if (s_cap <= 0) return;
+    static unsigned s_tick = 0;
+    if ((s_tick++ % 30u) != 0u) return;
+    if (!vm_page_readable(DOD3_A_GWORLD, 4)) return;
+    const uint32_t gw = vm_read32(DOD3_A_GWORLD);
+    if (!gw || (gw & 3u) || !vm_page_readable(gw + 0x50u, 4)) return;
+    const uint32_t lvl = vm_read32(gw + 0x50u);
+    if (!lvl || (lvl & 3u) || !vm_page_readable(lvl + 0x3Cu, 8)) return;
+    const uint32_t actors = vm_read32(lvl + 0x3Cu);
+    const uint32_t nact = vm_read32(lvl + 0x40u);
+    if (!actors || (actors & 3u) || nact == 0 || !vm_page_readable(actors, 4)) return;
+    const uint32_t wi = vm_read32(actors);
+    if (!wi || (wi & 3u) || !vm_page_readable(wi + 0x570u, 8)) return;
+    const int32_t cur = (int32_t)vm_read32(wi + 0x574u);
+    if (cur > s_cap && cur <= 16) {
+        vm_write32(wi + 0x574u, (uint32_t)s_cap);
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            fprintf(stderr, "[perf] AWorldInfo.MaxPhysicsSubsteps clamped: %d -> %d\n", cur, s_cap);
+        }
+    }
+}
+
+static bool is_orig_pc_cheat_cmd(const std::string& raw)
+{
+    return ci_starts_with(raw, "PlayersOnly") ||
+           ci_starts_with(raw, "Slomo") ||
+           ci_starts_with(raw, "TeleportPawnToCamera") ||
+           ci_starts_with(raw, "FOV") ||
+           ci_starts_with(raw, "God") ||
+           ci_starts_with(raw, "Ghost") ||
+           ci_starts_with(raw, "Fly") ||
+           ci_starts_with(raw, "Walk") ||
+           ci_starts_with(raw, "KillPawns") ||
+           ci_starts_with(raw, "Sqex03_DebugDrawHUD") ||
+           ci_starts_with(raw, "ToggleDebugCamera");
+}
+
+static void run_photo_action(int action)
+{
+    char buf[64];
+    switch (action) {
+    case 0:   /* Toggle FreeCam */
+        queue_console_cmd("ToggleDebugCamera 0");
+        push_combo_toast(s_freecam_active.load(std::memory_order_relaxed) ? "FreeCam OFF" : "FreeCam ON");
+        break;
+    case 1: { /* Toggle Freeze World (PlayersOnly) */
+        const bool next = !s_photo_frozen.load(std::memory_order_relaxed);
+        s_photo_frozen.store(next, std::memory_order_relaxed);
+        queue_console_cmd("PlayersOnly");
+        push_combo_toast(next ? "World Frozen" : "World Unfrozen");
+        break;
+    }
+    case 2: { /* Toggle Hide HUD (keeps Pause usable) */
+        const bool next = !s_photo_hud_hidden.load(std::memory_order_relaxed);
+        s_photo_hud_hidden.store(next, std::memory_order_relaxed);
+        queue_console_cmd("Sqex03_DebugDrawHUD");
+        push_combo_toast(next ? "HUD Hidden" : "HUD Shown");
+        break;
+    }
+    case 3: { /* Cycle Slow-Mo */
+        static const char* const kSlomoCmds[] = { "Slomo 1.0", "Slomo 0.5", "Slomo 0.25" };
+        static const char* const kSlomoLbls[] = { "Speed 1.0x", "Slow-Mo 0.5x", "Slow-Mo 0.25x" };
+        int idx = (s_photo_slomo_idx.load(std::memory_order_relaxed) + 1) % 3;
+        s_photo_slomo_idx.store(idx, std::memory_order_relaxed);
+        queue_console_cmd(kSlomoCmds[idx]);
+        push_combo_toast(kSlomoLbls[idx]);
+        break;
+    }
+    case 4: { /* FOV -5 (zoom in) */
+        int f = s_photo_fov.load(std::memory_order_relaxed) - 5;
+        if (f < 30) f = 30;
+        s_photo_fov.store(f, std::memory_order_relaxed);
+        snprintf(buf, sizeof buf, "FOV %d", f);
+        queue_console_cmd(buf);
+        snprintf(buf, sizeof buf, "FOV %d deg", f);
+        push_combo_toast(buf);
+        break;
+    }
+    case 5: { /* FOV +5 (zoom out) */
+        int f = s_photo_fov.load(std::memory_order_relaxed) + 5;
+        if (f > 110) f = 110;
+        s_photo_fov.store(f, std::memory_order_relaxed);
+        snprintf(buf, sizeof buf, "FOV %d", f);
+        queue_console_cmd(buf);
+        snprintf(buf, sizeof buf, "FOV %d deg", f);
+        push_combo_toast(buf);
+        break;
+    }
+    case 6:   /* FOV reset */
+        s_photo_fov.store(70, std::memory_order_relaxed);
+        queue_console_cmd("FOV 0");
+        push_combo_toast("FOV Default");
+        break;
+    case 7:   /* Teleport Zero to camera (keep FreeCam active) */
+        queue_console_cmd("TeleportPawnToCamera 0");
+        push_combo_toast("Teleported to Camera");
+        break;
+    case 8: { /* 1-shot Photo Mode combo: Freeze + Hide HUD + FreeCam */
+        const bool fc = s_freecam_active.load(std::memory_order_relaxed);
+        if (!fc) {
+            if (!s_photo_frozen.exchange(true, std::memory_order_relaxed)) queue_console_cmd("PlayersOnly");
+            if (!s_photo_hud_hidden.exchange(true, std::memory_order_relaxed)) queue_console_cmd("Sqex03_DebugDrawHUD");
+            queue_console_cmd("ToggleDebugCamera 0");
+            push_combo_toast("Photo Mode ON");
+        } else {
+            queue_console_cmd("ToggleDebugCamera 0");
+            if (s_photo_frozen.exchange(false, std::memory_order_relaxed)) queue_console_cmd("PlayersOnly");
+            if (s_photo_hud_hidden.exchange(false, std::memory_order_relaxed)) queue_console_cmd("Sqex03_DebugDrawHUD");
+            push_combo_toast("Photo Mode OFF");
+        }
+        break;
+    }
+    case 9:   /* Reset all Photo-Mode states */
+        if (s_freecam_active.load(std::memory_order_relaxed)) queue_console_cmd("ToggleDebugCamera 0");
+        if (s_photo_frozen.exchange(false, std::memory_order_relaxed)) queue_console_cmd("PlayersOnly");
+        if (s_photo_hud_hidden.exchange(false, std::memory_order_relaxed)) queue_console_cmd("Sqex03_DebugDrawHUD");
+        if (s_photo_slomo_idx.exchange(0, std::memory_order_relaxed) != 0) queue_console_cmd("Slomo 1.0");
+        if (s_photo_fov.exchange(70, std::memory_order_relaxed) != 70) queue_console_cmd("FOV 0");
+        push_combo_toast("Photo Mode Reset");
+        break;
+    default: break;
+    }
+}
+
+/* PS3 cellPad DIGITAL1 / DIGITAL2 bitmasks */
+static void dod3_pad_combo_filter(uint32_t port_no, uint16_t* d1, uint16_t* d2)
+{
+    if (port_no != 0 || !s_pad_combos_on.load(std::memory_order_relaxed)) return;
+    const uint16_t cur1 = *d1;
+    const uint16_t cur2 = *d2;
+    const uint64_t now = dod3_now_us();
+
+    constexpr uint16_t kSel = 0x01u, kL3 = 0x02u, kR3 = 0x04u, kStart = 0x08u;
+    constexpr uint16_t kUp = 0x10u, kRight = 0x20u, kDown = 0x40u, kLeft = 0x80u;
+    constexpr uint16_t kR1 = 0x08u, kTri = 0x10u, kCross = 0x40u, kSq = 0x80u;
+
+    static bool s_sel_held = false;
+    static bool s_sel_used = false;
+    static uint64_t s_sel_down_us = 0;
+    static uint64_t s_sel_pulse_until_us = 0;
+    static uint16_t s_prev1 = 0, s_prev2 = 0;
+    static uint16_t s_sup1 = 0, s_sup2 = 0;
+
+    const uint16_t rise1 = (uint16_t)(cur1 & ~s_prev1);
+    const uint16_t rise2 = (uint16_t)(cur2 & ~s_prev2);
+    s_prev1 = cur1;
+    s_prev2 = cur2;
+
+    s_sup1 &= cur1;
+    s_sup2 &= cur2;
+
+    const bool sel_now = (cur1 & kSel) != 0;
+    if (sel_now && !s_sel_held) {
+        s_sel_held = true;
+        s_sel_used = false;
+        s_sel_down_us = now;
+    } else if (!sel_now && s_sel_held) {
+        s_sel_held = false;
+        if (!s_sel_used && (now - s_sel_down_us) < 350000ull) {
+            s_sel_pulse_until_us = now + 80000ull;   /* tap fallback opens normal Inventory/Menu */
+        }
+        s_sel_used = false;
+    }
+
+    if (s_sel_held) {
+        *d1 &= (uint16_t)~kSel;   /* hold SELECT cleanly while waiting for chord */
+        if (rise1 & kR3)      { s_sel_used = true; s_sup1 |= kR3;    run_photo_action(0); }
+        if (rise1 & kL3)      { s_sel_used = true; s_sup1 |= kL3;    run_photo_action(1); }
+        if (rise1 & kDown)    { s_sel_used = true; s_sup1 |= kDown;  run_photo_action(2); }
+        if (rise1 & kLeft)    { s_sel_used = true; s_sup1 |= kLeft;  run_photo_action(3); }
+        if (rise1 & kUp)      { s_sel_used = true; s_sup1 |= kUp;    run_photo_action(8); }
+        if (rise1 & kStart)   { s_sel_used = true; s_sup1 |= kStart; run_photo_action(9); }
+    } else if (now < s_sel_pulse_until_us) {
+        *d1 |= kSel;
+    }
+
+    /* Direct FreeCam hotkeys (unused by [GameFramework.DebugCameraInput]) */
+    if (s_freecam_active.load(std::memory_order_relaxed)) {
+        /* Suppress Cross (SetFreezeRendering in DebugCameraInput) so accidental jumps
+         * cannot freeze culling and black out world geometry while flying. */
+        s_sup2 |= kCross;
+        if (!s_sel_held) {
+            if (rise1 & kUp)    { s_sup1 |= kUp;    run_photo_action(4); }
+            if (rise1 & kDown)  { s_sup1 |= kDown;  run_photo_action(5); }
+            if (rise1 & kLeft)  { s_sup1 |= kLeft;  run_photo_action(1); }
+            if (rise1 & kRight) { s_sup1 |= kRight; run_photo_action(2); }
+            if (rise2 & kSq)    { s_sup2 |= kSq;    run_photo_action(3); }
+            if (rise2 & kTri)   { s_sup2 |= kTri;   run_photo_action(7); }
+            if (rise2 & kR1)    { s_sup2 |= kR1;    s_legend_toggle_seq.fetch_add(1, std::memory_order_relaxed); }
+        }
+    }
+
+    *d1 &= (uint16_t)~s_sup1;
+    *d2 &= (uint16_t)~s_sup2;
 }
 
 static void dod3_console_drain(ppu_context* ctx)
@@ -929,7 +1195,8 @@ static void dod3_console_drain(ppu_context* ctx)
     for (const std::string& raw : todo) {
         if (raw.empty()) continue;
         bool fc_before = false;
-        const uint32_t pc = find_active_player_controller(&fc_before);
+        uint32_t orig_pc = 0;
+        const uint32_t pc = find_active_player_controller(&fc_before, &orig_pc);
         if (!pc) {
             fprintf(stderr, "[eboot-console] no active PlayerController yet (cmd=\"%s\")\n", raw.c_str());
             std::lock_guard<std::mutex> lk(s_console_mu);
@@ -953,14 +1220,54 @@ static void dod3_console_drain(ppu_context* ctx)
         }
         vm_write16(cmd_buf + (uint32_t)(n * 2u), 0);
 
+        if (fc_before && vm_page_readable(pc + 0x5B4u, 4)) {
+            const uint32_t ref = vm_read32(pc + 0x5B4u);
+            if (ref && !(ref & 3u) && vm_page_readable(ref, 0x350u)) orig_pc = ref;
+        }
+
+        if (fc_before && orig_pc && orig_pc != pc && ci_starts_with(raw, "ToggleDebugCamera")) {
+            const uint32_t lp = vm_read32(pc + 0x34Cu);
+            if (lp && vm_page_readable(lp + 0x40u, 4)) {
+                /* Clean UPlayer::SwitchController(lp, orig_pc) without triggering DCC.Destroy()
+                 * while DCC->Player != NULL; next EnableDebugCamera destroys the detached DCC. */
+                vm_write32(pc + 0x34Cu, 0);
+                vm_write32(orig_pc + 0x34Cu, lp);
+                vm_write32(lp + 0x40u, orig_pc);
+                fprintf(stderr, "[eboot-console] > \"%s\" => \"OK\" (pc=0x%08X freecam=1->0 route=switch)\n",
+                        raw.c_str(), orig_pc);
+                {
+                    std::lock_guard<std::mutex> lk(s_console_mu);
+                    s_console_last_out = "OK";
+                }
+                continue;
+            }
+        }
+
+        /* Sqex03DebugCameraController::AddCheats is stubbed in SQEX03GAME.XXX, leaving
+         * DCC->CheatManager NULL, while LocalPlayer->Actor (+0x40) points to DCC;
+         * swap only LocalPlayer->Actor to orig_pc during CheatManager execs and restore. */
+        const bool route_orig = fc_before && orig_pc && orig_pc != pc && is_orig_pc_cheat_cmd(raw);
+        uint32_t borrowed_player = 0, saved_lp_actor = 0;
+        if (route_orig) {
+            borrowed_player = vm_read32(pc + 0x34Cu);
+            saved_lp_actor = (borrowed_player && vm_page_readable(borrowed_player + 0x40u, 4))
+                ? vm_read32(borrowed_player + 0x40u) : 0;
+            if (borrowed_player && saved_lp_actor) vm_write32(borrowed_player + 0x40u, orig_pc);
+        }
+
         ctx->gpr[1] = sp;
         ctx->gpr[3] = out_fstr;
         ctx->gpr[4] = pc;
         ctx->gpr[5] = cmd_fstr;
         ctx->gpr[6] = 1;
-        if (fc_before) DOD3_FN_DEBUG_CAM_CONSOLE_CMD(ctx);
+        if (fc_before && !route_orig) DOD3_FN_DEBUG_CAM_CONSOLE_CMD(ctx);
         else DOD3_FN_CONSOLE_COMMAND(ctx);
         dod3_drain_trampoline(ctx);
+
+        if (route_orig && borrowed_player && saved_lp_actor &&
+            vm_page_readable(borrowed_player + 0x40u, 4)) {
+            vm_write32(borrowed_player + 0x40u, saved_lp_actor);
+        }
 
         const uint32_t res_data = vm_read32(out_fstr);
         const uint32_t res_num = vm_read32(out_fstr + 4u);
@@ -991,8 +1298,9 @@ static void dod3_console_drain(ppu_context* ctx)
             dod3_drain_trampoline(ctx);
         }
         if (out_utf8.empty()) out_utf8 = "OK";
-        fprintf(stderr, "[eboot-console] > \"%s\" => \"%s\" (pc=0x%08X freecam=%d)\n",
-                raw.c_str(), out_utf8.c_str(), pc, fc_before ? 1 : 0);
+        fprintf(stderr, "[eboot-console] > \"%s\" => \"%s\" (pc=0x%08X freecam=%d route=%s)\n",
+                raw.c_str(), out_utf8.c_str(), route_orig ? orig_pc : pc, fc_before ? 1 : 0,
+                route_orig ? "orig" : "active");
         {
             std::lock_guard<std::mutex> lk(s_console_mu);
             s_console_last_out = out_utf8;
@@ -1022,11 +1330,7 @@ Java_com_pdg3android_xgowther2102_Dod3Activity_nativeRunConsoleCommand(JNIEnv* e
 {
     if (!jcmd) return;
     const char* cs = env->GetStringUTFChars(jcmd, nullptr);
-    if (cs && *cs) {
-        std::lock_guard<std::mutex> lk(s_console_mu);
-        s_console_q.emplace_back(cs);
-        s_console_pending.store(true, std::memory_order_release);
-    }
+    if (cs && *cs) queue_console_cmd(cs);
     if (cs) env->ReleaseStringUTFChars(jcmd, cs);
 }
 
@@ -1040,6 +1344,93 @@ Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetConsoleOutput(JNIEnv* en
     }
     return env->NewStringUTF(out.c_str());
 }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativePollComboToast(JNIEnv* env, jclass)
+{
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(s_toast_mu);
+        if (!s_combo_toast.empty()) out.swap(s_combo_toast);
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetPhotoModeState(JNIEnv*, jclass)
+{
+    int mask = 0;
+    if (s_freecam_active.load(std::memory_order_relaxed)) mask |= 1;
+    if (s_photo_frozen.load(std::memory_order_relaxed)) mask |= 2;
+    if (s_photo_hud_hidden.load(std::memory_order_relaxed)) mask |= 4;
+    mask |= (s_photo_slomo_idx.load(std::memory_order_relaxed) & 0xF) << 3;
+    mask |= (s_photo_fov.load(std::memory_order_relaxed) & 0xFF) << 8;
+    mask |= (s_legend_toggle_seq.load(std::memory_order_relaxed) & 0xFF) << 16;
+    return (jint)mask;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeRunPhotoAction(JNIEnv*, jclass, jint action)
+{
+    run_photo_action((int)action);
+}
+
+#ifdef DOD3_A_VIEWPORT_EXEC
+static bool is_buggy_show_camfrustums(uint32_t cmd_ea)
+{
+    if (!cmd_ea || (cmd_ea & 1u)) return false;
+    char buf[65];
+    size_t len = 0;
+    bool leading = true;
+    for (uint32_t k = 0; k < 64u && len < 64u; k++) {
+        const uint32_t ea = cmd_ea + k * 2u;
+        if (!vm_page_readable(ea, 2u)) return false;
+        const uint16_t ch = vm_read16(ea);
+        if (!ch) break;
+        char c = (ch < 0x80u) ? (char)ch : '?';
+        if (leading && (c == ' ' || c == '\t')) continue;
+        leading = false;
+        if (c >= 'A' && c <= 'Z') c = (char)(c + ('a' - 'A'));
+        buf[len++] = c;
+    }
+    buf[len] = '\0';
+    if (strncmp(buf, "show", 4) != 0) return false;
+    size_t p = 4;
+    if (buf[p] != ' ' && buf[p] != '\t') return false;
+    while (buf[p] == ' ' || buf[p] == '\t') p++;
+    static constexpr const char kTarget[] = "camfrustums";
+    constexpr size_t kTargetLen = sizeof(kTarget) - 1u;
+    if (strncmp(buf + p, kTarget, kTargetLen) != 0) return false;
+    const char after = buf[p + kTargetLen];
+    return after == '\0' || after == ' ' || after == '\t';
+}
+
+static bool handle_viewport_exec_filter(ppu_context* ctx, const char* tag)
+{
+    if (!is_buggy_show_camfrustums((uint32_t)ctx->gpr[4])) return false;
+    static bool s_logged = false;
+    if (!s_logged) {
+        s_logged = true;
+        fprintf(stderr, "[freecam] blocked 'show camfrustums'%s (avoids FINAL_RELEASE SMM_BG hide bug)\n", tag);
+    }
+    ctx->gpr[3] = 1;
+    return true;
+}
+
+static void viewport_exec_hook(ppu_context* ctx)
+{
+    if (handle_viewport_exec_filter(ctx, "")) return;
+    DOD3_FN_VIEWPORT_EXEC(ctx);
+    dod3_drain_trampoline(ctx);
+}
+
+static void viewport_fexec_hook(ppu_context* ctx)
+{
+    if (handle_viewport_exec_filter(ctx, " via FExec")) return;
+    DOD3_FN_VIEWPORT_FEXEC(ctx);
+    dod3_drain_trampoline(ctx);
+}
+#endif
 #endif
 static std::atomic<bool> s_quit_asked;
 void dod3_quit()
@@ -1221,6 +1612,7 @@ static void fps_get_max_tick_rate(ppu_context* ctx)
 {
 #ifdef __ANDROID__
     dod3_console_drain(ctx);
+    dod3_clamp_physics_substeps();
 #endif
     if (s_fps_lock < 0) {
         DOD3_FN_GET_MAX_TICK_RATE(ctx);
@@ -1490,10 +1882,16 @@ extern "C" int g_usleep_spin_below;         /* sys_timer.c */
 static void ab_usleepspin(int on) { g_usleep_spin_below = on ? 500 : 1000; }
 #endif
 static void ab_none(int) {}
+#ifdef DOD3_DECOMP
+static void ab_decomp(int on) { dod3_decomp_ab(on); }
+#endif
 static const struct {
     const char* name;
     void (*set)(int on);
 } s_ab_switches[] = {
+#ifdef DOD3_DECOMP
+    { "decomp", ab_decomp },
+#endif
     { "stores", ab_stores },       { "icall", ab_icall },     { "labelwake", ab_labelwake },
     { "querysync", ab_querysync }, { "jcpar", ab_jcpar },
 #ifdef _WIN32
@@ -2591,9 +2989,10 @@ int main(int argc, char** argv)
 #ifdef __ANDROID__
     /* Prefer 1 feedback snapshot per pass on mobile TBDR GPUs to avoid hundreds
      * of mid-pass RenderPass splits and duplicate CPU staging copies, while
-     * keeping layout-scoped image barriers. */
+     * keeping layout-scoped image and copy barriers. */
     dod3_setenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS", "1", 0);
     dod3_setenv("RSX_SNAPSHOT_IMAGE_BARRIERS", "1", 0);
+    dod3_setenv("RSX_SNAPSHOT_SCOPED_BARRIERS", "1", 0);
 #endif
     /* Our own version of the title's depth-of-field and bloom composite
      * (fp-struct a3e8d0b0476b7c09), shaders/override (RSX_FP_OVERRIDE_DIR),
@@ -2746,6 +3145,9 @@ int main(int argc, char** argv)
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 
     ppu_recomp_register();   /* lifted function table -> address map */
+#ifdef DOD3_DECOMP
+    dod3_decomp_init();
+#endif
     dod3_boot_mark("the function table registered");
     dod3_load_log_start();   /* DOD3_LOAD_LOG: patches/load_idle.cpp */
     dod3_settings_menu_install();   /* the Graphics Settings page's two natives */
@@ -2755,11 +3157,22 @@ int main(int argc, char** argv)
     dod3_cheats_install();          /* the launcher's Cheats tab (DOD3_CHEAT_*) */
     dod3_dragon_cursor_install();   /* the mouse moves the dragon's shooting cursor */
     dod3_pawn_step_install();       /* gravity in a part step, weighted as its move is */
+    dod3_projectile_expiry_install(); /* a projectile past its range ends above 100 fps too */
+    dod3_gauge_drain_install();     /* the Intoner gauge's drain, the part cut off carried over */
     dod3_camera_push_install();     /* the push away from a boxed-in camera, by the frame's time */
     dod3_text_reveal_install();     /* text uncovered a letter at a time, by the frame's time */
     dod3_archive_native_install();  /* the package loader's reads, natively */
     dod3_kbm_install();
     dod3_prompts_install();
+#ifdef __ANDROID__
+    if (const char* ce = getenv("DOD3_PAD_COMBOS"); ce && ce[0] == '0')
+        s_pad_combos_on.store(false, std::memory_order_relaxed);
+    cell_pad_set_filter(dod3_pad_combo_filter);
+#ifdef DOD3_A_VIEWPORT_EXEC
+    ppu_register_function(DOD3_A_VIEWPORT_EXEC, viewport_exec_hook);
+    ppu_register_function(DOD3_A_VIEWPORT_FEXEC, viewport_fexec_hook);
+#endif
+#endif
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */

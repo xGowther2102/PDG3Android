@@ -53,6 +53,7 @@
 #include <string.h>
 #include <atomic>
 #include "input/camera.h"
+#include "patches/hud_aspect.h"
 #include "rsx_host_mouse.h"
 #include "util.h"
 
@@ -209,15 +210,17 @@ bool dod3_camera_cursor_motion(float* dx, float* dy)
         return false;
     }
     if (mx || my) s_mouse_time.store(t, std::memory_order_relaxed);
+    const float ar = dod3_hud_current_aspect();
     *dx = (float)mx * s_sens * kCursorPerCount;
-    *dy = (float)my * s_sens * kCursorPerCount * kScreenAspect;
+    *dy = (float)my * s_sens * kCursorPerCount * ar;
     return mx || my;
 }
 
 void dod3_camera_cursor_spill(float dx, float dy)
 {
+    const float ar = dod3_hud_current_aspect();
     s_spill_x += dx / (s_sens * kCursorPerCount);
-    s_spill_y += dy / (s_sens * kCursorPerCount * kScreenAspect);
+    s_spill_y += dy / (s_sens * kCursorPerCount * ar);
 }
 
 int dod3_camera_active() { return s_mouse_x != 0.0f || s_mouse_y != 0.0f || s_test_x != 0.0f || s_test_y != 0.0f; }

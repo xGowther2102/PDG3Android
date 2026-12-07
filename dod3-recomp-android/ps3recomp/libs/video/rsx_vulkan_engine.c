@@ -226,7 +226,7 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdBindPipeline) \
     X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetStencilReference) \
-    X(vkCmdSetPrimitiveTopology) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
+    X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
     X(vkCmdCopyQueryPoolResults)
 
 #ifdef _WIN32
@@ -361,6 +361,7 @@ typedef struct {
     float vp[4];
     u32   sc[4];
     u32   stencil_ref;
+    float depth_bounds_min, depth_bounds_max;
     float clear_rgba[4];
     u32   clear_flags;
     float clear_depth;
@@ -440,7 +441,7 @@ static SRWLOCK s_pipe_lock = SRWLOCK_INIT;
 static SRWLOCK s_mem_lock = SRWLOCK_INIT;
 static SRWLOCK s_rp_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
-static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp;
+static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds;
 static int s_has_independent_blend = 1, s_has_r16_unorm = 1, s_has_r16g16_unorm = 1;
 
 /* Vulkan 1.1 fallback caches (used when !s_has_dyn_rendering) */
@@ -469,6 +470,7 @@ static VkSampler s_point_sampler, s_linear_sampler;
 static u32 s_ms_n = 1;                      /* MSAA samples in use */
 static VkShaderModule s_helper_ps_copy;     /* a target into its MSAA twin */
 static VkPipeline s_fxaa_pso, s_area_pso;   /* rsx_present_passes.h */
+static VkPipeline s_fsr_easu_pso, s_fsr_rcas_pso;
 static VkImageView s_swap_view[8];
 static VkExtent2D s_swap_log_ext;
 static VkSurfaceTransformFlagBitsKHR s_swap_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -478,7 +480,10 @@ static VkFormat s_swap_rp_fmt;
 static VkRenderPass s_swap_rp[2];
 static int s_depth_linear_ok, s_hw_shadow_ok, s_pretransform_on;
 static u32 s_aa_obj, s_area_obj;            /* their targets: frame-sized, window-sized */
+static u32 s_fsr_easu_obj, s_fsr_rcas_obj;
 int rsx_aa_mode(void);                      /* rsx_draw_engine.c */
+int rsx_fsr_mode(void);                     /* rsx_draw_engine.c */
+float rsx_fsr_sharpness(void);              /* rsx_draw_engine.c */
 
 /* ---- HDR output ----------------------------------------------------------------
  * RSX_HDR=1, as the D3D12 engine: where the display under the window has HDR
@@ -1893,6 +1898,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     ds.depthTestEnable = rs->depth_test ? VK_TRUE : VK_FALSE;
     ds.depthWriteEnable = (rs->depth_test && rs->depth_write) ? VK_TRUE : VK_FALSE;
     ds.depthCompareOp = rs->depth_test ? gcm_cmp(rs->depth_func) : VK_COMPARE_OP_ALWAYS;
+    ds.depthBoundsTestEnable = (s_has_depth_bounds && rs->depth_bounds_test) ? VK_TRUE : VK_FALSE;
     if (rs->stencil_enable) {
         ds.stencilTestEnable = VK_TRUE;
         ds.front.compareOp = gcm_cmp(rs->s_func);
@@ -1939,10 +1945,15 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     cb.attachmentCount = natt; cb.pAttachments = bas;
 
-    VkDynamicState dyn[4] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                              VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY };
+    VkDynamicState dyn[5];
+    u32 ndyn = 0;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_VIEWPORT;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_SCISSOR;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+    if (s_has_dyn_topo) dyn[ndyn++] = VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY;
+    if (s_has_depth_bounds && rs->depth_bounds_test) dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dy.dynamicStateCount = s_has_dyn_topo ? 4 : 3; dy.pDynamicStates = dyn;
+    dy.dynamicStateCount = ndyn; dy.pDynamicStates = dyn;
 
     VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     ri.colorAttachmentCount = natt; ri.pColorAttachmentFormats = fmts;
@@ -2146,7 +2157,7 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
       if (warm < 0) { const char* e = getenv("RSX_PSO_PREWARM"); warm = !(e && e[0] == '0'); }
       if (h && warm) {
           eng_pso_for(h, 2, 0);
-          if (!s_has_dyn_topo) eng_pso_for(h, 4, 0);
+          if (s_scale != 1.0f) eng_pso_for(h, 2, 1);
       } }
     return h;
 }
@@ -2169,18 +2180,22 @@ static VkPipeline eng_pso_for(u32 pipeline, int cls, int unscaled)
     int* failed = alt ? &p->failed1[cls] : &p->failed[cls];
     if (*slot) return *slot;
     if (*failed || !p->vs) return VK_NULL_HANDLE;
+    /* Compile unscaled SPIR-V shader module outside s_pipe_lock so worker compiles overlap cleanly. */
+    VkShaderModule alt_fs = VK_NULL_HANDLE;
+    if (alt && !p->fs1) alt_fs = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
     LARGE_INTEGER q0, q1, qf; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
     AcquireSRWLockExclusive(&s_pipe_lock);
     if (!*slot && !*failed) {
         VkShaderModule fs = p->fs;
         if (alt) {
-            if (!p->fs1) p->fs1 = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
+            if (!p->fs1) p->fs1 = alt_fs ? alt_fs : eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
             fs = p->fs1;
         }
         *slot = fs ? eng_build_pso(p, cls, fs) : VK_NULL_HANDLE;
         if (!*slot) *failed = 1;
     }
     ReleaseSRWLockExclusive(&s_pipe_lock);
+    if (alt_fs && p->fs1 != alt_fs) vkDestroyShaderModule(s_dev, alt_fs, NULL);
     QueryPerformanceCounter(&q1);
     if (GetCurrentThreadId() == s_walker_tid)
         g_rsx_frame_pso_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
@@ -2885,6 +2900,8 @@ static void eng_set_viewport(void* user, float x, float y, float w, float h)
 static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
 { (void)user; s_pending.sc[0] = x; s_pending.sc[1] = y; s_pending.sc[2] = w; s_pending.sc[3] = h; }
 static void eng_set_stencil_ref(void* user, u32 ref) { (void)user; s_pending.stencil_ref = ref; }
+static void eng_set_depth_bounds(void* user, float mn, float mx)
+{ (void)user; s_pending.depth_bounds_min = mn; s_pending.depth_bounds_max = mx; }
 
 static void eng_draw(void* user, rsx_topology topology, const void* vertices, u32 vertex_count,
                      u32 stride, const u32* indices, u32 index_count)

@@ -1,6 +1,7 @@
 package com.pdg3android.xgowther2102;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -148,14 +149,14 @@ public class LauncherActivity extends Activity {
     private static class GfxPreset {
         final String id;
         final int labelRes, descRes;
-        final String scale, fps, vsync, aa, aniso, shadows, drawDist, treeLod, particles;
-        final boolean postfx, dof, motionBlur, distortion, lowQuality;
+        final String scale, fps, vsync, aa, aniso, shadows, drawDist, treeLod, particles, fsr, fsrSharp, texQuality;
+        final boolean postfx, dof, motionBlur, distortion, lowQuality, lowRam;
 
         GfxPreset(String id, int labelRes, int descRes,
                   String scale, String fps, String vsync, String aa, String aniso,
                   String shadows, String drawDist, String treeLod, String particles,
                   boolean postfx, boolean dof, boolean motionBlur, boolean distortion,
-                  boolean lowQuality) {
+                  boolean lowQuality, boolean lowRam, String fsr, String fsrSharp, String texQuality) {
             this.id = id;
             this.labelRes = labelRes;
             this.descRes = descRes;
@@ -173,20 +174,26 @@ public class LauncherActivity extends Activity {
             this.motionBlur = motionBlur;
             this.distortion = distortion;
             this.lowQuality = lowQuality;
+            this.lowRam = lowRam;
+            this.fsr = fsr;
+            this.fsrSharp = fsrSharp;
+            this.texQuality = texQuality;
         }
     }
 
     private static final GfxPreset[] GFX_PRESETS = new GfxPreset[] {
         new GfxPreset("recommended", R.string.preset_recommended_label, R.string.preset_recommended_desc,
-                "1", "60", "0", "", "4", "low", "", "", "medium", false, false, false, false, false),
+                "1", "60", "0", "", "4", "low", "", "", "medium", false, false, false, false, false, false, "", "0.7", ""),
+        new GfxPreset("low_ram_6gb", R.string.preset_6gb_label, R.string.preset_6gb_desc,
+                "0.5", "", "0", "", "1", "off", "0.5", "0.4", "low", false, false, false, false, true, true, "", "0.7", "low"),
         new GfxPreset("low", R.string.preset_low_label, R.string.preset_low_desc,
-                "0.67", "", "0", "", "1", "off", "0.7", "0.6", "low", false, false, false, false, true),
+                "0.67", "", "0", "", "1", "off", "0.7", "0.6", "low", false, false, false, false, true, false, "", "0.7", ""),
         new GfxPreset("medium", R.string.preset_medium_label, R.string.preset_medium_desc,
-                "0.75", "", "0", "", "2", "low", "", "", "medium", false, false, false, false, false),
+                "0.75", "", "0", "", "2", "low", "", "", "medium", false, false, false, false, false, false, "", "0.7", ""),
         new GfxPreset("high", R.string.preset_high_label, R.string.preset_high_desc,
-                "1.25", "60", "0", "", "8", "", "", "", "", true, false, false, true, false),
+                "1.25", "60", "0", "", "8", "", "", "", "", true, false, false, true, false, false, "", "0.7", ""),
         new GfxPreset("ultra", R.string.preset_ultra_label, R.string.preset_ultra_desc,
-                "1.5", "60", "0", "", "16", "", "", "", "", true, false, true, true, false),
+                "1.5", "60", "0", "", "16", "", "", "", "", true, false, true, true, false, false, "", "0.7", ""),
     };
 
     private static class PkgMeta {
@@ -216,6 +223,7 @@ public class LauncherActivity extends Activity {
         final List<String> misplacedNotes = new ArrayList<>();
         int activeModsCount;
         int activeSpanishCount;
+        boolean hasUndub;
         boolean hasCachedEboot;
         boolean hasLegacyUnpacked;
     }
@@ -376,13 +384,17 @@ public class LauncherActivity extends Activity {
     }
 
     private void scanDirRecursive(File dir, int depth, boolean inModsDir, boolean inDlcDir, ArchiveScan s) {
-        if (depth > 2) return;
+        if (depth > 4) return;
         File[] list = dir.listFiles();
         if (list == null) return;
         for (File f : list) {
             String n = f.getName().toUpperCase();
             if (f.isDirectory()) {
                 if (n.equals("CACHE") || n.equals("GAMEDATA") || n.equals("GAME") || n.equals("SAVES")) continue;
+                if (n.startsWith("ADDSCENARIO0000") && n.length() == 16 && n.charAt(15) >= '0' && n.charAt(15) <= '5') {
+                    s.hasUndub = true;
+                    continue;
+                }
                 scanDirRecursive(f, depth + 1, inModsDir || (depth == 0 && n.equals("MODS")), inDlcDir || (depth == 0 && n.equals("DLC")), s);
             } else if (f.isFile()) {
                 if (n.endsWith(".ISO")) {
@@ -429,6 +441,7 @@ public class LauncherActivity extends Activity {
                         }
                     }
                 } else if (n.endsWith(".ZIP")) {
+                    if (n.contains("UNDUB") && (!inModsDir || isModEnabled(f))) s.hasUndub = true;
                     if (inModsDir) {
                         ModEntry m = new ModEntry();
                         m.file = f;
@@ -1411,9 +1424,13 @@ public class LauncherActivity extends Activity {
                     ? getString(R.string.home_mods_none)
                     : (s.activeModsCount > 0
                         ? (getString(R.string.home_mods_active, s.activeModsCount, s.mods.size())
-                            + (s.activeSpanishCount > 0 ? getString(R.string.home_mods_es_tag) : ""))
+                            + (s.activeSpanishCount > 0 ? getString(R.string.home_mods_es_tag) : "")
+                            + (s.hasUndub ? getString(R.string.home_mods_undub_tag) : ""))
                         : getString(R.string.home_mods_paused, s.mods.size()));
-            addStatusLine(statusCard, s.activeModsCount > 0, getString(R.string.home_mods_title), modDetail);
+            if (s.mods.isEmpty() && s.hasUndub) {
+                modDetail = "JP DLC Undub";
+            }
+            addStatusLine(statusCard, s.activeModsCount > 0 || s.hasUndub, getString(R.string.home_mods_title), modDetail);
 
             File sc = new File(mBaseDir, "cache/spirv");
             int spvCount = (sc.isDirectory() && sc.list() != null) ? sc.list().length : 0;
@@ -1457,9 +1474,12 @@ public class LauncherActivity extends Activity {
         String particles  = mIni.get("DOD3_PARTICLES", "").toLowerCase();
         boolean postfx    = mIni.getBool("DOD3_POSTFX", true);
         boolean dof       = mIni.getBool("DOD3_DOF", true);
-        boolean blur      = mIni.getBool("DOD3_MOTION_BLUR", true);
+        boolean blur       = mIni.getBool("DOD3_MOTION_BLUR", true);
         boolean distortion = mIni.getBool("DOD3_DISTORTION", true);
         boolean lowQuality = mIni.getBool("DOD3_LOW_QUALITY", false);
+        boolean lowRam     = mIni.getBool("DOD3_LOW_RAM", false);
+        String fsr         = mIni.get("RSX_FSR", "").toLowerCase();
+        String texQuality  = mIni.get("DOD3_TEX_QUALITY", "").toLowerCase();
 
         for (GfxPreset p : GFX_PRESETS) {
             if (p.scale.equals(scale)
@@ -1475,11 +1495,39 @@ public class LauncherActivity extends Activity {
                     && p.dof == dof
                     && p.motionBlur == blur
                     && p.distortion == distortion
-                    && p.lowQuality == lowQuality) {
+                    && p.lowQuality == lowQuality
+                    && p.lowRam == lowRam
+                    && p.fsr.equals(fsr)
+                    && p.texQuality.equals(texQuality)) {
                 return p.id;
             }
         }
         return "custom";
+    }
+
+    private boolean isLowEndHardware() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem > 0 && mi.totalMem <= 6800000000L) return true;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Build.SOC_MODEL != null) {
+                String soc = Build.SOC_MODEL.toUpperCase(java.util.Locale.ROOT);
+                if (soc.startsWith("MT6789") || soc.startsWith("MT6781")
+                        || soc.startsWith("MT6769") || soc.startsWith("MT6768")
+                        || soc.startsWith("SM6115") || soc.startsWith("SM6225")
+                        || soc.startsWith("SM6375")) {
+                    return true;
+                }
+            }
+            String hw = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(java.util.Locale.ROOT) : "";
+            if (hw.contains("mt6789") || hw.contains("mt6781") || hw.contains("mt6768") || hw.contains("mt6769")) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private String presetLabel(String id) {
@@ -1524,6 +1572,12 @@ public class LauncherActivity extends Activity {
         mIni.setInMemory("DOD3_MOTION_BLUR", target.motionBlur ? "" : "0");
         mIni.setInMemory("DOD3_DISTORTION", target.distortion ? "" : "0");
         mIni.setInMemory("DOD3_LOW_QUALITY", target.lowQuality ? "1" : "");
+        mIni.setInMemory("DOD3_LOW_RAM", target.lowRam ? "1" : "");
+        mIni.setInMemory("DOD3_SCREEN_BLOOD", target.lowRam ? "0" : "");
+        if (target.lowRam) mIni.setInMemory("RSX_ASYNC_SHADERS", "");
+        mIni.setInMemory("RSX_FSR", target.fsr);
+        mIni.setInMemory("RSX_FSR_SHARP", target.fsrSharp);
+        mIni.setInMemory("DOD3_TEX_QUALITY", target.texQuality);
         mIni.setInMemory("RSX_SKIP_OCCLUSION", "1");
         mIni.save();
 
@@ -1536,7 +1590,11 @@ public class LauncherActivity extends Activity {
             stylePill(e.getValue(), e.getKey().equals(activeId));
         }
         if (mPresetDescView != null) {
-            mPresetDescView.setText(presetDescription(activeId));
+            String d = presetDescription(activeId);
+            if (isLowEndHardware() && !"low_ram_6gb".equals(activeId)) {
+                d += getString(R.string.preset_6gb_hint);
+            }
+            mPresetDescView.setText(d);
         }
     }
 
@@ -1551,7 +1609,11 @@ public class LauncherActivity extends Activity {
 
         TextView desc = new TextView(this);
         String activeId = detectGraphicsPreset();
-        desc.setText(presetDescription(activeId));
+        String dText = presetDescription(activeId);
+        if (isLowEndHardware() && !"low_ram_6gb".equals(activeId)) {
+            dText += getString(R.string.preset_6gb_hint);
+        }
+        desc.setText(dText);
         desc.setTextColor(COL_MUTED);
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         desc.setPadding(0, dp(2), 0, dp(8));
@@ -1561,6 +1623,7 @@ public class LauncherActivity extends Activity {
         mPresetButtons.clear();
         String[][] rows = {
             { "recommended", getString(R.string.preset_recommended_label),
+              "low_ram_6gb", getString(R.string.preset_6gb_label),
               "low", getString(R.string.preset_low_label),
               "medium", getString(R.string.preset_medium_label) },
             { "high", getString(R.string.preset_high_label),
@@ -1576,18 +1639,19 @@ public class LauncherActivity extends Activity {
                 rlp.bottomMargin = dp(6);
                 row.setLayoutParams(rlp);
             }
-            for (int c = 0; c < 3; c++) {
+            int cols = rows[r].length / 2;
+            for (int c = 0; c < cols; c++) {
                 final String id = rows[r][c * 2];
                 final String lbl = rows[r][c * 2 + 1];
                 TextView p = new TextView(this);
                 configureTogglePill(p, lbl, id.equals(activeId));
-                p.setPadding(dp(6), dp(6), dp(6), dp(6));
+                p.setPadding(dp(5), dp(6), dp(5), dp(6));
                 p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                 p.setSingleLine(true);
                 p.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                         0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                if (c < 2) plp.rightMargin = dp(6);
+                if (c < cols - 1) plp.rightMargin = dp(6);
                 p.setOnClickListener(v -> applyGraphicsPreset(id, fromHome));
                 row.addView(p, plp);
                 mPresetButtons.put(id, p);
@@ -1633,6 +1697,18 @@ public class LauncherActivity extends Activity {
                 new String[] { "", "fxaa" },
                 mIni.get("RSX_AA", ""),
                 val -> { mIni.set("RSX_AA", val); refreshPresetBanner(); });
+
+        addChoiceRow(getString(R.string.gfx_fsr_title), getString(R.string.gfx_fsr_desc),
+                new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas) },
+                new String[] { "", "1", "2" },
+                mIni.get("RSX_FSR", "").toLowerCase(),
+                val -> { mIni.set("RSX_FSR", val); refreshPresetBanner(); });
+
+        addChoiceRow(getString(R.string.gfx_fsr_sharp_title), getString(R.string.gfx_fsr_sharp_desc),
+                new String[] { getString(R.string.gfx_fsr_sharp_soft), getString(R.string.gfx_fsr_sharp_med), getString(R.string.gfx_fsr_sharp_high), getString(R.string.gfx_fsr_sharp_max) },
+                new String[] { "0.3", "0.5", "0.7", "0.9" },
+                mIni.get("RSX_FSR_SHARP", "0.7"),
+                val -> mIni.set("RSX_FSR_SHARP", val));
 
         addChoiceRow(getString(R.string.gfx_af_title), getString(R.string.gfx_af_desc),
                 new String[] { "1x", "2x", "4x", "8x", "16x" },
@@ -1707,6 +1783,16 @@ public class LauncherActivity extends Activity {
         addSwitchRow(getString(R.string.gfx_low_qual_title), getString(R.string.gfx_low_qual_desc),
                 mIni.getBool("DOD3_LOW_QUALITY", false),
                 on -> { mIni.set("DOD3_LOW_QUALITY", on ? "1" : ""); refreshPresetBanner(); });
+
+        addChoiceRow(getString(R.string.gfx_tex_qual_title), getString(R.string.gfx_tex_qual_desc),
+                new String[] { getString(R.string.opt_original), getString(R.string.gfx_tex_qual_med), getString(R.string.gfx_tex_qual_low) },
+                new String[] { "", "medium", "low" },
+                mIni.get("DOD3_TEX_QUALITY", "").toLowerCase(),
+                val -> { mIni.set("DOD3_TEX_QUALITY", val); refreshPresetBanner(); });
+
+        addSwitchRow(getString(R.string.gfx_low_ram_title), getString(R.string.gfx_low_ram_desc),
+                mIni.getBool("DOD3_LOW_RAM", false),
+                on -> { mIni.set("DOD3_LOW_RAM", on ? "1" : ""); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_blood_title), getString(R.string.gfx_blood_desc),
                 new String[] { getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },

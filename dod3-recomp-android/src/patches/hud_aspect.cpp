@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ppu_recomp.h"
+#include "ppu_vm_page.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
 #include "cpu/ppu.h"
 #include "patches/hud_aspect.h"
@@ -106,6 +107,46 @@ struct Fit {
     float ox, oy, k;             /* where the HUD's 1280x720 goes, and its scale */
 } s;
 int s_stack_off = -1;            /* the TransformStack's offset in FCanvas, once found */
+float s_last_ar = 16.0f / 9.0f;
+
+bool hud_vm_readable(uint32_t addr, uint32_t size)
+{
+    if (addr < 0x10000u || !size || addr + size < addr) return false;
+    const uint32_t first = addr >> 16;
+    const uint32_t last = (addr + size - 1u) >> 16;
+    for (uint32_t p = first; p <= last; p++) {
+        if ((__atomic_load_n(&g_ppu_vm_page[p], __ATOMIC_RELAXED) & (PPU_VM_PAGE_RD | PPU_VM_PAGE_WR)) != (PPU_VM_PAGE_RD | PPU_VM_PAGE_WR))
+            return false;
+    }
+    return true;
+}
+
+bool scale_scene_view_proj(float sx, float sy, uint32_t* out_sv, float saved[8])
+{
+    if (!s.canvas || !hud_vm_readable(s.canvas + 0x74u, 4)) return false;
+    const uint32_t sv = vm_read32(s.canvas + 0x74u);
+    if (sv < 0x10000u || !hud_vm_readable(sv + 0x270u, 0x40u)) return false;
+    static const uint32_t kCol0[4] = { 0x270u, 0x280u, 0x290u, 0x2A0u };
+    static const uint32_t kCol1[4] = { 0x274u, 0x284u, 0x294u, 0x2A4u };
+    for (int i = 0; i < 4; i++) {
+        saved[i]     = rdf(sv + kCol0[i]);
+        saved[i + 4] = rdf(sv + kCol1[i]);
+        wrf(sv + kCol0[i], saved[i] * sx);
+        wrf(sv + kCol1[i], saved[i + 4] * sy);
+    }
+    *out_sv = sv;
+    return true;
+}
+
+void restore_scene_view_proj(uint32_t sv, const float saved[8])
+{
+    static const uint32_t kCol0[4] = { 0x270u, 0x280u, 0x290u, 0x2A0u };
+    static const uint32_t kCol1[4] = { 0x274u, 0x284u, 0x294u, 0x2A4u };
+    for (int i = 0; i < 4; i++) {
+        wrf(sv + kCol0[i], saved[i]);
+        wrf(sv + kCol1[i], saved[i + 4]);
+    }
+}
 
 /* Each entry of the stack holds the whole transform, the render target's
  * projection included: the bottom one is that projection (a 2D one: 1280x720
@@ -240,6 +281,7 @@ void begin(uint32_t canvas)
     const uint32_t fc = canvas ? vm_read32(canvas + kCanvasFCanvas) : 0;
     int w, h;
     const float ar = canvas_aspect(canvas, &w, &h), hd = 16.0f / 9.0f;
+    s_last_ar = ar > 0.0f ? ar : hd;
     if (!fc || ar == 0.0f) return;   /* a 16:9 view: the HUD fits as it is */
     float bx, by;
     if (!find_stack(fc, &s.stack, &s.num, s.base, &bx, &by)) {
@@ -332,6 +374,37 @@ void hook_hud_calc_transform(ppu_context* ctx)
     }
 }
 
+void hook_hud_proj_scaled(ppu_context* ctx, void (*orig)(ppu_context*))
+{
+    uint32_t sv = 0;
+    float saved[8] = {};
+    bool scaled = false;
+    if (s.on && !s.full && !s.radar && s.k > 0.0f) {
+        const float sx = s.bw / (1280.0f * s.k);
+        const float sy = s.bh / (720.0f * s.k);
+        scaled = scale_scene_view_proj(sx, sy, &sv, saved);
+    }
+    orig(ctx);
+    dod3_drain(ctx);
+    if (scaled) restore_scene_view_proj(sv, saved);
+}
+
+void hook_hud_proj_fill(ppu_context* ctx, void (*orig)(ppu_context*))
+{
+    const bool switched = (s.on && !s.full && !s.radar);
+    if (switched) set_fill();
+    orig(ctx);
+    dod3_drain(ctx);
+    if (switched) set_fit();
+}
+
+#ifdef DOD3_FN_HUD_LOCKON_DRAW
+void hook_hud_lockon_draw(ppu_context* ctx)    { hook_hud_proj_scaled(ctx, DOD3_FN_HUD_LOCKON_DRAW); }
+void hook_hud_enemy_gauge(ppu_context* ctx)    { hook_hud_proj_fill(ctx,   DOD3_FN_HUD_ENEMY_GAUGE); }
+void hook_hud_indicator_draw(ppu_context* ctx) { hook_hud_proj_scaled(ctx, DOD3_FN_HUD_INDICATOR_DRAW); }
+void hook_hud_damage_draw(ppu_context* ctx)    { hook_hud_proj_fill(ctx,   DOD3_FN_HUD_DAMAGE_DRAW); }
+#endif
+
 }  // namespace
 
 void dod3_hud_aspect(int phase, uint32_t canvas, bool on)
@@ -396,12 +469,24 @@ void dod3_hud_aspect_blood(bool begin)
 
 extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 
+float dod3_hud_current_aspect()
+{
+    return s_last_ar > 0.0f ? s_last_ar : (16.0f / 9.0f);
+}
+
 void dod3_hud_aspect_install()
 {
     ppu_register_function(DOD3_A_CANVAS_PROJECT, hook_canvas_project);
     ppu_register_function(DOD3_A_HUD_CALC_TRANSFORM, hook_hud_calc_transform);
+#ifdef DOD3_FN_HUD_LOCKON_DRAW
+    ppu_register_function(DOD3_A_HUD_LOCKON_DRAW, hook_hud_lockon_draw);
+    ppu_register_function(DOD3_A_HUD_ENEMY_GAUGE, hook_hud_enemy_gauge);
+    ppu_register_function(DOD3_A_HUD_INDICATOR_DRAW, hook_hud_indicator_draw);
+    ppu_register_function(DOD3_A_HUD_DAMAGE_DRAW, hook_hud_damage_draw);
+#endif
 }
 #else
+float dod3_hud_current_aspect() { return 16.0f / 9.0f; }
 /* 1.00: the present is told the view's shape; the HUD is left as it is (its
  * markers' hooks are 1.01's). */
 void dod3_hud_aspect(int phase, uint32_t canvas, bool on)

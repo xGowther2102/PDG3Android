@@ -30,6 +30,7 @@
  */
 #include "rsx_vp_decompiler.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- little-endian word read (RPCS3-capture native order) --------------- */
@@ -338,6 +339,7 @@ static int rsx_vp_decompile_impl(
     static u8 leader[RSX_VP_MAX_INSTR + 1];
     memset(leader, 0, sizeof leader);
     int has_flow = 0;
+    int flat = 1;
     {
         u32 o2 = 0; int k = 0;
         while (o2 + 16 <= max_bytes && k < RSX_VP_MAX_INSTR) {
@@ -349,11 +351,17 @@ static int rsx_vp_decompile_impl(
                 const u32 t = vp_branch_target(e0, e2, e3);
                 if (t < RSX_VP_MAX_INSTR) leader[t] = 1;
                 leader[k + 1] = 1;
+                if (!(so == 0x08 || so == 0x09 || so == 0x11) || t <= (u32)k) flat = 0;
             }
             k++; o2 += 16;
             if (e3 & 1u) break;
         }
         leader[0] = 1;
+    }
+    if (!has_flow) flat = 0;
+    if (flat) {
+        const char* e = getenv("RSX_VP_FLOW");
+        if (e && !strcmp(e, "loop")) flat = 0;
     }
     int block_open = 0;
 
@@ -367,7 +375,7 @@ static int rsx_vp_decompile_impl(
                 snprintf(line, sizeof line, "        _pc = %d;\n    }\n", instrs);
                 emit(&b, line);
             }
-            snprintf(line, sizeof line, "    if (_pc == %d) {\n", instrs);
+            snprintf(line, sizeof line, "    %sif (_pc == %d) {\n", flat ? "[flatten] " : "", instrs);
             emit(&b, line);
             block_open = 1;
         }
@@ -678,11 +686,13 @@ static int rsx_vp_decompile_impl(
         "    int4 a0 = (int4)0; int4 a1 = (int4)0;\n"
         "    float4 cc[2]; cc[0] = (float4)0; cc[1] = (float4)0;\n");
 
-    if (has_flow)
+    if (flat)
+        emit(&o, "    int _pc = 0;\n");
+    else if (has_flow)
         emit(&o, "    int _pc = 0; int _cs[8]; int _csp = 0;\n"
                  "    [loop] for (int _it = 0; _it < 16384 && _pc >= 0; _it++) {\n");
     emit(&o, body);
-    if (has_flow) emit(&o, "    }\n");
+    if (has_flow && !flat) emit(&o, "    }\n");
 
     /* Output register map (see header comment): o0 = HPOS through the RSX
      * viewport transform, o1/o2 = colors, o5.x = fog, o7..o14 = TEX0..7,

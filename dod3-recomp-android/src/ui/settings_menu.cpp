@@ -79,6 +79,7 @@ const char* dod3_settings_path();   /* main.cpp: the dod3.ini read at boot, or t
 extern "C" void rsx_present_set_screen_aspect(float aspect);    /* rsx_draw_engine.h */
 extern "C" float rsx_present_window_aspect(void);
 void dod3_hud_aspect(int phase, uint32_t canvas, bool on);       /* src/patches/hud_aspect.cpp */
+bool dod3_menu_pages();                                           /* src/patches/menu_patch.cpp */
 bool dod3_dlc_jpvoice();                                          /* src/kernel/mods.cpp */
 const char* dod3_menu_language();
 void dod3_quit();                                                 /* src/main.cpp */                                        /* src/kernel/mods.cpp */
@@ -124,6 +125,7 @@ enum Cmd {
     CMD_ASPECT_FOV,
     CMD_HUD,
     CMD_DLC_JPVOICE,
+    CMD_QUIT,
 };
 
 /* The script passes floats as their bits in an int. */
@@ -214,6 +216,13 @@ const struct {
       "Fermez le jeu et revenez au bureau." },
     /* Quit Game */
     { "Exit to Desktop", "Salir al escritorio", "Retour au bureau" },
+    { "Quit to Desktop", "Salir al escritorio", "Retour au bureau" },
+    { "Quit the game and return to the desktop?",
+      "¿Salir del juego y volver al escritorio?",
+      "Quitter le jeu et revenir au bureau ?" },
+    { "Quit to the desktop? Unsaved progress is lost.",
+      "¿Salir al escritorio? Se pierde lo no guardado.",
+      "Retour au bureau ? La progression non sauvegardée sera perdue." },
     { "Unsaved progress is lost. Choose Yes, then confirm.",
       "Se pierde lo no guardado. Elige Sí y confirma.",
       "Progression non sauvegardée perdue. Choisissez Oui et validez." },
@@ -440,6 +449,7 @@ struct Row {
 const char* const kQuitKey = "DOD3_QUIT";   /* Quit Game's row: a name only, never in dod3.ini */
 std::vector<Row> s_rows;            /* every page's */
 const int NPAGES = 5;
+const size_t MAX_ROWS = 7;    /* a page's, the layout's (tools/menu_patch.py) */
 std::vector<int> s_page_rows[NPAGES];   /* each page's, in order */
 int s_page;                         /* the page open; -1: every page (Restore Defaults) */
 bool s_init;
@@ -536,12 +546,16 @@ void build_rows(std::vector<Dod3RowSpec>& rows)
     rows.push_back({ "RSX_SCALE",
                      "Resolution",
                      "The resolution the game is drawn at.",
-                     { { "1", "1280x720" },
+                     { { "0.5", "640x360 (0.5x)" },
+                       { "0.67", "858x482 (0.67x)" },
+                       { "0.75", "960x540 (0.75x)" },
+                       { "1", "1280x720" },
+                       { "1.25", "1600x900 (1.25x)" },
                        { "1.5", "1920x1080" },
                        { "2", "2560x1440" },
                        { "3", "3840x2160" },
                        { "4", "5120x2880" } },
-                     0,
+                     3,
                      LIVE_DISPLAY,
                      nullptr,
                      PAGE_GRAPHICS });
@@ -783,6 +797,10 @@ void init_rows()
         for (const auto& c : a.choices) r.choices.push_back({ c.first, c.second });
         r.page = a.page;
         r.apply_fn = a.apply;
+        /* a mod's script package that this version's pages could not be put into has no Quit Game
+         * page, but may have an earlier version's pages: the row is on System Settings then */
+        if (r.page == PAGE_QUIT && !dod3_menu_pages() && s_page_rows[PAGE_SYSTEM].size() < MAX_ROWS)
+            r.page = PAGE_SYSTEM;
         read_current(r, r.running);
         r.saved = r.pending = r.running;
         s_page_rows[r.page].push_back((int)s_rows.size());
@@ -816,8 +834,16 @@ bool menu_text(int i, std::string& out)
         "Picture Settings",  "Adjust the post-processing quality and HDR.",
         "Quit Game",         "Close the game and return to the desktop.",
     };
+    static const char* const kQuit[] = {   /* the title menu's and the Select menu's entries, and their questions */
+        "Quit Game", "Quit to Desktop", "Close the game and return to the desktop.",
+        "Quit the game and return to the desktop?", "Quit to the desktop? Unsaved progress is lost.",
+    };
     if (k >= 0 && k < (int)std::size(kRoot))
         out = tr(kRoot[k]);
+    else if (k >= 20 && k < 25)
+        out = tr(kQuit[k - 20]);
+    else if (k == 29)   /* the title menu looks for an entry's description nine on */
+        out = tr(kQuit[2]);
     else if (k >= 100 && k < 200)
         out = r ? tr(r->label) : "";
     else if (k >= 200 && k < 300)
@@ -842,7 +868,7 @@ void apply()
     each([&](Row& r) {
         if (r.pending == r.saved) return;
         const char* v = r.pending >= 0 ? r.choices[r.pending].value : r.other.c_str();
-        if (r.page == PAGE_QUIT) {   /* Exit to Desktop: Yes, and nothing to keep */
+        if (!strcmp(r.key, kQuitKey)) {   /* Exit to Desktop: Yes, and nothing to keep */
             r.pending = r.saved;
             if (v) dod3_quit();
             return;
@@ -980,6 +1006,9 @@ int bridge(int cmd, int a, int b)
         return 0;
     case CMD_DLC_JPVOICE: /* entering a DLC mission (1.01): keep the Japanese voices? */
         return dod3_dlc_jpvoice() ? 1 : 0;
+    case CMD_QUIT: /* Yes to the title menu's or the Select menu's question */
+        dod3_quit();
+        return 0;
     }
     return 0;
 }
@@ -1095,6 +1124,18 @@ void dod3_settings_apply_live(const char* key, const char* v)
                  : !strcmp(v, "msaa8") ? 8
                                        : 0;
         g_rsx_display_reload = 1;
+    } else if (!strcmp(key, "RSX_FSR")) {
+        extern int g_rsx_fsr;
+        g_rsx_fsr = (!v || !*v) ? 0
+                  : (!strcmp(v, "1") || !strcmp(v, "fsr1") || !strcmp(v, "easu")) ? 1
+                  : (!strcmp(v, "2") || !strcmp(v, "rcas") || !strcmp(v, "sharpen")) ? 2
+                  : 0;
+    } else if (!strcmp(key, "RSX_FSR_SHARP")) {
+        extern float g_rsx_fsr_sharp;
+        float fv = (v && *v) ? (float)atof(v) : 0.7f;
+        if (fv < 0.0f) fv = 0.0f;
+        if (fv > 1.0f) fv = 1.0f;
+        g_rsx_fsr_sharp = fv;
     } else if (!strcmp(key, "RSX_DISPLAY") || !strcmp(key, "RSX_VSYNC") || !strcmp(key, "RSX_SCALE") ||
                !strcmp(key, "RSX_HDR") || !strcmp(key, "RSX_HDR_WHITE") ||
                !strcmp(key, "RSX_HDR_PEAK") || !strcmp(key, "RSX_HDR_HUE")) {

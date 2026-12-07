@@ -30,11 +30,14 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define VFS_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DOD3VFS", __VA_ARGS__)
@@ -59,6 +62,7 @@ enum class SourceKind {
     PkgDebug,
     ZipStored,
     ZipDeflate,
+    HostFile,
     Memory,
 };
 
@@ -85,6 +89,7 @@ struct VirtualEntry {
     uint64_t size = 0;                  /* uncompressed size */
     uint64_t csize = 0;                 /* compressed size (ZipDeflate) */
     int priority = 0;                   /* higher overrides lower */
+    std::string host_path;              /* for HostFile entries */
     std::string mem_data;               /* for Memory entries */
 };
 
@@ -96,6 +101,8 @@ struct DirEntryInfo {
 struct VfsState {
     bool initialized = false;
     bool spanish_active = false;
+    bool undub_active = false;
+    std::atomic<int> undub_playing{ -1 };
     std::string base_dir;
     std::string root_path;              /* e.g. /sdcard/Drakengard3/game/disc */
     std::string root_upper;             /* /SDCARD/DRAKENGARD3/GAME/DISC */
@@ -108,6 +115,14 @@ struct VfsState {
     std::unordered_map<std::string, std::unordered_map<std::string, DirEntryInfo>> dirs;
     /* Immutable pre-sorted directory listings built once at end of init */
     std::unordered_map<std::string, std::vector<DirEntryInfo>> dirs_sorted;
+
+    /* JP DLC Undub routing tables (uppercase filenames) */
+    std::unordered_map<std::string, std::string> mod_dlc_files;
+    std::unordered_set<std::string> undub_cooked;
+    std::unordered_set<std::string> undub_by_chapter;
+    std::unordered_set<std::string> undub_chapter[6];
+    std::unordered_set<std::string> undub_in_main;
+    std::unordered_set<std::string> undub_movies;
 };
 
 VfsState g_vfs;
@@ -237,7 +252,13 @@ void pkg_decrypt_range(const ArchiveHandle& a, uint64_t data_off, uint8_t* buf, 
 struct VfsStream {
     const VirtualEntry* entry = nullptr;
     uint64_t pos = 0;
+    int host_fd = -1;
     std::vector<uint8_t> inflated;   /* populated on open for ZipDeflate */
+
+    ~VfsStream()
+    {
+        if (host_fd >= 0) ::close(host_fd);
+    }
 };
 
 int vfs_readfn(void* cookie, char* buf, int n)
@@ -258,6 +279,13 @@ int vfs_readfn(void* cookie, char* buf, int n)
         memcpy(buf, st->inflated.data() + st->pos, want);
         st->pos += want;
         return (int)want;
+    }
+    if (e.kind == SourceKind::HostFile) {
+        if (st->host_fd < 0) return -1;
+        ssize_t got = pread_all(st->host_fd, reinterpret_cast<uint8_t*>(buf), want, st->pos);
+        if (got <= 0) return (int)got;
+        st->pos += (uint64_t)got;
+        return (int)got;
     }
 
     const ArchiveHandle* a = e.archive;
@@ -303,12 +331,69 @@ int vfs_closefn(void* cookie)
     return 0;
 }
 
+/* Route DLC Undub per-chapter / movie / Spanish-priority overrides in memory. */
+void resolve_undub_vkey(std::string& key)
+{
+    if (!g_vfs.undub_active) return;
+
+    static const char kScenario[] = "/USRDIR/DLC/ADDSCENARIO0000";
+    if (key.ends_with("_MAP.XXX")) {
+        const size_t d = key.find(kScenario);
+        if (d != std::string::npos) {
+            const size_t at = d + sizeof(kScenario) - 1;
+            if (at < key.size() && key[at] >= '0' && key[at] <= '5') {
+                g_vfs.undub_playing.store(key[at] - '0', std::memory_order_relaxed);
+            }
+        }
+    } else if (key.ends_with("/COOKEDPS3/BOOK.XXX") || key.ends_with("/COOKEDPS3/TITLE.XXX")) {
+        g_vfs.undub_playing.store(-1, std::memory_order_relaxed);
+    }
+
+    static const std::string kCooked = "/GAME/NPUB31251/USRDIR/DLC_JPV/UNDUB/COOKEDPS3/";
+    if (!g_vfs.mod_dlc_files.empty() && key.rfind(kCooked, 0) == 0) {
+        const std::string fname = key.substr(kCooked.size());
+        auto mit = g_vfs.mod_dlc_files.find(fname);
+        if (mit != g_vfs.mod_dlc_files.end()) {
+            key = mit->second;
+            return;
+        }
+    }
+
+    static const std::string kChapter = "/GAME/NPUB31251/USRDIR/DLC_JPV/UNDUB/CHAPTER/";
+    if (key.rfind(kChapter, 0) == 0) {
+        const std::string fname = key.substr(kChapter.size());
+        const int c = g_vfs.undub_playing.load(std::memory_order_relaxed);
+        if (c >= 0 && c < 6 && g_vfs.undub_chapter[c].count(fname)) {
+            key = "/GAME/NPUB31251/USRDIR/DLC_JPV/UNDUB/ADDSCENARIO0000" + std::to_string(c) + "/" + fname;
+        } else if (g_vfs.undub_in_main.count(fname)) {
+            key = "/PS3_GAME/USRDIR/SQEX03GAME/COOKEDPS3/" + fname;
+        } else {
+            for (int i = 0; i < 6; i++) {
+                if (g_vfs.undub_chapter[i].count(fname)) {
+                    key = "/GAME/NPUB31251/USRDIR/DLC_JPV/UNDUB/ADDSCENARIO0000" + std::to_string(i) + "/" + fname;
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    static const std::string kMovies = "/GAME/NPUB31251/USRDIR/DLC_JPV/SQEX03GAME/MOVIES/";
+    if (key.rfind(kMovies, 0) == 0) {
+        const std::string fname = key.substr(kMovies.size());
+        if (g_vfs.undub_movies.count(fname)) {
+            key = "/GAME/NPUB31251/USRDIR/DLC_JPV/UNDUB/MOVIES/" + fname;
+        }
+    }
+}
+
 /* ── ps3recomp virtual VFS callbacks ───────────────────────────────────── */
 
 FILE* vfs_hook_open(const char* host_path)
 {
     std::string key;
     if (!host_to_vkey(host_path, &key)) return nullptr;
+    resolve_undub_vkey(key);
     auto it = g_vfs.files.find(key);
     if (it == g_vfs.files.end() && key.rfind("/USRDIR/", 0) == 0) {
         it = g_vfs.files.find("/PS3_GAME" + key);
@@ -320,7 +405,13 @@ FILE* vfs_hook_open(const char* host_path)
     st->entry = &e;
     st->pos = 0;
 
-    if (e.kind == SourceKind::ZipDeflate) {
+    if (e.kind == SourceKind::HostFile) {
+        st->host_fd = ::open(e.host_path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (st->host_fd < 0) {
+            delete st;
+            return nullptr;
+        }
+    } else if (e.kind == SourceKind::ZipDeflate) {
         if (!e.archive || e.archive->fd < 0) {
             delete st;
             return nullptr;
@@ -360,6 +451,7 @@ int vfs_hook_stat(const char* host_path, uint64_t* size_out, int* is_dir_out)
 {
     std::string key;
     if (!host_to_vkey(host_path, &key)) return 0;
+    resolve_undub_vkey(key);
 
     auto fit = g_vfs.files.find(key);
     if (fit == g_vfs.files.end() && key.rfind("/USRDIR/", 0) == 0) {
@@ -629,13 +721,21 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
                 mount_entry("/game/BLES00000DATA/" + e.name, ve);
                 mounted++;
             } else if (eu.rfind("USRDIR/DLC/", 0) == 0 || eu.rfind("USRDIR/DLC_JPV/", 0) == 0) {
-                mount_entry("/game/NPUB31251/" + e.name, ve);
+                const std::string vpath = "/game/NPUB31251/" + e.name;
+                mount_entry(vpath, ve);
+                if (eu.rfind("USRDIR/DLC/", 0) == 0) {
+                    size_t sl = eu.find_last_of('/');
+                    std::string fn_u = (sl != std::string::npos) ? eu.substr(sl + 1) : eu;
+                    g_vfs.mod_dlc_files[fn_u] = normalize_slash_upper(vpath.c_str());
+                }
                 mounted++;
             }
         }
     }
 
-    if (pkg.debug && mounted > 0) {
+    if (mounted == 0) {
+        g_vfs.archives.pop_back();
+    } else if (pkg.debug) {
         std::string fn_u = to_upper(pkg_path.filename().string());
         if (fn_u.find("ES") != std::string::npos || fn_u.find("ESP") != std::string::npos) {
             g_vfs.spanish_active = true;
@@ -648,6 +748,156 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
     return mounted > 0;
 }
 
+bool has_base_jpv()
+{
+    static const std::string kBasePrefix = "/GAME/NPUB31251/USRDIR/DLC_JPV/SQEX03GAME/";
+    for (const auto& kv : g_vfs.files) {
+        if (kv.first.rfind(kBasePrefix, 0) == 0) return true;
+    }
+    return false;
+}
+
+bool parse_undub_entry(const std::string& raw_name, int* chapter_out, bool* movie_out, std::string* fname_out)
+{
+    std::string u = to_upper(raw_name);
+    for (char& c : u) if (c == '\\') c = '/';
+    const size_t pos = u.find("ADDSCENARIO0000");
+    if (pos == std::string::npos) return false;
+    const size_t digit_i = pos + 15;
+    if (digit_i >= u.size() || u[digit_i] < '0' || u[digit_i] > '5') return false;
+    const int ch = u[digit_i] - '0';
+    size_t sl = raw_name.find_last_of("/\\");
+    std::string fname = (sl != std::string::npos) ? raw_name.substr(sl + 1) : raw_name;
+    if (fname.empty()) return false;
+    std::string fn_u = to_upper(fname);
+    const bool is_bik = fn_u.ends_with(".BIK") || (u.find("/MOVIES/") != std::string::npos);
+    const bool is_xxx = fn_u.ends_with(".XXX");
+    if (!is_bik && !is_xxx) return false;
+    *chapter_out = ch;
+    *movie_out = is_bik;
+    *fname_out = fname;
+    return true;
+}
+
+void finalize_undub_items(const std::vector<std::tuple<VirtualEntry, int, bool, std::string>>& items)
+{
+    if (items.empty()) return;
+    std::unordered_map<std::string, int> chapter_count;
+    for (const auto& it : items) {
+        if (std::get<2>(it)) continue;
+        chapter_count[to_upper(std::get<3>(it))]++;
+    }
+    for (const auto& it : items) {
+        const VirtualEntry& ve = std::get<0>(it);
+        const int ch = std::get<1>(it);
+        const bool is_movie = std::get<2>(it);
+        const std::string& fname = std::get<3>(it);
+        const std::string fn_u = to_upper(fname);
+        if (is_movie) {
+            mount_entry("/game/NPUB31251/USRDIR/DLC_JPV/UNDUB/MOVIES/" + fname, ve);
+            g_vfs.undub_movies.insert(fn_u);
+            continue;
+        }
+        const bool in_main = g_vfs.files.count("/PS3_GAME/USRDIR/SQEX03GAME/COOKEDPS3/" + fn_u) > 0;
+        const bool in_jpv  = g_vfs.files.count("/GAME/NPUB31251/USRDIR/DLC_JPV/SQEX03GAME/COOKEDPS3/" + fn_u) > 0;
+        const bool shared  = (chapter_count[fn_u] > 1) || in_main || in_jpv;
+        if (shared) {
+            mount_entry("/game/NPUB31251/USRDIR/DLC_JPV/UNDUB/ADDSCENARIO0000" + std::to_string(ch) + "/" + fname, ve);
+            g_vfs.undub_by_chapter.insert(fn_u);
+            g_vfs.undub_chapter[ch].insert(fn_u);
+            if (in_main) g_vfs.undub_in_main.insert(fn_u);
+        } else {
+            mount_entry("/game/NPUB31251/USRDIR/DLC_JPV/UNDUB/COOKEDPS3/" + fname, ve);
+            g_vfs.undub_cooked.insert(fn_u);
+        }
+    }
+    g_vfs.undub_active = true;
+}
+
+bool mount_undub_zip(const fs::path& zip_path)
+{
+    std::vector<dod3setup::ZipEntry> entries;
+    std::string err;
+    if (!dod3setup::zip_list(zip_path, &entries, &err)) return false;
+
+    bool has_scenario = false;
+    for (const auto& e : entries) {
+        int ch; bool mv; std::string fn;
+        if (!e.dir && parse_undub_entry(e.name, &ch, &mv, &fn)) { has_scenario = true; break; }
+    }
+    if (!has_scenario) return false;
+    if (!has_base_jpv()) {
+        VFS_LOGW("Found JP DLC Undub ZIP %s, but base ADDJAPANESEVOICE DLC is not mounted", zip_path.filename().c_str());
+        return false;
+    }
+
+    int fd = ::open(zip_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    auto ah = std::make_unique<ArchiveHandle>();
+    ah->kind = SourceKind::ZipStored;
+    ah->fd = fd;
+    ah->path = zip_path.string();
+    ArchiveHandle* aptr = ah.get();
+    g_vfs.archives.push_back(std::move(ah));
+
+    std::vector<std::tuple<VirtualEntry, int, bool, std::string>> items;
+    for (const auto& e : entries) {
+        if (e.dir || (e.method != 0 && e.method != 8)) continue;
+        int ch; bool mv; std::string fn;
+        if (!parse_undub_entry(e.name, &ch, &mv, &fn)) continue;
+        uint8_t lh[30];
+        if (pread_all(fd, lh, 30, e.header) != 30) continue;
+        if (lh[0] != 'P' || lh[1] != 'K' || lh[2] != 3 || lh[3] != 4) continue;
+        uint16_t name_len = (uint16_t)lh[26] | ((uint16_t)lh[27] << 8);
+        uint16_t extra_len = (uint16_t)lh[28] | ((uint16_t)lh[29] << 8);
+        VirtualEntry ve;
+        ve.archive = aptr;
+        ve.kind = (e.method == 0) ? SourceKind::ZipStored : SourceKind::ZipDeflate;
+        ve.file_offset = e.header + 30 + name_len + extra_len;
+        ve.size = e.usize;
+        ve.csize = e.csize;
+        ve.priority = 32;
+        items.emplace_back(std::move(ve), ch, mv, std::move(fn));
+    }
+    if (items.empty()) {
+        g_vfs.archives.pop_back();
+        return false;
+    }
+    finalize_undub_items(items);
+    VFS_LOGI("Mounted JP DLC Undub ZIP: %s (%zu files, %zu chapter-routed, %zu movies)",
+             zip_path.filename().c_str(), items.size(), g_vfs.undub_by_chapter.size(), g_vfs.undub_movies.size());
+    return true;
+}
+
+bool mount_undub_dirs(const std::vector<fs::path>& scenario_dirs)
+{
+    if (scenario_dirs.empty()) return false;
+    if (!has_base_jpv()) {
+        VFS_LOGW("Found unpacked JP DLC Undub folders, but base ADDJAPANESEVOICE DLC is not mounted");
+        return false;
+    }
+    std::error_code ec;
+    std::vector<std::tuple<VirtualEntry, int, bool, std::string>> items;
+    for (const fs::path& dir : scenario_dirs) {
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            int ch; bool mv; std::string fn;
+            if (!parse_undub_entry(it->path().string(), &ch, &mv, &fn)) continue;
+            VirtualEntry ve;
+            ve.kind = SourceKind::HostFile;
+            ve.host_path = it->path().string();
+            ve.size = fs::file_size(it->path(), ec);
+            ve.priority = 32;
+            items.emplace_back(std::move(ve), ch, mv, std::move(fn));
+        }
+    }
+    if (items.empty()) return false;
+    finalize_undub_items(items);
+    VFS_LOGI("Mounted unpacked JP DLC Undub (%zu files, %zu chapter-routed, %zu movies)",
+             items.size(), g_vfs.undub_by_chapter.size(), g_vfs.undub_movies.size());
+    return true;
+}
+
 bool mount_movies_zip(const fs::path& zip_path)
 {
     std::vector<dod3setup::ZipEntry> entries;
@@ -655,6 +905,12 @@ bool mount_movies_zip(const fs::path& zip_path)
     if (!dod3setup::zip_list(zip_path, &entries, &err)) {
         VFS_LOGW("Skipping ZIP %s: %s", zip_path.c_str(), err.c_str());
         return false;
+    }
+
+    /* Skip Undub ZIPs here so mount_undub_zip() mounts them under DLC_JPV/UNDUB */
+    for (const auto& e : entries) {
+        int ch; bool mv; std::string fn;
+        if (!e.dir && parse_undub_entry(e.name, &ch, &mv, &fn)) return false;
     }
 
     /* Check if this ZIP contains .BIK movie files */
@@ -705,6 +961,7 @@ bool mount_movies_zip(const fs::path& zip_path)
         mounted++;
     }
 
+    if (mounted == 0) g_vfs.archives.pop_back();
     VFS_LOGI("Mounted MOVIES ZIP: %s (%zu .BIK files)", zip_path.filename().c_str(), mounted);
     return mounted > 0;
 }
@@ -720,6 +977,12 @@ void synthesize_jpv_lists()
         if (rel.ends_with(".BIK") || rel.ends_with(".EDAT") || rel.ends_with(".TXT")) continue;
         if (rel.ends_with(".XXX")) pkgs.push_back(rel);
         else others.push_back(rel);
+    }
+    if (g_vfs.undub_active) {
+        for (const std::string& fn : g_vfs.undub_cooked)
+            pkgs.push_back("/DLC_JPV/UNDUB/COOKEDPS3/" + fn);
+        for (const std::string& fn : g_vfs.undub_by_chapter)
+            pkgs.push_back("/DLC_JPV/UNDUB/CHAPTER/" + fn);
     }
     if (pkgs.empty()) return;
 
@@ -737,15 +1000,17 @@ void synthesize_jpv_lists()
 
     mount_entry("/game/NPUB31251/USRDIR/DLC_JPV/JPV_PKG_FILES.TXT", make_mem(pkgs));
     mount_entry("/game/NPUB31251/USRDIR/DLC_JPV/JPV_NON_PKG_FILES.TXT", make_mem(others));
-    VFS_LOGI("Synthesized JPV file lists in memory (%zu pkgs, %zu others)", pkgs.size(), others.size());
+    VFS_LOGI("Synthesized JPV file lists in memory (%zu pkgs, %zu others, undub=%d)",
+             pkgs.size(), others.size(), g_vfs.undub_active ? 1 : 0);
 }
 
 void collect_archives(const fs::path& dir, int depth,
                       std::vector<fs::path>& isos,
                       std::vector<fs::path>& pkgs,
-                      std::vector<fs::path>& zips)
+                      std::vector<fs::path>& zips,
+                      std::vector<fs::path>& undub_dirs)
 {
-    if (depth > 2) return;
+    if (depth > 5) return;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (ec) break;
@@ -754,7 +1019,12 @@ void collect_archives(const fs::path& dir, int depth,
         if (entry.is_directory(ec)) {
             if (name_u == "CACHE" || name_u == "GAMEDATA" || name_u == "GAME" ||
                 name_u == "SHADERS" || name_u == "SAVES") continue;
-            collect_archives(entry.path(), depth + 1, isos, pkgs, zips);
+            if (name_u.rfind("ADDSCENARIO0000", 0) == 0 && name_u.size() == 16 &&
+                name_u[15] >= '0' && name_u[15] <= '5') {
+                undub_dirs.push_back(entry.path());
+                continue;
+            }
+            collect_archives(entry.path(), depth + 1, isos, pkgs, zips, undub_dirs);
         } else if (entry.is_regular_file(ec)) {
             std::string ext = to_upper(entry.path().extension().string());
             if (ext == ".ISO") isos.push_back(entry.path());
@@ -783,14 +1053,15 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
     fs::create_directories(cache_dir, ec);
     const bool allow_mods = !fs::exists(cache_dir / "ES-DATA.off", ec);
 
-    std::vector<fs::path> isos, pkgs, zips;
-    collect_archives(base, 0, isos, pkgs, zips);
+    std::vector<fs::path> isos, pkgs, zips, undub_dirs;
+    collect_archives(base, 0, isos, pkgs, zips, undub_dirs);
     std::sort(isos.begin(), isos.end());
     std::sort(pkgs.begin(), pkgs.end());
     std::sort(zips.begin(), zips.end());
+    std::sort(undub_dirs.begin(), undub_dirs.end());
 
-    VFS_LOGI("Scanning %s: found %zu ISO, %zu PKG, %zu ZIP (mods=%s)",
-             base_dir, isos.size(), pkgs.size(), zips.size(), allow_mods ? "ON" : "OFF");
+    VFS_LOGI("Scanning %s: found %zu ISO, %zu PKG, %zu ZIP, %zu undub dirs (mods=%s)",
+             base_dir, isos.size(), pkgs.size(), zips.size(), undub_dirs.size(), allow_mods ? "ON" : "OFF");
 
     bool iso_ok = false;
     for (const auto& p : isos) {
@@ -810,7 +1081,12 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
                 VFS_LOGI("Skipping disabled mod ZIP: %s", p.filename().c_str());
                 continue;
             }
-            mount_movies_zip(p);
+            if (!mount_undub_zip(p)) {
+                mount_movies_zip(p);
+            }
+        }
+        if (!undub_dirs.empty()) {
+            mount_undub_dirs(undub_dirs);
         }
     }
 
@@ -851,6 +1127,11 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
 extern "C" bool dod3_android_vfs_spanish_active(void)
 {
     return g_vfs.spanish_active;
+}
+
+extern "C" bool dod3_android_vfs_undub_active(void)
+{
+    return g_vfs.undub_active;
 }
 
 extern "C" const char* dod3_android_vfs_eboot_path(void)

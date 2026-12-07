@@ -8,7 +8,26 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Current Version:** `v0.6.6` · **Android Port Creator:** `xGowther2102`  
+<p align="center">
+  <a href="https://github.com/xGowther2102/PDG3Android/releases/latest"><img src="https://img.shields.io/github/v/release/xGowther2102/PDG3Android?include_prereleases&label=release&color=e07a38" alt="Release" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/releases"><img src="https://img.shields.io/github/downloads/xGowther2102/PDG3Android/total?label=downloads&color=4c1" alt="Downloads" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/stargazers"><img src="https://img.shields.io/github/stars/xGowther2102/PDG3Android?label=stars&color=007ec6&style=flat" alt="Stars" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/commits"><img src="https://img.shields.io/github/last-commit/xGowther2102/PDG3Android?label=last%20commit&color=4c1" alt="Last Commit" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
+  <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
+  <br />
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+ arm64-v8a" />
+  <img src="https://img.shields.io/badge/PS3-BLUS31197%20(1.01)-003791?logo=playstation&logoColor=white" alt="PS3 BLUS31197 1.01" />
+  <img src="https://img.shields.io/badge/GPUs-Adreno%20%C2%B7%20Mali%20%C2%B7%20PowerVR-555555" alt="Adreno Mali PowerVR" />
+  <br />
+  <img src="https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?logo=vulkan&logoColor=white" alt="Vulkan 1.1+" />
+  <img src="https://img.shields.io/badge/AMD%20FSR-1.0-ED1C24?logo=amd&logoColor=white" alt="AMD FSR 1.0" />
+  <img src="https://img.shields.io/badge/SPIR--V-glslang-2B5B84" alt="SPIR-V glslang" />
+  <img src="https://img.shields.io/badge/SDL2-Android-1A5C9A" alt="SDL2 Android" />
+  <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20NDK-ARM64-00599C?logo=cplusplus&logoColor=white" alt="C++ NDK ARM64" />
+</p>
+
+> **Current Version:** `v0.6.8` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -27,7 +46,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.6.6` — **Active Development (Playable)**
+**Current Version:** `v0.6.8` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -84,9 +103,9 @@
 
 ## Key Features
 
-* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **`Sync Shader Compile` (`RSX_ASYNC_SHADERS=0`)** option in *System*, **Low Latency Mode (`OneFrameThreadLag=0`)**, **parallel SPIR-V shader optimization with persistent on-disk cache across APK updates, automatic background PSO cache save, mobile-tuned Vulkan render passes, Vulkan memory/render-target leak fixes, `R8_UNORM → RGBA8` expansion, Turnip barrier fixes, `preTransform` rotation fix, HUD health-bar flicker fix above 35 FPS, Mali / PowerVR sampler & depth format fallbacks**, audio QoS pacing, native PhysX `0xDF90` contact SPU lift, and 60+ FPS dragon camera/timing fixes.
-* **Configurable In-Game Performance HUD, Quick Menu & EBOOT 1.01 Tools:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity, plus a refreshed Material Dark **In-Game Quick Menu** (via Back) for live toggles (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, **Low Latency Mode**, core cheats, Perf HUD, and touch controls), a **save-busy exit guard**, and **[NEW - EXPERIMENTAL] EBOOT 1.01 Tools** (UE3 console bridge with **FreeCam** on/off, **Show HUD**, **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat FPS / Stat Unit**, **Commands** reference, custom input, and **Reset All**).
-* **Bilingual Launcher & 4-Step Setup Wizard:** Full English / Spanish UI with refreshed Material Dark components and unified Serif typography, guiding permissions and strict placement of required `.iso` + `1.01` update `.pkg`, optional `dlc/`, and optional `mods/`, alerting on misplaced files.
+* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *6 GB / Low-End* (`0.5x · 30 FPS`, reduced RAM caches), *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), **AMD FSR 1.0** (`EASU + RCAS` & `Sharpen-Only RCAS`) with tunable sharpness (`0.3`–`0.9`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **`Sync Shader Compile` (`RSX_ASYNC_SHADERS=0`)** option in *System*, **Low Latency Mode (`OneFrameThreadLag=0`)**, **parallel SPIR-V shader optimization with persistent on-disk cache across APK updates, automatic background PSO cache save, mobile-tuned Vulkan render passes, Vulkan memory/render-target leak fixes, `R8_UNORM → RGBA8` expansion, Turnip barrier fixes, `preTransform` rotation fix, HUD health-bar flicker fix above 35 FPS, Mali / PowerVR sampler & depth format fallbacks**, audio QoS pacing, native PhysX `0xDF90` contact SPU lift, and 60+ FPS dragon camera/timing fixes.
+* **Configurable In-Game Performance HUD, Quick Menu, Photo Mode (`CAM`) & EBOOT 1.01 Tools:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity, plus a refreshed Material Dark **In-Game Quick Menu** (via Back) for live toggles (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, **Low Latency Mode**, core cheats, Perf HUD, and touch controls), a **save-busy exit guard**, and **Photo Mode (`CAM`) & EBOOT 1.01 Tools** (collapsible floating Photo Mode bar with **Freeze**, **HUD**, **Slomo**, **FOV**, **TP**, **Hide UI**, and **Exit**, gamepad chords `SELECT + R3/L3/D-Pad/Start`, direct FreeCam shortcuts, **Pause**, **FreezeAll**, **Wireframe**, **Stat FPS / Stat Unit**, **Commands** reference, custom input, and **Reset All**).
+* **Bilingual Launcher, Mod-Safe Patching & 4-Step Setup Wizard:** Full English / Spanish UI with refreshed Material Dark components and unified Serif typography, guiding permissions and strict placement of required `.iso` + `1.01` update `.pkg`, optional `dlc/`, and optional `mods/` (including mod-safe `SQEX03GAME.XXX` script package patching and **JP DLC Undub** detection), alerting on misplaced files.
 * **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** Launcher **Trophy Viewer** (`TROPHY.TRP`, with fixed scrolling for unlocked trophies) and in-game PNG trophy unlock toast notifications; plus **portable `.zip` save & trophy backup/restore (Android ↔ PC)** in *Files* with automatic pre-import backups (`backups/`) and `:game`-running protection.
 * **[NEW - EXPERIMENTAL] Custom Vulkan GPU Drivers (`Drivers GPU (Exp.)`):** Dedicated sidebar tab clearly marked as experimental and powered by `libadrenotools`, supporting local `.zip` driver imports and an **online auto-installer** pulling from community repositories for **Adreno (Turnip / Gen8 / Qualcomm)** and **Mali / Immortalis (PanVK)**, with ELF64/API validation, per-driver shader/pipeline cache, **Adreno Turbo Mode (Exp.)**, **Turnip Sysmem Mode (`TU_DEBUG=sysmem`)** to avoid black flickering in Turnip GMEM, and **automatic Stock driver fallback** if boot fails.
 * **[NEW - EXPERIMENTAL] Experimental Cheats:** The *Cheats* tab now cleanly separates stable **Core Cheats** from a dedicated **Experimental Cheats** section.
@@ -95,6 +114,54 @@
 
 > [!WARNING]
 > **Experimental Zone (`Drivers GPU (Exp.)` & `Experimental Cheats`):** these features are experimental and depend on your SoC, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
+
+---
+
+## Photo Mode (`CAM`), Combos & UE3 Commands
+
+You can open FreeCam and run live UE3 console commands from the on-screen **`CAM`** button or from **EBOOT 1.01 Tools & Photo Mode** in the Quick Menu.
+
+### `CAM` Touch Bar
+Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), speed (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teleport Zero to the camera), **Hide UI** (tap screen to restore), and **Exit**.
+
+### Gamepad Combos (Hold `SELECT` + Button)
+| Combo | Action |
+| :--- | :--- |
+| `SELECT + R3` | Toggle FreeCam on / off |
+| `SELECT + L3` | Freeze / unfreeze world (`PlayersOnly`) |
+| `SELECT + D-Pad Down` | Hide / show HUD |
+| `SELECT + D-Pad Left` | Cycle Slow-Mo (`1x` / `0.5x` / `0.25x`) |
+| `SELECT + D-Pad Up` | 1-Tap Photo Mode |
+| `SELECT + Start` | Reset all |
+
+### Direct Controls Inside FreeCam (`CAM`)
+| Control | Action |
+| :--- | :--- |
+| `Left Stick` / `Right Stick` | Fly / look |
+| `L2` / `R2` | Move camera down / up |
+| `Circle` | Fast movement (turbo) |
+| `D-Pad Up` / `Down` | Adjust `FOV -` / `FOV +` |
+| `D-Pad Left` / `Right` | Freeze world / toggle HUD |
+| `Square` | Cycle `Slomo` (`1x` / `0.5x` / `0.25x`) |
+| `Triangle` | Teleport Zero to camera (`TP`) |
+| `R1` | Hide / show legend and bar |
+| `L3` | Exit FreeCam |
+
+### UE3 Command List & Examples (Quick Menu)
+| Command | Example | Description |
+| :--- | :--- | :--- |
+| `ToggleDebugCamera 0` | `ToggleDebugCamera 0` | Toggles FreeCam on or off |
+| `Sqex03_DebugDrawHUD` / `Show HUD` | `Sqex03_DebugDrawHUD` | Hides or shows the in-game HUD |
+| `PlayersOnly` | `PlayersOnly` | Freezes world, physics, and animations while keeping camera movement active |
+| `Slomo <speed>` | `Slomo 0.5` / `Slomo 1.0` | Sets game speed (slow motion or normal) |
+| `FOV <deg>` | `FOV 95` / `FOV 70` | Temporarily changes camera field of view |
+| `TeleportPawnToCamera` | `TeleportPawnToCamera` | Teleports Zero to the current camera position |
+| `Pause` / `FreezeAll` / `PauseRenderClock` | `FreezeAll` | Pauses gameplay or freezes shader/effect clocks |
+| `Viewmode <mode>` | `Viewmode Wireframe` / `Viewmode Lit` | Switches render mode (`Wireframe`, `Lit`, `LightingOnly`) |
+| `Show <layer>` | `Show Particles` / `Show Fog` | Toggles render layers (`PostProcess`, `Particles`, `Fog`, `StaticMeshes`, `SkeletalMeshes`) |
+| `KillParticles` | `KillParticles` | Clears currently active particles |
+| `Gamma <value>` | `Gamma 2.2` | Adjusts display gamma |
+| `Stat <metric>` | `Stat FPS` / `Stat Unit` | Displays engine stats (`FPS`, `Unit`, `Levels`, `Sounds`) |
 
 ---
 
@@ -128,7 +195,13 @@
 
 ## Version History
 
-* **`v0.6.6` (Current):**
+* **`v0.6.8` (Current):**
+  * **Higher ARM64 Performance & Combat Stability:** native ARM64 execution and Android build optimizations for higher combat FPS and steadier frame times, alongside high-framerate gameplay accuracy above 30/60+ FPS (Intoner gauge drain and dragon homing projectile expiry).
+  * **AMD FSR 1.0 Upscaling & Mobile Vulkan Optimizations:** added **AMD FSR 1.0 (`EASU + RCAS`)** and **Sharpen-Only (`RCAS`)** modes with tunable sharpness (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, scoped snapshot barriers (`RSX_SNAPSHOT_SCOPED_BARRIERS`), lock-free shader compilation outside pipeline locks, and non-blocking PSO cache saves.
+  * **New `6 GB / Low-End` Preset & Physics/Particle Scaling:** dedicated quick profile (`0.5x · 30 FPS`, reduced RAM/GPU caches with launcher auto-hint for 6 GB / Mali / low-end devices), dynamic `MaxPhysicsSubsteps` clamping, particle LOD scaling, and `UpdateWind` skip on low profiles.
+  * **Photo Mode (`CAM`) & Gamepad Combos:** on-screen `CAM` button with a collapsible floating Photo Mode bar (*Freeze*, *HUD*, *Slomo*, *FOV*, *TP*, *Hide UI*, *Exit*), contextual controls legend, gamepad chords (`SELECT + R3/L3/D-Pad/Start`), and direct FreeCam shortcuts.
+  * **Script Package Mods (`SQEX03GAME.XXX`), JP DLC Undub, Ultrawide HUD & Android Stability:** in-memory script patching compatible with mods and fan translations replacing `SQEX03GAME.XXX` while keeping in-game Settings pages, **JP DLC Undub** support/detection, improved ultrawide (`20:9` / `21:9`) HUD marker projection, and manifest config-change hardening to prevent unnecessary Activity restarts.
+* **`v0.6.6`:**
   * **Less Shader Stutter & Persistent Cache:** lock-free parallel SPIR-V shader optimization, deduplicated pipeline render states, on-disk shader cache preserved across APK updates, and automatic Vulkan pipeline cache saving when moving the app to background.
   * **Faster CPU/SPU & Smoother Audio:** ARM64 SPU fast-path optimizations, Android-tuned garbage-collection threads, and audio thread QoS + clock pacing to prevent audio dropouts during heavy battles.
   * **Lower Input Lag & Dragon Camera Fix:** new **Low Latency Mode** (`OneFrameThreadLag=0`), faster controller polling on Android, zero forced deadzone on virtual touch sticks, lighter touch stick redraws, and 60+ FPS camera speed fix while riding the dragon.
@@ -164,3 +237,13 @@
 ## Build & Development Guide
 
 Technical build instructions (NDK cross-compilation for `libdod3.so`, `Debug` vs signed `Release` APKs, and repository layout) are documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+---
+
+## Support the Project
+
+If you enjoy **PDG3Android** and would like to optionally support ongoing Android development and device testing:
+
+<p align="center">
+  <a href="https://ko-fi.com/xGowther2102"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support on Ko-fi" /></a>
+</p>

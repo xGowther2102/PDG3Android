@@ -453,16 +453,22 @@ static void apply_priority(pthread_t pt, DWORD tid, int level, int is_self)
 #endif
 }
 
-static void apply_affinity(pthread_t pt, DWORD_PTR mask)
+static void apply_affinity(pthread_t pt, DWORD tid, DWORD_PTR mask)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__)
     cpu_set_t set; CPU_ZERO(&set);
     for (unsigned i = 0; i < 8 * sizeof mask && i < CPU_SETSIZE; i++)
         if (mask & ((DWORD_PTR)1 << i)) CPU_SET(i, &set);
+#if defined(__ANDROID__)
+    if (tid) sched_setaffinity((pid_t)tid, sizeof set, &set);
+    (void)pt;
+#else
     pthread_setaffinity_np(pt, sizeof set, &set);
+    (void)tid;
+#endif
 #else
     /* Apple Silicon has no thread affinity; QoS (above) is the lever there. */
-    (void)pt; (void)mask;
+    (void)pt; (void)tid; (void)mask;
 #endif
 }
 
@@ -503,7 +509,7 @@ static void* thread_trampoline(void* p)
     pthread_mutex_unlock(&s_lock);
 
     if (prio != THREAD_PRIORITY_NORMAL) apply_priority(pthread_self(), t->tid, prio, 1);
-    if (aff) apply_affinity(pthread_self(), aff);
+    if (aff) apply_affinity(pthread_self(), t->tid, aff);
 
     DWORD rc = t->fn ? t->fn(t->arg) : (DWORD)t->fn_crt(t->arg);
     t_current_thread = NULL;
@@ -1018,7 +1024,7 @@ DWORD_PTR SetThreadAffinityMask(HANDLE h, DWORD_PTR mask)
         started = t->started;
         pthread_mutex_unlock(&s_lock);
     }
-    if (started) apply_affinity(pt, mask);
+    if (started) apply_affinity(pt, tid, mask);
     return prev;
 }
 

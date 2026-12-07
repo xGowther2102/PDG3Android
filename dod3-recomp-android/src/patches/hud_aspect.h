@@ -12,6 +12,9 @@
 void dod3_hud_aspect(int phase, uint32_t canvas, bool on);
 void dod3_hud_aspect_blood(bool begin);
 
+/* Active viewport aspect ratio when non-16:9, or 16:9 otherwise. */
+float dod3_hud_current_aspect();
+
 /* Once at boot, after the lifted function table is registered: the hooks
  * that keep the HUD's markers on the view. */
 void dod3_hud_aspect_install();

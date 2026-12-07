@@ -33,11 +33,16 @@ static inline int timespec_get(struct timespec* ts, int base) { (void)base; retu
 #ifndef _WIN32
 #include <unistd.h>
 #endif
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 #include <string.h>
 
 /* Environment switches are read where they are used, some of them per call:
  * answer from the pointer-keyed cache (ps3emu/env_cache.h). */
 #include "ps3emu/vm_watch.h"
+extern uint64_t vm_watch_arm_open(uint32_t ea, uint32_t len, uint32_t* unwatched, uint32_t* open, uint32_t cap);
+extern uint32_t vm_watch_page_size(void);
 #include "ps3emu/env_cache.h"
 #define getenv(name) ps3_env(name)
 #include "ps3emu/log_first.h"
@@ -1329,13 +1334,8 @@ static void eng_unvtc_3d_slice(u8* dst, const u8* src, u32 blocks, u32 d, u32 z,
  * single lane is one dependent 64-bit multiply per 8 bytes, latency-bound at a
  * few GB/s, and it was 13% of the draw engine's time in Drakengard 3's battle
  * areas. The lanes run in parallel and cover every byte as before. */
-static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
-                                    int* readable)
+static u64 eng_bytes_hash(const u8* src, u32 span)
 {
-    /* in tiled main memory, every byte the texture's texels are stored in */
-    if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
-    const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
-    if (!src) { *readable = 0; return 0; }
     const u64 P = 1099511628211ull;
     u64 h[8];
     for (int k = 0; k < 8; k++) h[k] = 1469598103934665603ull + (u64)k;
@@ -1348,8 +1348,17 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
     u64 hash = 1469598103934665603ull;
     for (int k = 0; k < 8; k++) hash = (hash ^ h[k]) * P;
     for (; i < span; i++) { hash ^= src[i]; hash *= P; }
-    *readable = 1;
     return hash;
+}
+static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+                                    int* readable)
+{
+    /* in tiled main memory, every byte the texture's texels are stored in */
+    if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
+    const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
+    if (!src) { *readable = 0; return 0; }
+    *readable = 1;
+    return eng_bytes_hash(src, span);
 }
 
 static int eng_staging_reserve(u32 bytes)
@@ -1673,6 +1682,46 @@ int rsx_aa_mode(void)
     return g_rsx_aa;
 }
 
+/* RSX_FSR: ""/0 (off), "1"/"fsr1"/"easu" (EASU + RCAS), "2"/"rcas"/"sharpen" (RCAS only).
+ * RSX_FSR_SHARP: 0.0..1.0 (default 0.7). Live-updated by settings_menu.cpp. */
+int g_rsx_fsr = -1;
+float g_rsx_fsr_sharp = -1.0f;
+int rsx_fsr_mode(void)
+{
+    if (g_rsx_fsr < 0) {
+        const char* e = getenv("RSX_FSR");
+        g_rsx_fsr = 0;
+        if (e && (!strcmp(e, "1") || !strcmp(e, "fsr1") || !strcmp(e, "easu"))) g_rsx_fsr = 1;
+        else if (e && (!strcmp(e, "2") || !strcmp(e, "rcas") || !strcmp(e, "sharpen"))) g_rsx_fsr = 2;
+    }
+    return g_rsx_fsr;
+}
+float rsx_fsr_sharpness(void)
+{
+    if (g_rsx_fsr_sharp < 0.0f) {
+        const char* e = getenv("RSX_FSR_SHARP");
+        float v = (e && *e) ? (float)atof(e) : 0.7f;
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        g_rsx_fsr_sharp = v;
+    }
+    return g_rsx_fsr_sharp;
+}
+
+static int eng_low_ram_mode(void)
+{
+    static int s_low_ram = -1;
+    if (s_low_ram < 0) {
+        const char* e = getenv("DOD3_LOW_RAM");
+        s_low_ram = (e && *e && e[0] != '0') ? 1 : 0;
+    }
+    return s_low_ram;
+}
+static u32 eng_max_textures(void)
+{
+    return eng_low_ram_mode() ? (ENG_MAX_TEXTURES < 512u ? ENG_MAX_TEXTURES : 512u) : ENG_MAX_TEXTURES;
+}
+
 /* Set (by the port's settings page) when RSX_VSYNC / RSX_DISPLAY /
  * RSX_WINDOW have changed; the backend applies them at its next message
  * pump and clears it. */
@@ -1699,6 +1748,87 @@ static int eng_tex_watch_arm(u32 location, u32 offset, u32 span, u64* stamp)
     if (!ea) { *stamp = 0; return 0; }
     *stamp = vm_watch_arm(ea, span, &unwatched);
     return unwatched == 0;
+}
+
+/* A texture of which some pages cannot be protected.
+ *
+ * Its memory rarely starts or ends at a page's edge, and what lies beside it
+ * there -- another texture being streamed in, anything -- is written now and
+ * then: the page stays open for two seconds (vm_watch.h), and the whole
+ * texture was hashed every frame for as long, megabytes for the sake of one
+ * page. The pages that are protected, and were when the content was last
+ * known, have not been written while the stamp is the same; so only those
+ * open then or now are looked at, against what they held then. A stamp that
+ * moved, a page open that was not, or more of them than are kept: the whole
+ * texture, as before. RSX_TEX_PAGES=0: always. */
+#define ENG_TEX_OPEN 16u
+static struct { u32 n; u32 page[ENG_TEX_OPEN]; u64 hash[ENG_TEX_OPEN]; } s_tex_open[ENG_MAX_TEXTURES];   /* by entry */
+static unsigned long long s_tex_parts_total;
+int g_rsx_tex_pages = -1;   /* a host may switch it in a run */
+static int eng_tex_pages_on(void)
+{
+    if (g_rsx_tex_pages < 0) { const char* e = getenv("RSX_TEX_PAGES"); g_rsx_tex_pages = !(e && e[0] == '0'); }
+    return g_rsx_tex_pages && !s_guest_reader;
+}
+/* As eng_tex_watch_arm, and the pages left open. *base: the bytes' address in
+ * the guest's memory, and *len how many, for eng_tex_page_hash. */
+static u64 eng_tex_watch_arm_open(u32 location, u32 offset, u32 span, u32* n_open, u32* open, u32* base, u32* len)
+{
+    *n_open = ~0u;
+    if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
+    const u32 ea = cellGcmResolveLocated(location == RSX_LOCATION_LOCAL, offset);
+    if (!ea) return 0;
+    *base = ea; *len = span;
+    return vm_watch_arm_open(ea, span, n_open, open, ENG_TEX_OPEN);
+}
+static int eng_tex_page_hash(u32 base, u32 len, u32 page, u64* out)
+{
+    const u64 size = vm_watch_page_size();
+    u64 a = ((u64)base & ~(size - 1u)) + (u64)page * size, b = a + size;
+    const u64 end = (u64)base + len;
+    if (a < base) a = base;
+    if (b > end) b = end;
+    if (a >= b || !vm_base || (ppu_vm_size && b > ppu_vm_size)) return 0;
+    *out = eng_bytes_hash(vm_base + a, (u32)(b - a));
+    return 1;
+}
+/* Whether the entry's content is what it was, from the pages open now and
+ * those open at the last look alone. `same`: the stamp is that look's. Keeps
+ * what is open now for the next. */
+static int eng_tex_parts_same(u32 entry, int same, int was_watched, u32 base, u32 len, u32 n_open, const u32* open)
+{
+    const u32 had = s_tex_open[entry].n;
+    int ok = same && n_open <= ENG_TEX_OPEN && (had || was_watched);
+    for (u32 i = 0; ok && i < had; i++) {
+        u64 h = 0;
+        ok = eng_tex_page_hash(base, len, s_tex_open[entry].page[i], &h) && h == s_tex_open[entry].hash[i];
+    }
+    for (u32 i = 0; ok && i < n_open; i++) {
+        u32 k = 0;
+        while (k < had && s_tex_open[entry].page[k] != open[i]) k++;
+        ok = k < had;
+    }
+    if (ok) {   /* those protected since are looked at no more */
+        u32 n = 0;
+        for (u32 k = 0; k < had; k++)
+            for (u32 i = 0; i < n_open; i++)
+                if (s_tex_open[entry].page[k] == open[i]) {
+                    s_tex_open[entry].page[n] = open[i]; s_tex_open[entry].hash[n] = s_tex_open[entry].hash[k];
+                    n++;
+                    break;
+                }
+        s_tex_open[entry].n = n;
+        return 1;
+    }
+    /* What they hold now, before the whole is hashed: bytes written in
+     * between are then another content at the next look, never missed. */
+    s_tex_open[entry].n = 0;
+    if (n_open && n_open <= ENG_TEX_OPEN) {
+        u32 n = 0;
+        while (n < n_open && eng_tex_page_hash(base, len, open[n], &s_tex_open[entry].hash[n])) { s_tex_open[entry].page[n] = open[n]; n++; }
+        if (n == n_open) s_tex_open[entry].n = n;
+    }
+    return 0;
 }
 
 static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
@@ -1766,8 +1896,20 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                 /* Armed before the hash, so a write during or after it
                  * changes next frame's stamp. */
                 u64 st = 0;
-                const int watched = eng_tex_watch_arm(location, offset, span, &st);
-                if (watched && e->watched && st == e->watch_stamp) need_hash = 0;
+                int watched;
+                if (eng_tex_pages_on()) {
+                    u32 n_open = ~0u, open[ENG_TEX_OPEN], base = 0, len = 0;
+                    st = eng_tex_watch_arm_open(location, offset, span, &n_open, open, &base, &len);
+                    watched = n_open == 0;
+                    const u32 entry = (u32)(e - g.textures);
+                    const int same = st == e->watch_stamp;
+                    if (watched && e->watched && same) need_hash = 0;
+                    else if (eng_tex_parts_same(entry, same, (int)e->watched, base, len, n_open, open)) { need_hash = 0; s_tex_parts_total++; }
+                } else {
+                    watched = eng_tex_watch_arm(location, offset, span, &st);
+                    if (watched && e->watched && st == e->watch_stamp) need_hash = 0;
+                    s_tex_open[e - g.textures].n = 0;
+                }
                 e->watch_stamp = st; e->watched = (u32)watched;
                 if (!need_hash) { s_fstat.tex_skipped++; s_tex_skips_total++; }
                 /* RSX_TEX_WATCH_CHECK=1: hash anyway, and report a texture
@@ -1814,6 +1956,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                     e->standin = s_upload_standin;
                 }
             }
+            if (need_hash && (!readable || e->content_hash != hash)) s_tex_open[e - g.textures].n = 0;   /* not taken in: the whole again */
         }
         e->last_use_serial = ++g.texture_use_serial;
         return e->handle;
@@ -1821,7 +1964,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
 
     u32 index;
     u32 evicted = 0;
-    if (g.n_textures < ENG_MAX_TEXTURES) {
+    if (g.n_textures < eng_max_textures()) {
         index = g.n_textures++;
     } else {
         index = 0;
@@ -1850,6 +1993,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
     if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
     if (e.handle || !evicted) {
         g.textures[index] = e;
+        s_tex_open[index].n = 0;
         if (evicted) eng_tex_index_rebuild(); else eng_tex_index_add(index);
     }
     return e.handle;
@@ -2593,6 +2737,9 @@ static void* eng_pipe_worker(void* arg)
     pthread_setname_np("rsx pipeline build");
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "rsx pipe build");
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
 #endif
     for (;;) {
         pj_lock(&s_pj_mu);
@@ -2646,8 +2793,9 @@ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_b
 #else
             pthread_attr_setstacksize(&at, 64u << 20);   /* glslang and spirv-opt recurse deeply */
 #endif
-            const int rc = pthread_create(&s_pj_threads[t], &at, eng_pipe_worker, NULL);
+            int rc = pthread_create(&s_pj_threads[t], &at, eng_pipe_worker, NULL);
             pthread_attr_destroy(&at);
+            if (rc != 0) rc = pthread_create(&s_pj_threads[t], NULL, eng_pipe_worker, NULL);
             if (rc != 0) break;
 #endif
             s_pj_nthreads++;
@@ -2664,7 +2812,7 @@ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_b
     static u32 budget_frame;
     static long left_us;
 #ifdef __ANDROID__
-    if (wait_ms < 0) { const char* e = getenv("RSX_ASYNC_WAIT_MS"); wait_ms = e ? atol(e) : 3; }
+    if (wait_ms < 0) { const char* e = getenv("RSX_ASYNC_WAIT_MS"); wait_ms = e ? atol(e) : (eng_low_ram_mode() ? 1 : 3); }
 #else
     if (wait_ms < 0) { const char* e = getenv("RSX_ASYNC_WAIT_MS"); wait_ms = e ? atol(e) : 8; }
 #endif
@@ -3555,6 +3703,10 @@ typedef struct {
 #define ENG_VC_BUDGET ((size_t)384 << 20)
 #endif
 #define ENG_VC_GPU_MIN ((size_t)64 << 10)    /* entries this big get a buffer */
+static size_t eng_vc_budget(void)
+{
+    return eng_low_ram_mode() ? ((size_t)48 << 20) : ENG_VC_BUDGET;
+}
 static EngVCEntry* s_vc;
 static u32 s_vc_count;
 static size_t s_vc_bytes;
@@ -3853,7 +4005,8 @@ static void eng_vc_evict(void)
     u32 n_recent = 0;
     for (u32 i = 0; i < ENG_VC_SLOTS; i++)
         if (s_vc[i].key && s_vc[i].last_frame + 1u >= g.frames) { recent += s_vc[i].bytes; n_recent++; }
-    const int keep_none = recent > ENG_VC_BUDGET / 2u || n_recent > ENG_VC_SLOTS / 2u;
+    const size_t vc_budget = eng_vc_budget();
+    const int keep_none = recent > vc_budget / 2u || n_recent > ENG_VC_SLOTS / 2u;
     EngVCEntry* old = s_vc;
     s_vc = (EngVCEntry*)calloc(ENG_VC_SLOTS, sizeof *s_vc);
     if (!s_vc) { s_vc = old; return; }
@@ -3875,7 +4028,7 @@ static void eng_vc_store(u64 key, const EngVCFill* f, const u8* verts,
                          u32 n_verts, u32 stride, u32 n_source_refs,
                          int indexed, const u32* indices, u32 n_draw)
 {
-    if (s_vc_bytes > ENG_VC_BUDGET || s_vc_count >= ENG_VC_SLOTS * 3u / 4u)
+    if (s_vc_bytes > eng_vc_budget() || s_vc_count >= ENG_VC_SLOTS * 3u / 4u)
         eng_vc_evict();
     EngVCEntry* e = eng_vc_slot(key);
     if (!e) return;
@@ -5544,12 +5697,13 @@ static void eng_present(u32 buffer_id)
               /* The texture write-watch's work in the window, when it runs. */
               if (eng_tex_watch_on()) {
                   static uint64_t f0;
-                  static unsigned long long s0;
+                  static unsigned long long s0, p0;
                   uint64_t f = 0, pp = 0;          /* vm_watch_stats takes uint64_t: unsigned long on Linux */
                   vm_watch_stats(&f, &pp);
-                  fprintf(stderr, "; watch: %llu faults, %llu hashes saved, %llu pages protected in all",
-                          (unsigned long long)(f - f0), s_tex_skips_total - s0, (unsigned long long)pp);
-                  f0 = f; s0 = s_tex_skips_total;
+                  fprintf(stderr, "; watch: %llu faults, %llu hashes saved (%llu by pages), %llu pages protected in all",
+                          (unsigned long long)(f - f0), s_tex_skips_total - s0,
+                          s_tex_parts_total - p0, (unsigned long long)pp);
+                  f0 = f; s0 = s_tex_skips_total; p0 = s_tex_parts_total;
               }
               fputc('\n', stderr);
               win_start = now; worst = 0.0; n = 0; slow = 0;

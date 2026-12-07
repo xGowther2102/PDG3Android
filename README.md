@@ -8,7 +8,26 @@
   <img src="assets/pdg3android_logo_white_rounded.png" alt="PDG3Android Logo" width="520" />
 </p>
 
-> **Versión actual:** `v0.6.6` · **Creador del port Android:** `xGowther2102`  
+<p align="center">
+  <a href="https://github.com/xGowther2102/PDG3Android/releases/latest"><img src="https://img.shields.io/github/v/release/xGowther2102/PDG3Android?include_prereleases&label=release&color=e07a38" alt="Release" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/releases"><img src="https://img.shields.io/github/downloads/xGowther2102/PDG3Android/total?label=downloads&color=4c1" alt="Downloads" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/stargazers"><img src="https://img.shields.io/github/stars/xGowther2102/PDG3Android?label=stars&color=007ec6&style=flat" alt="Stars" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/commits"><img src="https://img.shields.io/github/last-commit/xGowther2102/PDG3Android?label=last%20commit&color=4c1" alt="Last Commit" /></a>
+  <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
+  <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-apoyar-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
+  <br />
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+ arm64-v8a" />
+  <img src="https://img.shields.io/badge/PS3-BLUS31197%20(1.01)-003791?logo=playstation&logoColor=white" alt="PS3 BLUS31197 1.01" />
+  <img src="https://img.shields.io/badge/GPUs-Adreno%20%C2%B7%20Mali%20%C2%B7%20PowerVR-555555" alt="Adreno Mali PowerVR" />
+  <br />
+  <img src="https://img.shields.io/badge/Vulkan-1.1%2B-AC162C?logo=vulkan&logoColor=white" alt="Vulkan 1.1+" />
+  <img src="https://img.shields.io/badge/AMD%20FSR-1.0-ED1C24?logo=amd&logoColor=white" alt="AMD FSR 1.0" />
+  <img src="https://img.shields.io/badge/SPIR--V-glslang-2B5B84" alt="SPIR-V glslang" />
+  <img src="https://img.shields.io/badge/SDL2-Android-1A5C9A" alt="SDL2 Android" />
+  <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20NDK-ARM64-00599C?logo=cplusplus&logoColor=white" alt="C++ NDK ARM64" />
+</p>
+
+> **Versión actual:** `v0.6.8` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -27,7 +46,7 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.6.6` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.6.8` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
@@ -85,20 +104,20 @@
 ## Características principales
 
 ### Motor nativo y renderizado Vulkan
-* **Perfiles gráficos rápidos:** *Recomendado*, *Baja* (`480p`, alcance y vegetación reducidos + modo UE3 bajo), *Media* (`540p · 30 FPS`), *Alta*, *Muy Alta* y *Personalizado* accesibles desde *Inicio* y *Gráficos*.
-* **Escalado, distancia y sincronización:** resolución configurable (`0.5x`, `0.67x` 480p hasta `2.0x`), alcance de dibujado (`0.5x`–`10x`), LOD de vegetación (`0.4x`–`10x`), **Geometría y texturas UE3 bajas** (mantiene nítido el HUD), límite de FPS (`30`, `60`, *Adaptativo*, *Sin límite*), V-Sync, FXAA, AF (`1x`–`16x`), sombras (*Off*–*Ultra*), Post-FX, DoF, Motion Blur y distorsión de combate.
+* **Perfiles gráficos rápidos:** *Recomendado*, *6 GB / Gama baja* (`0.5x · 30 FPS`, cachés reducidas en RAM), *Baja* (`480p`, alcance y vegetación reducidos + modo UE3 bajo), *Media* (`540p · 30 FPS`), *Alta*, *Muy Alta* y *Personalizado* accesibles desde *Inicio* y *Gráficos*.
+* **Escalado, distancia y sincronización:** resolución configurable (`0.5x`, `0.67x` 480p hasta `2.0x`), **AMD FSR 1.0** (`EASU + RCAS` y `Solo nitidez RCAS`) con enfoque configurable (`0.3`–`0.9`), alcance de dibujado (`0.5x`–`10x`), LOD de vegetación (`0.4x`–`10x`), **Geometría y texturas UE3 bajas** (mantiene nítido el HUD), límite de FPS (`30`, `60`, *Adaptativo*, *Sin límite*), V-Sync, FXAA, AF (`1x`–`16x`), sombras (*Off*–*Ultra*), Post-FX, DoF, Motion Blur y distorsión de combate.
 * **Optimizaciones Vulkan y SPU:** agrupado por pase para GPUs móviles, barreras de imagen y actualización de descriptores aceleradas, descarte de profundidad en pases 2D/Post-FX, menor consumo de RAM y CPU, caché de pipelines Vulkan y SPIR-V en `/sdcard/Drakengard3/cache/` (conservada entre actualizaciones del APK y guardada automáticamente al pasar a segundo plano), optimización SPIR-V en paralelo, opción **`Sync Shader Compile`** en *Sistema*, **Modo Baja Latencia (`OneFrameThreadLag=0`)**, expansión `R8_UNORM → RGBA8`, dependencias de *render pass* y barreras reforzadas para Turnip, corrección de `preTransform`, arreglo del parpadeo de la barra de vida del HUD sobre 35 FPS, fallback automático de formato de profundidad y compatibilidad de samplers para GPUs **Mali / PowerVR**, priorización QoS de audio y arreglos de timing/cámara en dragón a 60+ FPS.
 * **Medidor de rendimiento en juego:** barra HUD configurable con FPS, frametime (`ms`), carga/frecuencia de CPU, reloj/carga de GPU, RAM y temperatura.
 
 ### Gestor de archivos, DLCs y Mods
 * **Lectura directa sin descomprimir:** lee la imagen `.iso` desencriptada (USA), actualización oficial `1.01` `.pkg`, los 20 paquetes DLC oficiales (`NPUB31251`, sin requerir `.rap`/`.edat`) y mods `.pkg` / `.zip`.
 * **Asistente de instalación en 4 pasos:** verificación guiada al primer inicio (permisos, archivos obligatorios, DLCs opcionales y mods con alertas ante rutas incorrectas).
-* **Separación estricta de carpetas y soporte Español:** activación o desactivación individual de paquetes opcionales en `/sdcard/Drakengard3/mods/` (incluidos parches de Traducción al Español y `MOVIES.ZIP`).
+* **Separación estricta de carpetas, mods y soporte Español / Undub:** activación o desactivación individual de paquetes opcionales en `/sdcard/Drakengard3/mods/` (incluidos parches de Traducción al Español, detección **JP DLC Undub**, `MOVIES.ZIP` y parcheo en memoria compatible con mods que reemplazan `SQEX03GAME.XXX`).
 * **Respaldo portátil de partidas (`.zip` Android ↔ PC):** desde *Archivos*, exporta e importa `savedata/` y `trophies/` en archivos `.zip` portátiles con copia de seguridad automática previa en `backups/` y verificación para evitar sobrescrituras mientras `:game` está en ejecución.
 
 ### Menú rápido, Trofeos, Trucos y Drivers GPU
 * **Menú Rápido en partida:** al pulsar **Atrás** durante el juego se despliega un panel Material Dark con ajustes en tiempo real (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, **Modo Baja Latencia**, trucos base, HUD de rendimiento y controles táctiles) junto con **protección de guardado al salir** que espera a que finalice el autoguardado antes de cerrar `:game`.
-* **[NUEVO - EXPERIMENTAL] Herramientas EBOOT 1.01 en Menú Rápido:** consola de comandos UE3 integrada con botones directos para activar/salir de **FreeCam**, ocultar **HUD** (modo foto), **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat Unit / Stat FPS**, catálogo de **Comandos**, entrada manual y **Restaurar todo**.
+* **Herramientas EBOOT 1.01 y Modo Foto (`CAM`):** consola de comandos UE3 y barra flotante plegable desde `CAM` o el Menú Rápido (*Congelar*, *HUD*, *Slomo*, *FOV*, *TP*, *Ocultar UI* y *Salir*), combos de mando (`SELECT + R3/L3/Cruceta/Start`), atajos directos dentro de Cámara Libre, **Pause**, **FreezeAll**, **Wireframe**, **Stat Unit / Stat FPS**, catálogo de **Comandos**, entrada manual y **Restaurar todo**.
 * **Trofeos PS3 (`NPWR04682`):** visor integrado en el launcher (con desplazamiento corregido en la lista de trofeos desbloqueados) y notificaciones *toast* en pantalla con el ícono PNG del trofeo al desbloquearse en partida.
 * **[NUEVO - EXPERIMENTAL] Drivers GPU Vulkan (`Drivers GPU (Exp.)`):** nueva pestaña lateral destacada como zona experimental e impulsada por `libadrenotools`, con soporte para importar drivers locales `.zip` o usar el **instalador automático online** conectado a repositorios comunitarios de **Adreno (Turnip / Gen8 / Qualcomm)** y **Mali / Immortalis (PanVK)**; incluye validación ELF64/API, caché de shaders separada por driver, **Modo Turbo Adreno (Exp.)**, **Modo Turnip Sysmem (`TU_DEBUG=sysmem`)** para evitar parpadeos negros en Turnip GMEM y **reversión automática al driver Stock** si el juego falla al arrancar.
 * **[NUEVO - EXPERIMENTAL] Trucos Experimentales:** la pestaña *Trucos* ahora separa los trucos base estables de la nueva sección dedicada a **Trucos Experimentales**.
@@ -111,6 +130,54 @@
 * **Launcher bilingüe:** selector completo en **Inglés / Español** con tipografía Serif unificada.
 * **Regreso limpio al launcher:** al pulsar el botón o gesto **Atrás** durante la partida se abre la confirmación *Salir al Launcher* (`Seguir jugando` / `Salir al launcher`), liberando completamente el proceso `:game`.
 * **Captura de errores y exportación `.txt`:** detección automática de excepciones Java y cierres nativos (`ApplicationExitInfo`) al reabrir el launcher, con diálogo para **copiar el informe al portapapeles** o **guardarlo en `.txt`** dentro de `/sdcard/Drakengard3/logs/`.
+
+---
+
+## Modo Foto (`CAM`), combos y comandos UE3
+
+Desde el botón táctil **`CAM`** en pantalla o desde **Herramientas EBOOT 1.01 y Modo Foto** en el Menú Rápido puedes controlar la cámara libre y ejecutar comandos del motor UE3 en vivo.
+
+### Barra táctil `CAM`
+Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congelar** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), velocidad (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teletransportar a Zero a la cámara), **Ocultar UI** (toca la pantalla para volver) y **Salir**.
+
+### Combos en Gamepad (mantener `SELECT` + botón)
+| Combinación | Acción |
+| :--- | :--- |
+| `SELECT + R3` | Activar / salir de Cámara Libre |
+| `SELECT + L3` | Congelar / descongelar mundo (`PlayersOnly`) |
+| `SELECT + Cruceta Abajo` | Ocultar / mostrar HUD |
+| `SELECT + Cruceta Izquierda` | Cambiar cámara lenta (`1x` / `0.5x` / `0.25x`) |
+| `SELECT + Cruceta Arriba` | Modo Foto en 1 toque |
+| `SELECT + Start` | Restaurar todo |
+
+### Controles directos dentro de Cámara Libre (`CAM`)
+| Control | Acción |
+| :--- | :--- |
+| `Stick Izquierdo` / `Stick Derecho` | Volar / mirar |
+| `L2` / `R2` | Bajar / subir cámara |
+| `Círculo` | Velocidad turbo |
+| `Cruceta Arriba` / `Abajo` | Ajustar `FOV -` / `FOV +` |
+| `Cruceta Izquierda` / `Derecha` | Congelar mundo / ocultar HUD |
+| `Cuadrado` | Cambiar `Slomo` (`1x` / `0.5x` / `0.25x`) |
+| `Triángulo` | Teletransportar a Zero a la cámara (`TP`) |
+| `R1` | Ocultar / mostrar leyenda y barra |
+| `L3` | Salir de Cámara Libre |
+
+### Lista de comandos UE3 y ejemplos (Menú Rápido)
+| Comando | Ejemplo | Función |
+| :--- | :--- | :--- |
+| `ToggleDebugCamera 0` | `ToggleDebugCamera 0` | Activa o desactiva la cámara libre |
+| `Sqex03_DebugDrawHUD` / `Show HUD` | `Sqex03_DebugDrawHUD` | Oculta o muestra el HUD del juego |
+| `PlayersOnly` | `PlayersOnly` | Congela enemigos, física y animaciones manteniendo libre la cámara |
+| `Slomo <vel>` | `Slomo 0.5` / `Slomo 1.0` | Cambia la velocidad del juego (cámara lenta o normal) |
+| `FOV <grados>` | `FOV 95` / `FOV 70` | Ajusta el campo de visión temporalmente |
+| `TeleportPawnToCamera` | `TeleportPawnToCamera` | Teletransporta a Zero a la posición actual de la cámara |
+| `Pause` / `FreezeAll` / `PauseRenderClock` | `FreezeAll` | Pausa la escena o congela el reloj de efectos y partículas |
+| `Viewmode <modo>` | `Viewmode Wireframe` / `Viewmode Lit` | Cambia el modo de render (`Wireframe`, `Lit`, `LightingOnly`) |
+| `Show <capa>` | `Show Particles` / `Show Fog` | Activa o desactiva capas (`PostProcess`, `Particles`, `Fog`, `StaticMeshes`, `SkeletalMeshes`) |
+| `KillParticles` | `KillParticles` | Limpia las partículas activas en escena |
+| `Gamma <valor>` | `Gamma 2.2` | Ajusta el brillo gamma |
+| `Stat <métrica>` | `Stat FPS` / `Stat Unit` | Muestra estadísticas internas (`FPS`, `Unit`, `Levels`, `Sounds`) |
 
 ---
 
@@ -144,7 +211,13 @@
 
 ## Historial de versiones
 
-* **`v0.6.6` (Actual):**
+* **`v0.6.8` (Actual):**
+  * **Mayor rendimiento en ARM64 y estabilidad en combate:** optimización del código nativo y de la compilación para Android orientada a elevar los FPS y estabilizar el frametime en combate, junto con ajustes de precisión por encima de 30/60+ FPS (consumo de la barra Intoner y expiración de proyectiles del dragón).
+  * **Escalado AMD FSR 1.0 y optimizaciones Vulkan móviles:** soporte de **AMD FSR 1.0 (`EASU + RCAS`)** y modo **Solo nitidez (`RCAS`)** con enfoque configurable (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, barreras acotadas de *snapshot* (`RSX_SNAPSHOT_SCOPED_BARRIERS`), compilación de shaders fuera del bloqueo de pipelines y guardado no bloqueante del caché PSO.
+  * **Nuevo perfil `6 GB / Gama baja` y control de física/partículas:** perfil rápido dedicado (`0.5x · 30 FPS`, cachés GPU/RAM reducidas y sugerencia automática en equipos de 6 GB / Mali / gama baja), límite dinámico de `MaxPhysicsSubsteps`, ajuste de LOD de partículas y omisión de viento de follaje (`UpdateWind`) en perfiles bajos.
+  * **Modo Foto (`CAM`) y Combos de mando:** botón táctil `CAM` con barra flotante plegable (*Congelar*, *HUD*, *Slomo*, *FOV*, *TP*, *Ocultar UI* y *Salir*), leyenda contextual, combos desde mando (`SELECT + R3/L3/Cruceta/Start`) y atajos directos dentro de Cámara Libre.
+  * **Mods de scripts (`SQEX03GAME.XXX`), JP DLC Undub, HUD panorámico y estabilidad Android:** parcheo en memoria compatible con mods y traducciones que reemplazan `SQEX03GAME.XXX` conservando el menú de Ajustes, soporte y detección de **JP DLC Undub**, mejora de proyección de marcadores del HUD en pantallas panorámicas (`20:9` / `21:9`) y protección en `AndroidManifest` contra reinicios innecesarios ante cambios de configuración.
+* **`v0.6.6`:**
   * **Menos tirones de shaders y caché persistente:** optimización SPIR-V en paralelo sin cuellos de botella, reducción de variantes duplicadas de pipelines y conservación de la caché de shaders al actualizar el APK, además de guardado automático de pipelines Vulkan al pasar a segundo plano.
   * **Mayor fluidez de CPU, audio y SPU:** mejoras en el despacho rápido SPU ARM64, ajuste de hilos en limpieza de memoria para Android y priorización de audio para evitar cortes en combates exigentes.
   * **Respuesta más rápida en controles y cámara:** nueva opción **Modo Baja Latencia** (`OneFrameThreadLag=0`), menor intervalo de lectura de mandos en Android, eliminación de zona muerta forzada en los sticks táctiles, redibujo ligero del pad en pantalla y arreglo de la velocidad de cámara en dragón a 60+ FPS.
@@ -189,3 +262,13 @@
 ## Compilación y estructura técnica
 
 Las instrucciones detalladas para compilar el motor nativo (`libdod3.so`) y las variantes **Debug** / **Release** se encuentran en **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+---
+
+## Apoyar el proyecto
+
+Si **PDG3Android** te ha resultado útil y quieres apoyar de forma opcional el desarrollo continuo y las pruebas en dispositivos Android:
+
+<p align="center">
+  <a href="https://ko-fi.com/xGowther2102"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Apoyar en Ko-fi" /></a>
+</p>

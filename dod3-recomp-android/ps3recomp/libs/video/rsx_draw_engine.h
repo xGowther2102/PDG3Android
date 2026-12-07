@@ -558,6 +558,10 @@ void rsx_draw_engine_write_topology_indices(u32 primitive, u32 source_refs,
                                             const u32* occurrence_to_unique,
                                             u32* indices);
 
+int rsx_aa_mode(void);
+int rsx_fsr_mode(void);
+float rsx_fsr_sharpness(void);
+
 #ifdef __cplusplus
 }
 #endif
