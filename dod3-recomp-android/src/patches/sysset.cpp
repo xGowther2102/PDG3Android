@@ -316,7 +316,7 @@ const char* const kShadows[][2] = {
               "ShadowFilterQualityBias=0,MinShadowResolution=64,ShadowFadeResolution=96,"
               "PreShadowFadeResolution=48,bEnableForegroundSelfShadowing=0,"
               "bEnableBranchingPCFShadows=0,bEnableForegroundShadowsOnWorld=0,PreShadowResolutionFactor=0.25,ShadowFilterRadius=1.0,"
-              "UnbuiltNumWholeSceneDynamicShadowCascades=1" },
+              "UnbuiltNumWholeSceneDynamicShadowCascades=1,UnbuiltWholeSceneDynamicShadowRadius=5000" },
     { "high", "MaxShadowResolution=1536,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2,"
               "MinShadowResolution=48,ShadowFadeResolution=64,PreShadowFadeResolution=12" },
     { "ultra", "MaxShadowResolution=2048,MaxWholeSceneDominantShadowResolution=2048,ShadowTexelsPerPixel=2.5,"
@@ -497,7 +497,31 @@ void set_draw_distance(const char* v)
 #ifdef DOD3_FN_TREE_CREATE_PROXY
 std::atomic<float> s_tree_lod{ 1.0f };   /* DOD3_TREE_LOD */
 std::atomic<bool> s_skip_tree_wind{ false };   /* DOD3_TREE_WIND=0 (auto in low/low-ram profiles) */
+std::atomic<bool> s_skip_tree_point_lights{ false }; /* DOD3_TREE_LIGHTS=0 (auto in low/low-ram) */
 std::atomic<int> s_particle_lod_bias{ 0 };     /* DOD3_PARTICLE_LOD_BIAS / low/low-ram */
+
+#ifdef DOD3_FN_SPEEDTREE_LIGHT_REL
+void hook_speedtree_light_rel(ppu_context* ctx)
+{
+    const uint32_t light = (uint32_t)ctx->gpr[4];
+    const uint32_t b_dyn = (uint32_t)ctx->gpr[5];
+    const uint32_t b_rel = (uint32_t)ctx->gpr[6];
+    DOD3_FN_SPEEDTREE_LIGHT_REL(ctx);
+    dod3_drain(ctx);
+    if (!s_skip_tree_point_lights.load(std::memory_order_relaxed)) return;
+    if (!light || (light & 3u)) return;
+    const uint32_t p = (light + 0x158u) >> 16;
+    if (!(__atomic_load_n(&g_ppu_vm_page[p], __ATOMIC_RELAXED) & PPU_VM_PAGE_RD)) return;
+    const uint8_t ltype = vm_read8(light + 0x158u);
+    if (ltype == 3u || ltype == 5u || ltype == 7u) return;   /* keep directional/dominant sun lights */
+    if (b_dyn && !(b_dyn & 3u) &&
+        (__atomic_load_n(&g_ppu_vm_page[b_dyn >> 16], __ATOMIC_RELAXED) & PPU_VM_PAGE_WR))
+        vm_write32(b_dyn, 0u);
+    if (b_rel && !(b_rel & 3u) &&
+        (__atomic_load_n(&g_ppu_vm_page[b_rel >> 16], __ATOMIC_RELAXED) & PPU_VM_PAGE_WR))
+        vm_write32(b_rel, 0u);
+}
+#endif
 
 #ifdef DOD3_FN_PARTICLE_LOD
 inline bool particle_page_readable(uint32_t addr, uint32_t size)
@@ -623,6 +647,7 @@ void apply_player_settings()
 #ifdef DOD3_FN_TREE_UPDATE_WIND
         s_skip_tree_wind.store(true, std::memory_order_relaxed);
 #endif
+        s_skip_tree_point_lights.store(true, std::memory_order_relaxed);
         for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "Character", "Effects" })
             add_tex_lod_bias(g, 1);
     }
@@ -639,11 +664,12 @@ void apply_player_settings()
         if (tq_bias >= 2) add_tex_lod_bias("Character", 1);
     }
     if (const char* v = getenv("DOD3_LOW_RAM"); v && *v && !off(v)) {
-        apply_list("SpeedTreeLeaves=0,SpeedTreeFronds=0,NumFracturedPartsScale=0.25,FractureCullDistanceScale=0.35,DetailMode=0,StaticDecals=0,DynamicDecals=0,UnbatchedDecals=0,DecalCullDistanceScale=0.35,FogVolumes=0,SkeletalMeshLODBias=1,ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,bAllowHighQualityMaterials=0,LensFlares=0,bAllowLightShafts=0,CompositeDynamicLights=1,AmbientOcclusion=0,SHSecondaryLighting=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0,UnbuiltNumWholeSceneDynamicShadowCascades=1,bAllowWholeSceneDominantShadows=0,DirectionalLightmaps=0,Bloom=0,MaxAnisotropy=1,bAllowFracturedDamage=0", ',');
+        apply_list("SpeedTreeLeaves=0,SpeedTreeFronds=0,DetailMode=0,StaticDecals=0,DynamicDecals=0,UnbatchedDecals=0,DecalCullDistanceScale=0.35,FogVolumes=0,SkeletalMeshLODBias=1,ParticleLODBias=2,AllowRadialBlur=0,DropParticleDistortion=1,bAllowDownsampledTranslucency=1,bAllowHighQualityMaterials=0,LensFlares=0,bAllowLightShafts=0,CompositeDynamicLights=1,AmbientOcclusion=0,SHSecondaryLighting=0,bAllowPostprocessMLAA=0,AllowSubsurfaceScattering=0,AllowImageReflections=0,AllowImageReflectionShadowing=0,UnbuiltNumWholeSceneDynamicShadowCascades=1,bAllowWholeSceneDominantShadows=0,DirectionalLightmaps=0,Bloom=0,MaxAnisotropy=1", ',');
         s_particle_lod_bias.store(1, std::memory_order_relaxed);
 #ifdef DOD3_FN_TREE_UPDATE_WIND
         s_skip_tree_wind.store(true, std::memory_order_relaxed);
 #endif
+        s_skip_tree_point_lights.store(true, std::memory_order_relaxed);
         if (!getenv("DOD3_SCREEN_BLOOD")) set_screen_blood("0");
         if (tq_bias == 0) {
             for (const char* g : { "World", "WorldNormalMap", "WorldSpecular", "CharacterNormalMap",
@@ -657,10 +683,44 @@ void apply_player_settings()
         s_skip_tree_wind.store(off(w), std::memory_order_relaxed);
     }
 #endif
+    if (const char* tl = getenv("DOD3_TREE_LIGHTS"); tl && *tl) {
+        s_skip_tree_point_lights.store(off(tl), std::memory_order_relaxed);
+    }
     if (const char* pb = getenv("DOD3_PARTICLE_LOD_BIAS"); pb && *pb) {
         const int v = atoi(pb);
         s_particle_lod_bias.store(v >= 0 && v <= 4 ? v : 0, std::memory_order_relaxed);
     }
+#ifdef __ANDROID__
+    {
+        /* Keep bAllowFracturedDamage=1 so broken boxes/crates clear cleanly via SetVisibleFragments,
+         * while scaling down PhysX debris rigid-body bursts on impact (~70% hit-spike fix). */
+        float debris = -1.0f;
+        float cull = 0.5f;
+        if (const char* ds = getenv("DOD3_DEBRIS_SCALE"); ds && *ds) {
+            debris = (float)atof(ds);
+            if (debris < 0.0f) debris = 0.0f;
+            if (debris > 1.0f) debris = 1.0f;
+            cull = (debris <= 0.0f) ? 0.25f : (debris < 0.5f ? 0.5f : 1.0f);
+        } else {
+            const char* lr = getenv("DOD3_LOW_RAM");
+            const char* lq = getenv("DOD3_LOW_QUALITY");
+            const char* pt = getenv("DOD3_PARTICLES");
+            if ((lr && *lr && !off(lr)) || (lq && *lq && !off(lq)) || (pt && !strcasecmp(pt, "low"))) {
+                debris = 0.0f;
+                cull = 0.25f;
+            } else {
+                debris = 0.25f;
+                cull = 0.5f;
+            }
+        }
+        char buf[256];
+        snprintf(buf, sizeof buf,
+                 "bAllowFracturedDamage=1,NumFracturedPartsScale=%.2f,FractureDirectSpawnChanceScale=%.2f,"
+                 "FractureRadialSpawnChanceScale=%.2f,FractureCullDistanceScale=%.2f",
+                 (double)debris, (double)debris, (double)debris, (double)cull);
+        apply_list(buf, ',');
+    }
+#endif
 }
 
 }  // namespace
@@ -746,6 +806,9 @@ void dod3_sysset_install()
 #endif
 #ifdef DOD3_FN_TREE_UPDATE_WIND
     ppu_register_function(DOD3_A_TREE_UPDATE_WIND, hook_tree_update_wind);
+#endif
+#ifdef DOD3_FN_SPEEDTREE_LIGHT_REL
+    ppu_register_function(DOD3_A_SPEEDTREE_LIGHT_REL, hook_speedtree_light_rel);
 #endif
 #ifdef DOD3_FN_PARTICLE_LOD
     ppu_register_function(DOD3_A_PARTICLE_LOD, hook_particle_lod);

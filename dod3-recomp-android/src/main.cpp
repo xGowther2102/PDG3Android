@@ -771,8 +771,15 @@ static int unfocused_hold(uint64_t now_us)
  * hard exit below, because the bench kills the game rather than closing it
  * and a kill writes nothing. */
 extern "C" int __llvm_profile_write_file(void);
+#ifdef __ANDROID__
+extern "C" void __llvm_profile_set_filename(const char*);
+#endif
 static void pgo_writer_start(void)
 {
+#ifdef __ANDROID__
+    const char* pf = getenv("LLVM_PROFILE_FILE");
+    __llvm_profile_set_filename((pf && *pf) ? pf : "/sdcard/Drakengard3/dod3.profraw");
+#endif
     std::thread([] {
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
@@ -947,7 +954,24 @@ static uint32_t find_active_player_controller(bool* out_is_freecam = nullptr, ui
 static void refresh_freecam_state()
 {
     bool fc = false;
-    find_active_player_controller(&fc);
+#if defined(DOD3_A_GENGINE) && defined(DOD3_A_DEBUG_CAMERA_VTABLE)
+    if (vm_page_readable(DOD3_A_GENGINE, 4u)) {
+        const uint32_t engine = vm_read32(DOD3_A_GENGINE);
+        if (engine && !(engine & 3u) && vm_page_readable(engine + 0x4B4u, 8u)) {
+            const uint32_t players = vm_read32(engine + 0x4B4u);
+            const uint32_t num_players = vm_read32(engine + 0x4B8u);
+            if (players && !(players & 3u) && num_players > 0u && num_players <= 4u &&
+                vm_page_readable(players, 4u)) {
+                const uint32_t lp = vm_read32(players);
+                if (lp && !(lp & 3u) && vm_page_readable(lp + 0x40u, 4u)) {
+                    const uint32_t actor = vm_read32(lp + 0x40u);
+                    if (actor && !(actor & 3u) && vm_page_readable(actor, 4u))
+                        fc = (vm_read32(actor) == DOD3_A_DEBUG_CAMERA_VTABLE);
+                }
+            }
+        }
+    }
+#endif
     s_freecam_active.store(fc, std::memory_order_relaxed);
 }
 
@@ -963,7 +987,21 @@ static void dod3_clamp_physics_substeps()
             s_cap = 2;   /* default Android clamp prevents <30 FPS physics spiral-of-death */
         }
     }
-    if (s_cap <= 0) return;
+    static int s_npc_lod = -2;   /* 0=off, 1=med, 2=low */
+    if (s_npc_lod == -2) {
+        const char* v = getenv("DOD3_NPC_LOD");
+        if (v && *v) {
+            s_npc_lod = (!strcasecmp(v, "low") || !strcmp(v, "2")) ? 2
+                      : (!strcasecmp(v, "med") || !strcasecmp(v, "medium") || !strcmp(v, "1")) ? 1 : 0;
+        } else {
+            const char* lr = getenv("DOD3_LOW_RAM");
+            const char* lq = getenv("DOD3_LOW_QUALITY");
+            if (lr && *lr && *lr != '0') s_npc_lod = 2;
+            else if (lq && *lq && *lq != '0') s_npc_lod = 1;
+            else s_npc_lod = 0;
+        }
+    }
+    if (s_cap <= 0 && s_npc_lod <= 0) return;
     static unsigned s_tick = 0;
     if ((s_tick++ % 30u) != 0u) return;
     if (!vm_page_readable(DOD3_A_GWORLD, 4)) return;
@@ -975,14 +1013,45 @@ static void dod3_clamp_physics_substeps()
     const uint32_t nact = vm_read32(lvl + 0x40u);
     if (!actors || (actors & 3u) || nact == 0 || !vm_page_readable(actors, 4)) return;
     const uint32_t wi = vm_read32(actors);
-    if (!wi || (wi & 3u) || !vm_page_readable(wi + 0x570u, 8)) return;
-    const int32_t cur = (int32_t)vm_read32(wi + 0x574u);
-    if (cur > s_cap && cur <= 16) {
-        vm_write32(wi + 0x574u, (uint32_t)s_cap);
-        static bool s_logged = false;
-        if (!s_logged) {
-            s_logged = true;
-            fprintf(stderr, "[perf] AWorldInfo.MaxPhysicsSubsteps clamped: %d -> %d\n", cur, s_cap);
+    if (!wi || (wi & 3u) || !vm_page_readable(wi + 0x434u, 4)) return;
+    if (s_cap > 0 && vm_page_readable(wi + 0x570u, 8)) {
+        const int32_t cur = (int32_t)vm_read32(wi + 0x574u);
+        if (cur > s_cap && cur <= 16) {
+            vm_write32(wi + 0x574u, (uint32_t)s_cap);
+            static bool s_logged = false;
+            if (!s_logged) {
+                s_logged = true;
+                fprintf(stderr, "[perf] AWorldInfo.MaxPhysicsSubsteps clamped: %d -> %d\n", cur, s_cap);
+            }
+        }
+    }
+    if (s_npc_lod > 0) {
+        const uint32_t gi = vm_read32(wi + 0x434u);
+        if (gi && !(gi & 3u) && vm_page_readable(gi + 0x2B9Cu, 20u)) {
+            const uint32_t rnum = vm_read32(gi + 0x2BACu);
+            const uint32_t d0u = vm_read32(gi + 0x2B9Cu);
+            float d0 = 0.0f; memcpy(&d0, &d0u, 4);
+            const float target_d0 = (s_npc_lod >= 2) ? 250.0f : 320.0f;
+            if (rnum >= 1u && rnum <= 32u && d0 > target_d0 + 10.0f && d0 <= 20000.0f) {
+                const float vals[4] = {
+                    target_d0,
+                    (s_npc_lod >= 2) ? 900.0f  : 1150.0f,
+                    (s_npc_lod >= 2) ? 450.0f  : 600.0f,
+                    (s_npc_lod >= 2) ? 1200.0f : 1500.0f,
+                };
+                for (uint32_t k = 0; k < 4u; k++) {
+                    uint32_t bits; memcpy(&bits, &vals[k], 4);
+                    vm_write32(gi + 0x2B9Cu + k * 4u, bits);
+                }
+                const uint32_t target_num = (s_npc_lod >= 2) ? 3u : 4u;
+                if (rnum > target_num) vm_write32(gi + 0x2BACu, target_num);
+                static bool s_lod_logged = false;
+                if (!s_lod_logged) {
+                    s_lod_logged = true;
+                    fprintf(stderr, "[perf] ASqex03GameInfo NPC reduction LOD active (mode=%d, d0=%.0f->%.0f)\n",
+                            s_npc_lod, d0, target_d0);
+                }
+            }
         }
     }
 }
@@ -2681,11 +2750,16 @@ static std::vector<std::filesystem::path> cli_paths(int argc, char** argv, int f
 }
 
 #ifdef __ANDROID__
+#define SDLMAIN_DECLSPEC __attribute__((visibility("default")))
 #include <SDL2/SDL_main.h>
 #include <android/log.h>
 #endif
 
+#ifdef __ANDROID__
+extern "C" __attribute__((visibility("default"))) int main(int argc, char** argv)
+#else
 int main(int argc, char** argv)
+#endif
 {
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "DOD3", "SDL_main started (argc=%d)", argc);

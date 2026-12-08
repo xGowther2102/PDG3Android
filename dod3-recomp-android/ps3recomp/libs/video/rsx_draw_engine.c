@@ -166,6 +166,7 @@ typedef struct {
     u32 last_hash_frame;
     u64 last_use_serial;
     u64 watch_stamp;       /* vm_watch_arm's stamp when the bytes were last hashed */
+    u64 watch_global_gen;  /* global write-gen when all pages were armed           */
     u32 watched;           /* every page under it was protected then              */
     u32 standin_gen;       /* s_standin_gen when the port was last asked          */
     const void* standin;   /* the stand-in's bytes it was uploaded from, or NULL  */
@@ -230,6 +231,8 @@ static struct {
     u32 tex_staging_cap;
     u8* vp_cb;
     u32 vp_cb_gen;           /* rsx.const_gen vp_cb was filled at        */
+    float vp_cb_xf[8];
+    float vp_cb_pt[RSX_VP_POINT_SIZE_ROW_FLOATS];
     int vp_cb_valid;
     int vp_cb_bound;         /* the backend's last staged block is vp_cb */
     u8* fp_cb;
@@ -1890,48 +1893,57 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         if (e->handle && e->last_hash_frame != g.frames) {
             e->last_hash_frame = g.frames;
             int need_hash = 1;
-            /* Not while capturing: the hash's read is what records the
-             * texture's pages in the capture. */
-            if (eng_tex_watch_on() && !g_rsx_capture_on) {
-                /* Armed before the hash, so a write during or after it
-                 * changes next frame's stamp. */
-                u64 st = 0;
-                int watched;
-                if (eng_tex_pages_on()) {
-                    u32 n_open = ~0u, open[ENG_TEX_OPEN], base = 0, len = 0;
-                    st = eng_tex_watch_arm_open(location, offset, span, &n_open, open, &base, &len);
-                    watched = n_open == 0;
-                    const u32 entry = (u32)(e - g.textures);
-                    const int same = st == e->watch_stamp;
-                    if (watched && e->watched && same) need_hash = 0;
-                    else if (eng_tex_parts_same(entry, same, (int)e->watched, base, len, n_open, open)) { need_hash = 0; s_tex_parts_total++; }
+            const int is_video_plane = ((fmt & 0x9Fu) == 0x81u && w >= 256u);
+            /* Not while capturing (hash reads record pages) and never for
+             * streaming Bink B8 planes (avoids 675-page SIGSEGV storms). */
+            if (!is_video_plane && eng_tex_watch_on() && !g_rsx_capture_on) {
+                static int chk = -1;
+                if (chk < 0) chk = getenv("RSX_TEX_WATCH_CHECK") ? 1 : 0;
+                const int can_wg = !s_guest_reader && !chk && vm_watch_available();
+                const u64 wg_before = can_wg ? vm_watch_write_gen() : 0;
+                if (wg_before && e->watched && wg_before == e->watch_global_gen) {
+                    need_hash = 0;
+                    s_fstat.tex_skipped++; s_tex_skips_total++;
                 } else {
-                    watched = eng_tex_watch_arm(location, offset, span, &st);
-                    if (watched && e->watched && st == e->watch_stamp) need_hash = 0;
-                    s_tex_open[e - g.textures].n = 0;
+                    /* Armed before the hash, so a write during or after it
+                     * changes next frame's stamp. */
+                    u64 st = 0;
+                    int watched;
+                    if (eng_tex_pages_on()) {
+                        u32 n_open = ~0u, open[ENG_TEX_OPEN], base = 0, len = 0;
+                        st = eng_tex_watch_arm_open(location, offset, span, &n_open, open, &base, &len);
+                        watched = n_open == 0;
+                        const u32 entry = (u32)(e - g.textures);
+                        const int same = st == e->watch_stamp;
+                        if (watched && e->watched && same) need_hash = 0;
+                        else if (eng_tex_parts_same(entry, same, (int)e->watched, base, len, n_open, open)) { need_hash = 0; s_tex_parts_total++; }
+                    } else {
+                        watched = eng_tex_watch_arm(location, offset, span, &st);
+                        if (watched && e->watched && st == e->watch_stamp) need_hash = 0;
+                        s_tex_open[e - g.textures].n = 0;
+                    }
+                    e->watch_stamp = st;
+                    e->watched = (u32)watched;
+                    e->watch_global_gen = (watched && wg_before) ? wg_before : 0;
+                    if (!need_hash) { s_fstat.tex_skipped++; s_tex_skips_total++; }
+                    if (chk && !need_hash) {
+                        int rd = 0;
+                        const u64 h2 = eng_texture_content_hash(location, offset, span, &rd);
+                        static unsigned long long n_chk, n_bad;
+                        n_chk++;
+                        if (rd && h2 != e->content_hash) {
+                            if (n_bad++ < 20)
+                                fprintf(stderr, "[tex-watch] MISSED a write: loc %u off 0x%08X %ux%u fmt 0x%02X span %u (frame %u)\n",
+                                        location, offset, w, h, fmt, span, g.frames);
+                            need_hash = 1;
+                        }
+                        if ((n_chk & 0xFFFFF) == 0)
+                            fprintf(stderr, "[tex-watch] check: %llu skipped hashes verified, %llu missed\n", n_chk, n_bad);
+                    }
                 }
-                e->watch_stamp = st; e->watched = (u32)watched;
-                if (!need_hash) { s_fstat.tex_skipped++; s_tex_skips_total++; }
-                /* RSX_TEX_WATCH_CHECK=1: hash anyway, and report a texture
-                 * whose bytes changed while the watch said they had not -- a
-                 * write it missed (a kernel write nobody touched, a page
-                 * re-opened behind its back). The texture is still updated. */
-                { static int chk = -1;
-                  if (chk < 0) chk = getenv("RSX_TEX_WATCH_CHECK") ? 1 : 0;
-                  if (chk && !need_hash) {
-                      int rd = 0;
-                      const u64 h2 = eng_texture_content_hash(location, offset, span, &rd);
-                      static unsigned long long n_chk, n_bad;
-                      n_chk++;
-                      if (rd && h2 != e->content_hash) {
-                          if (n_bad++ < 20)
-                              fprintf(stderr, "[tex-watch] MISSED a write: loc %u off 0x%08X %ux%u fmt 0x%02X span %u (frame %u)\n",
-                                      location, offset, w, h, fmt, span, g.frames);
-                          need_hash = 1;
-                      }
-                      if ((n_chk & 0xFFFFF) == 0)
-                          fprintf(stderr, "[tex-watch] check: %llu skipped hashes verified, %llu missed\n", n_chk, n_bad);
-                  } }
+            } else if (is_video_plane) {
+                e->watched = 0;
+                e->watch_global_gen = 0;
             }
             int readable = 0;
             const u64 hash = need_hash ? eng_texture_content_hash(location, offset, span, &readable) : 0;
@@ -1983,7 +1995,14 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
     e.span = span; e.span_levels = levels + 1u; e.depth = depth; e.levels = levels;
     e.last_hash_frame = g.frames;
     e.last_use_serial = ++g.texture_use_serial;
-    if (eng_tex_watch_on()) { u64 st = 0; e.watched = (u32)eng_tex_watch_arm(location, offset, span, &st); e.watch_stamp = st; }
+    const int is_video_plane = ((fmt & 0x9Fu) == 0x81u && w >= 256u);
+    if (!is_video_plane && eng_tex_watch_on()) {
+        const u64 wg_before = (!s_guest_reader && vm_watch_available()) ? vm_watch_write_gen() : 0;
+        u64 st = 0;
+        e.watched = (u32)eng_tex_watch_arm(location, offset, span, &st);
+        e.watch_stamp = st;
+        e.watch_global_gen = (e.watched && wg_before) ? wg_before : 0;
+    }
     { int readable = 0;
       e.content_hash = eng_texture_content_hash(location, offset, span, &readable); }
     e.standin_gen = s_standin_gen;
@@ -2691,6 +2710,7 @@ typedef struct eng_pipe_job {
     u32 stride; rsx_be_format rt_fmt; u32 rt_count;
     u32 handle; int done;
     u32 frame;
+    int waited_out;
     struct eng_pipe_job* next;
 } eng_pipe_job;
 static pj_mutex_t s_pj_mu = PJ_MUTEX_INIT;
@@ -2710,7 +2730,8 @@ static int eng_pipe_nthreads(void)
 #if defined(_WIN32)
         SYSTEM_INFO si; GetSystemInfo(&si); n = (int)si.dwNumberOfProcessors - 2;
 #elif defined(__ANDROID__)
-        n = 2;
+        n = eng_low_ram_mode() ? 2 : (int)sysconf(_SC_NPROCESSORS_ONLN) / 2;
+        if (n > 4) n = 4;
 #else
         n = (int)sysconf(_SC_NPROCESSORS_ONLN) - 2;
 #endif
@@ -2738,7 +2759,7 @@ static void* eng_pipe_worker(void* arg)
 #elif defined(__linux__)
     pthread_setname_np(pthread_self(), "rsx pipe build");
 #ifdef __ANDROID__
-    setpriority(PRIO_PROCESS, 0, 10);
+    setpriority(PRIO_PROCESS, 0, 2);
 #endif
 #endif
     for (;;) {
@@ -2846,11 +2867,58 @@ static void eng_pipe_stop(void)
     s_pj_nthreads = 0;
     s_pj_started = 0;
 }
+/* Wait for opaque draws while their pipeline compiles (avoids black meshes
+ * behind the depth pre-pass), bounded on Android and off in low-RAM mode. */
+static int eng_pipe_must_wait(const rsx_be_render_state* rs)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_ASYNC_OPAQUE_WAIT");
+#ifdef __ANDROID__
+        on = (e && e[0] == '1');
+#else
+        on = !(e && e[0] == '0');
+#endif
+    }
+    return on && rs && !rs->blend_enable && (rs->color_mask || rs->color_mask_mrt);
+}
+static double eng_pipe_wait_done(eng_pipe_job* j)
+{
+    if (j->waited_out || __atomic_load_n(&j->done, __ATOMIC_ACQUIRE)) return 0.0;
+    static long max_ms = -1;
+    if (max_ms < 0) {
+        const char* e = getenv("RSX_ASYNC_OPAQUE_MS");
+#ifdef __ANDROID__
+        max_ms = e ? atol(e) : 150L;
+#else
+        max_ms = e ? atol(e) : 10000L;
+#endif
+        if (max_ms < 1L) max_ms = 1L;
+    }
+    struct timespec t0, dl, t1;
+    timespec_get(&t0, TIME_UTC);
+    dl = t0;
+    dl.tv_nsec += (max_ms % 1000L) * 1000000L;
+    dl.tv_sec += max_ms / 1000L + dl.tv_nsec / 1000000000L;
+    dl.tv_nsec %= 1000000000L;
+    pj_lock(&s_pj_mu);
+    while (!j->done) if (pj_timedwait(&s_pj_done, &s_pj_mu, &dl) != 0) break;
+    pj_unlock(&s_pj_mu);
+    timespec_get(&t1, TIME_UTC);
+    const double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    const int done = __atomic_load_n(&j->done, __ATOMIC_ACQUIRE);
+    if (!done) j->waited_out = 1;
+    if (ms >= 20.0)
+        fprintf(stderr, "[pipe-wait] frame %u: an opaque draw waited %.1f ms for its pipeline%s\n", g.frames, ms,
+                done ? "" : " -- still not built, skipped until it is");
+    return ms;
+}
 /* An entry whose build is in flight: its handle once done (and the job
- * freed), else 0. */
-static u32 eng_pipe_poll(eng_pipeline* p)
+ * freed), else 0. `wait`: an opaque draw's (eng_pipe_must_wait), done first. */
+static u32 eng_pipe_poll(eng_pipeline* p, int wait)
 {
     if (!p->pending) return p->handle;
+    if (wait) eng_pipe_wait_done(p->job);
     if (!__atomic_load_n(&p->job->done, __ATOMIC_ACQUIRE)) return 0;
     p->handle = p->job->handle;
     p->pending = 0;
@@ -2860,7 +2928,8 @@ static u32 eng_pipe_poll(eng_pipeline* p)
 #else
 static int eng_async_on(void) { return 0; }
 static void eng_pipe_stop(void) {}
-static u32 eng_pipe_poll(eng_pipeline* p) { return p->handle; }
+static int eng_pipe_must_wait(const rsx_be_render_state* rs) { (void)rs; return 0; }
+static u32 eng_pipe_poll(eng_pipeline* p, int wait) { (void)wait; return p->handle; }
 #endif
 
 /* ---- the guest pipeline list ------------------------------------------------
@@ -3269,6 +3338,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
     const int unnorm_vol = (unnorm_mask & vol_mask) != 0;
 
     const int slow = eng_slow();
+    const int must_wait = eng_pipe_must_wait(rs);
     u64 fp_key = 0;
     if (fixed) g.fp_constants.count = 0;   /* a guest program's are already in (the lookup's scan) */
     if (!fixed) {
@@ -3310,10 +3380,10 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
         km.fp_ctrl == (fp_ctrl & 0x40u) && km.cube_mask == cube_mask && km.vol_mask == vol_mask &&
         km.vtex_mask == vtex_mask && km.ucp == ucp && km.vp_bb == vp_bb &&
         km.shadow_mask == shadow_mask && km.unnorm_mask == unnorm_mask && km.texop_mask == texop_mask &&
-        !memcmp(km.shadow_funcs, shadow_funcs, sizeof km.shadow_funcs) &&
-        !memcmp(km.unnorm_dim, unnorm_dim, sizeof km.unnorm_dim) &&
-        !memcmp(km.unnorm_depth, unnorm_depth, sizeof km.unnorm_depth) &&
-        !memcmp(km.texel_ops, texel_ops, sizeof km.texel_ops) &&
+        (!shadow_mask || !memcmp(km.shadow_funcs, shadow_funcs, sizeof km.shadow_funcs)) &&
+        (!unnorm_mask || !memcmp(km.unnorm_dim, unnorm_dim, sizeof km.unnorm_dim)) &&
+        (!(unnorm_mask & vol_mask) || !memcmp(km.unnorm_depth, unnorm_depth, sizeof km.unnorm_depth)) &&
+        (!texop_mask || !memcmp(km.texel_ops, texel_ops, sizeof km.texel_ops)) &&
         km.layout_mask == layout->mask && km.layout_stride == layout->stride &&
         km.rt_count == rt_count && km.rt_fmt == rt_fmt && !memcmp(&km.rs, rs, sizeof *rs)) {
         key = km.key;
@@ -3394,13 +3464,13 @@ key_done:;
         for (u32 i = 0; i < g.n_pipelines; i++)
             if (g.pipelines[i].key == key) {
                 *out_fixed = g.pipelines[i].fixed;
-                return eng_pipe_poll(&g.pipelines[i]);
+                return eng_pipe_poll(&g.pipelines[i], must_wait);
             }
     } else {
         eng_pipeline* p = eng_pipe_find(key);
         if (p) {
             *out_fixed = p->fixed;
-            return eng_pipe_poll(p);
+            return eng_pipe_poll(p, must_wait);
         }
     }
     if (g.n_pipelines >= ENG_MAX_PIPELINES) return 0;
@@ -3471,6 +3541,7 @@ key_done:;
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     if (vi > 0 && fi > 0 && !fixed && eng_async_on()) {
         job = eng_pipe_submit(s_vs_hlsl, s_ps_hlsl, rs, layout, layout->stride, rt_fmt, rt_count);
+        if (job && must_wait) eng_pipe_wait_done(job);
         if (job && __atomic_load_n(&job->done, __ATOMIC_ACQUIRE)) {
             handle = job->handle; free(job); job = NULL;
         } else if (job) {
@@ -3688,6 +3759,7 @@ typedef struct {
     u32 buf;                                /* backend buffer, or 0          */
     u32 ib_off;                             /* the indices' offset in it     */
     u64 watch_stamp;                        /* write-watch stamp at the last hash */
+    u64 watch_global_gen;                   /* global write-gen when armed          */
     int watched;                            /* 1: every page was watched then */
 } EngVCEntry;
 typedef struct {
@@ -3898,21 +3970,28 @@ static EngVCEntry* eng_vc_lookup(u64 key)
 {
     EngVCEntry* e = eng_vc_slot(key);
     if (!e || e->key != key) return NULL;
+    static int chk = -1;
+    if (chk < 0) chk = getenv("RSX_VC_WATCH_CHECK") ? 1 : 0;
+    const int can_wg = !s_guest_reader && !chk && g_eng_vc_watch && eng_tex_watch_on() && !g_rsx_capture_on;
+    const u64 wg_before = can_wg ? vm_watch_write_gen() : 0;
+    if (wg_before && e->watched && wg_before == e->watch_global_gen) {
+        s_vcstat.hit_watch++;
+        e->last_frame = g.frames;
+        return e;
+    }
     int trusted = 0;
     const u64 st = eng_vc_arm(e, &trusted);
     if (trusted && e->watched && st == e->watch_stamp) {
-        /* RSX_VC_WATCH_CHECK=1: hash anyway and count the hits the watch got
-         * wrong (a write it never saw) as check mismatches. */
-        static int chk = -1;
-        if (chk < 0) chk = getenv("RSX_VC_WATCH_CHECK") ? 1 : 0;
         if (chk) {
             u64 hc = key;
             if (!eng_vc_hash_indices(&hc) || !eng_vc_hash_spans(e->span, e->n_spans, &hc) || hc != e->content) {
                 s_vcstat.check_bad++;
                 e->watched = 0;
+                e->watch_global_gen = 0;
                 return NULL;
             }
         }
+        if (can_wg && wg_before) e->watch_global_gen = wg_before;
         s_vcstat.hit_watch++;
         e->last_frame = g.frames;
         return e;
@@ -3922,10 +4001,12 @@ static EngVCEntry* eng_vc_lookup(u64 key)
         h != e->content) {
         s_vcstat.stale++;
         e->watched = 0;
+        e->watch_global_gen = 0;
         return NULL;
     }
     e->watch_stamp = st;
     e->watched = trusted;
+    e->watch_global_gen = (trusted && can_wg) ? wg_before : 0;
     e->last_frame = g.frames;
     return e;
 }
@@ -4086,7 +4167,7 @@ static void eng_vc_store(u64 key, const EngVCFill* f, const u8* verts,
     }
     e->key = key;
     e->content = f->content;
-    e->watch_stamp = 0; e->watched = 0;   /* validated by hashing until a lookup arms the watch */
+    e->watch_stamp = 0; e->watch_global_gen = 0; e->watched = 0;   /* validated by hashing until a lookup arms the watch */
     e->last_frame = g.frames;
     e->n_verts = n_verts; e->stride = stride;
     e->n_source_refs = n_source_refs;
@@ -4829,12 +4910,32 @@ static void eng_point_row(float row[RSX_VP_POINT_SIZE_ROW_FLOATS])
     row[3] = 0.0f;
 }
 
+static int eng_draw_timing_on(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        const char* st = getenv("DOD3_STUTTER_MS");
+        const char* hl = getenv("RSX_HITCH_LOG");
+        s_on = ((st && atof(st) > 0.0) || (hl && atof(hl) > 0.0)) ? 1 : 0;
+    }
+    return s_on;
+}
+static int eng_present_log_on(void)
+{
+    static int s_on = -1;
+    if (s_on < 0) {
+        const char* e = getenv("RSX_PRESENT_LOG");
+        s_on = (e && atol(e) >= 0) ? 1 : 0;
+    }
+    return s_on;
+}
 static void sink_end_impl(void* user, const rsx_dispatch* r);
 /* Timed, for the slow-frame report: how much of a frame the walker spent
  * issuing draws (conversion, hashing, cache, records). */
 static void sink_end(void* user, const rsx_dispatch* r)
 {
-    const double t0 = eng_now_ms();
+    const int timed = eng_draw_timing_on();
+    const double t0 = timed ? eng_now_ms() : 0.0;
 #ifdef RSX_DRAW_ENGINE_TEXTURE_DECODE_TEST
     /* A within-draw-only memo, as a second baseline for the decode test;
      * normal builds are unchanged. */
@@ -4846,7 +4947,8 @@ static void sink_end(void* user, const rsx_dispatch* r)
     s_draw_open = 1;
     sink_end_impl(user, r);
     s_draw_open = 0;
-    s_fstat.draws++; s_fstat.draw_ms += eng_now_ms() - t0;
+    s_fstat.draws++;
+    if (timed) s_fstat.draw_ms += eng_now_ms() - t0;
     s_frame_draws++;
 }
 /* 2^(ex - 15) for a half float's exponent field 1..30, as the float with that
@@ -5120,14 +5222,22 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     if (vs_cb_always < 0) vs_cb_always = getenv("RSX_VS_CB_ALWAYS") ? 1 : 0;
     float point_row[RSX_VP_POINT_SIZE_ROW_FLOATS];
     eng_point_row(point_row);
+    const int has_split = (g.be->bind_vs_constants_split != NULL);
     const int vs_cb_same = !vs_cb_always && g.vp_cb_valid &&
         g.vp_cb_gen == g.rsx.const_gen &&
-        !memcmp(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf) &&
-        !memcmp(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row);
+        (has_split
+            ? (!memcmp(g.vp_cb_xf, xf, sizeof xf) && !memcmp(g.vp_cb_pt, point_row, sizeof point_row))
+            : (!memcmp(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf) &&
+               !memcmp(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row)));
     if (!vs_cb_same) {
-        memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
-        memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
-        memcpy(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row);
+        if (has_split) {
+            memcpy(g.vp_cb_xf, xf, sizeof xf);
+            memcpy(g.vp_cb_pt, point_row, sizeof point_row);
+        } else {
+            memcpy(g.vp_cb, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u);
+            memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
+            memcpy(g.vp_cb + (RSX_DSP_NUM_CONSTANTS + 2) * 16u, point_row, sizeof point_row);
+        }
         g.vp_cb_gen = g.rsx.const_gen;
         g.vp_cb_valid = 1;
         g.vp_cb_bound = 0;
@@ -5143,8 +5253,9 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
         g.fp_cb = n;
         g.fp_cb_cap = fp_bytes;
     }
-    memset(g.fp_cb, 0, fp_bytes);
-    if (g.fp_constants.count)
+    if (!g.fp_constants.count)
+        memset(g.fp_cb, 0, 16u);
+    else
         memcpy(g.fp_cb, g.fp_constants.values, g.fp_constants.count * 16u);
     /* RSX_FPCONST_AT_FP=<hash>: the fragment constants of the first 3 draws
      * (from RSX_SURF_DUMP_FROM) whose program translates to that hash. */
@@ -5195,8 +5306,12 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
     g.be->bind_pipeline(g.be->user, pipeline);
     if (vs_cb_always || !g.vp_cb_bound || !g.be->reuse_vs_constants ||
-        !g.be->reuse_vs_constants(g.be->user))
-        g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
+        !g.be->reuse_vs_constants(g.be->user)) {
+        if (has_split)
+            g.be->bind_vs_constants_split(g.be->user, g.rsx.constants, RSX_DSP_NUM_CONSTANTS * 16u, xf, point_row);
+        else
+            g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
+    }
     g.vp_cb_bound = 1;
     g.be->bind_ps_constants(g.be->user, g.fp_cb, fp_bytes);
     g.be->bind_textures(g.be->user, textures, samplers, tex_mask);
@@ -5284,7 +5399,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     if (!pipeline_is_fixed) g.guest_draws++;
     s_dstat.issued++;
     if (target < ENG_MAX_SURFACES) s_surf_draws[target]++;
-    if (rs.color_mask) { rsx_dsp_vertex_attr a7; rsx_dsp_get_vertex_attr(&g.rsx, 7, &a7);
+    if (eng_present_log_on() && rs.color_mask) { rsx_dsp_vertex_attr a7; rsx_dsp_get_vertex_attr(&g.rsx, 7, &a7);
         if (a7.type == 7) { s_skin_draws++; s_skin_verts += dc.n_verts; } }
     eng_draw_trace(pipeline_is_fixed ? "OK-fixed" : "OK", prim, indexed, n_draw, pipeline, tex_mask);
     /* RSX_PICK=<x>,<y>,<frame>: after every draw of that frame into a
@@ -5917,7 +6032,7 @@ void rsx_draw_engine_shutdown(void)
     if (!g.be) return;
     eng_pipe_stop();
     for (u32 i = 0; i < g.n_pipelines; i++)
-        if (g.pipelines[i].pending) eng_pipe_poll(&g.pipelines[i]);
+        if (g.pipelines[i].pending) eng_pipe_poll(&g.pipelines[i], 0);
     eng_churn_report(1);
     s_churn_on = 0;
     if (g.ready && g.be->submit_and_wait)

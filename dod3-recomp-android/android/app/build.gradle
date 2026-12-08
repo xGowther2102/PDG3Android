@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-def appVersionCode = 15
-def appVersionName = '0.6.8'
+def appVersionCode = 16
+def appVersionName = '0.6.9'
 
 def keystorePropsFile = rootProject.file('keystore.properties')
 def keystoreProps = new Properties()
@@ -23,7 +23,7 @@ android {
 
     defaultConfig {
         applicationId 'com.pdg3android.xgowther2102'
-        minSdk 26
+        minSdk 29
         targetSdk 34
         versionCode appVersionCode
         versionName appVersionName

@@ -159,6 +159,8 @@ void vm_watch_stats(uint64_t* faults, uint64_t* pages_protected)
     if (pages_protected) *pages_protected = (uint64_t)s_protected;
 }
 
+uint64_t vm_watch_write_gen(void) { return 0; }
+
 #else   /* POSIX: mprotect, and faults through the vectored-handler shim */
 
 #include <sys/mman.h>
@@ -184,6 +186,7 @@ static volatile uint32_t* s_gen;             /* writes seen, per page         */
 static volatile uint8_t*  s_prot;            /* 1: read-only now              */
 static volatile uint32_t* s_quar;            /* ms stamp of the last write, 0 */
 static volatile uint64_t  s_faults, s_protected;
+static volatile uint64_t  s_write_gen = 1;
 
 static uint32_t wp_now_ms(void)
 {
@@ -232,15 +235,21 @@ uint64_t vm_watch_arm(uint32_t ea, uint32_t len, uint32_t* unwatched)
     uint32_t un = 0;
     uint64_t stamp = 0;
     if (!s_on || !len) { if (unwatched) *unwatched = 1; return 0; }
-    const uint32_t now = wp_now_ms();
+    uint32_t now = 0;
     const uint32_t p0 = ea >> s_shift;
     const uint32_t p1 = (uint32_t)(((uint64_t)ea + len - 1) >> s_shift);
     uint32_t run0 = 0; int in_run = 0;
     for (uint32_t p = p0; p <= p1; p++) {
-        stamp += (uint64_t)__atomic_load_n(&s_gen[p], __ATOMIC_ACQUIRE) * (uint64_t)(p - p0 + 1);
+        const uint32_t g = __atomic_load_n(&s_gen[p], __ATOMIC_RELAXED);
+        stamp += (uint64_t)g * (uint64_t)(p - p0 + 1);
         if (!s_prot[p]) {
             const uint32_t q = s_quar[p];
-            const int quarantined = q && now - q < WP_QUARANTINE;
+            int quarantined = 0;
+            if (q) {
+                if (!now) now = wp_now_ms();
+                const uint32_t qms = WP_QUARANTINE << (g < 5u ? g : 5u);
+                quarantined = (now - q < qms);
+            }
             if (quarantined) un++;
             else if (!in_run) { in_run = 1; run0 = p; }
             if (in_run && quarantined) { if (!wp_protect_run(run0, p - 1)) un += p - run0; in_run = 0; }
@@ -249,14 +258,17 @@ uint64_t vm_watch_arm(uint32_t ea, uint32_t len, uint32_t* unwatched)
         if (in_run) { if (!wp_protect_run(run0, p - 1)) un += p - run0; in_run = 0; }
     }
     if (in_run && !wp_protect_run(run0, p1)) un += p1 - run0 + 1;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (unwatched) *unwatched = un;
     return stamp;
 }
 
 uint64_t vm_watch_arm_open(uint32_t ea, uint32_t len, uint32_t* unwatched, uint32_t* open, uint32_t cap)
 {
-    const uint64_t stamp = vm_watch_arm(ea, len, unwatched);
-    if (!s_on || !len) return stamp;
+    uint32_t un = 0;
+    const uint64_t stamp = vm_watch_arm(ea, len, &un);
+    if (!un) { if (unwatched) *unwatched = 0; return stamp; }
+    if (!s_on || !len) { if (unwatched) *unwatched = un; return stamp; }
     const uint32_t p0 = ea >> s_shift;
     const uint32_t p1 = (uint32_t)(((uint64_t)ea + len - 1) >> s_shift);
     uint32_t n = 0;
@@ -268,8 +280,11 @@ uint64_t vm_watch_arm_open(uint32_t ea, uint32_t len, uint32_t* unwatched, uint3
 
 uint32_t vm_watch_page_size(void) { return s_shift ? 1u << s_shift : 4096u; }
 
+uint64_t vm_watch_write_gen(void) { return __atomic_load_n(&s_write_gen, __ATOMIC_ACQUIRE); }
+
 static void wp_open(uint32_t p, uint32_t now)
 {
+    __atomic_add_fetch(&s_write_gen, 1ull, __ATOMIC_RELEASE);
     mprotect(s_base + ((uint64_t)p << s_shift), (size_t)1 << s_shift, PROT_READ | PROT_WRITE);
     s_quar[p] = now;          /* before the flag drops: a racing fault sees a written page */
     s_prot[p] = 0;
@@ -279,6 +294,7 @@ static void wp_open(uint32_t p, uint32_t now)
 void vm_watch_touch(uint32_t ea, uint32_t len)
 {
     if (!s_on || !len) return;
+    __atomic_add_fetch(&s_write_gen, 1ull, __ATOMIC_RELEASE);
     const uint32_t now = wp_now_ms();
     const uint32_t p0 = ea >> s_shift;
     const uint32_t p1 = (uint32_t)(((uint64_t)ea + len - 1) >> s_shift);

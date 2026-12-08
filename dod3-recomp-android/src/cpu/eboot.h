@@ -175,6 +175,8 @@
 #define DOD3_O_HUD_CANVAS          0x414u /* ASqex03GameHUD: AHUD::Canvas */
 #define DOD3_O_HUD_SCREEN_POS       0x748u /* ASqex03GameHUD: CalcTransformPosition's results, a TArray of (x, y) */
 #define DOD3_A_TREE_PROXY_VTABLE    0x016E8C34u /* FSpeedTreeSceneProxy */
+#define DOD3_FN_SPEEDTREE_LIGHT_REL func_013B1C08 /* FSpeedTreeSceneProxy::GetLightRelevance (patches/sysset.cpp) */
+#define DOD3_A_SPEEDTREE_LIGHT_REL  0x013B1C08u
 #else
 #define DOD3_EBOOT_NAME                "1.00"
 #define DOD3_FN_GC_REACH               func_00EE6538

@@ -226,6 +226,9 @@ typedef struct rsx_draw_backend {
     void (*bind_targets)(void* user, const u32* surfaces, u32 count, u32 depth);
     void (*bind_pipeline)(void* user, u32 pipeline);
     void (*bind_vs_constants)(void* user, const void* data, u32 bytes);
+    /* Optional: stage c512 + xf[8] + point_row[4] directly to avoid intermediate copy. */
+    void (*bind_vs_constants_split)(void* user, const void* c512, u32 c_bytes,
+                                    const float xf[8], const float point_row[4]);
     /* Optional: bind the block the last bind_vs_constants staged, unchanged.
      * Returns 0 when that block is gone (a submit retired it) -- the caller
      * then binds the data again. */

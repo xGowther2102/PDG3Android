@@ -377,22 +377,32 @@ static void cellFsOpen(ppu_context* ctx)
      * way before loading its Scaleform UI and FMOD banks, so the ENOENT it got
      * instead read as "no disc" and it drew nothing but a clear colour.
      * S_IFMT/S_IFDIR rather than S_ISDIR: MSVC's CRT does not define the macro. */
-    {
+    int hfd = -1;
+    FILE* f = nullptr;
+    if (acc == CELL_FS_O_RDONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC)) &&
+        ps3_vfs_virtual_open && strstr(hpath, "/game/disc")) {
+        uint64_t vsz = 0; int vdir = 0;
+        if (ps3_vfs_virtual_stat && ps3_vfs_virtual_stat(hpath, &vsz, &vdir) != 0 && vdir) {
+            ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EISDIR;
+            return;
+        }
+        f = ps3_vfs_virtual_open(hpath);
+    }
+    if (!f) {
         struct stat _dst;
         if (stat(hpath, &_dst) == 0 && (_dst.st_mode & S_IFMT) == S_IFDIR) {
             ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EISDIR;
             return;
         }
-    }
-    int hfd = open(hpath, oflags | O_BINARY, 0666);
-    FILE* f = nullptr;
-    if (hfd < 0 && acc == CELL_FS_O_RDONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC)) && ps3_vfs_virtual_open) {
-        uint64_t vsz = 0; int vdir = 0;
-        if (ps3_vfs_virtual_stat && ps3_vfs_virtual_stat(hpath, &vsz, &vdir) == 0 && vdir) {
-            ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EISDIR;
-            return;
+        hfd = open(hpath, oflags | O_BINARY, 0666);
+        if (hfd < 0 && acc == CELL_FS_O_RDONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC)) && ps3_vfs_virtual_open) {
+            uint64_t vsz = 0; int vdir = 0;
+            if (ps3_vfs_virtual_stat && ps3_vfs_virtual_stat(hpath, &vsz, &vdir) != 0 && vdir) {
+                ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EISDIR;
+                return;
+            }
+            f = ps3_vfs_virtual_open(hpath);
         }
-        f = ps3_vfs_virtual_open(hpath);
     }
     if (hfd < 0 && !f) {
         fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags 0x%X: %s)\n", gpath, hpath,
@@ -790,6 +800,15 @@ static void cellFsStat(ppu_context* ctx)
     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
     uint32_t sb = (uint32_t)ctx->gpr[4];
     host_path(hpath, sizeof hpath, gpath);
+    if (ps3_vfs_virtual_stat && strstr(hpath, "/game/disc")) {
+        uint64_t vsz = 0; int vdir = 0;
+        if (ps3_vfs_virtual_stat(hpath, &vsz, &vdir) != 0) {
+            uint32_t mode = vdir ? (CELL_FS_S_IFDIR | 0x1FF) : (CELL_FS_S_IFREG | 0x1B6);
+            if (sb) write_stat(sb, mode, vsz, 0, 0, 0);
+            ctx->gpr[3] = CELL_OK;
+            return;
+        }
+    }
     fs_stat64_t st;
     if (FS_STAT64(hpath, &st) != 0) {
         uint64_t vsz = 0; int vdir = 0;

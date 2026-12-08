@@ -16,7 +16,7 @@
   <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
   <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-apoyar-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
   <br />
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+ arm64-v8a" />
+  <img src="https://img.shields.io/badge/Android-10%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 10+ arm64-v8a" />
   <img src="https://img.shields.io/badge/PS3-BLUS31197%20(1.01)-003791?logo=playstation&logoColor=white" alt="PS3 BLUS31197 1.01" />
   <img src="https://img.shields.io/badge/GPUs-Adreno%20%C2%B7%20Mali%20%C2%B7%20PowerVR-555555" alt="Adreno Mali PowerVR" />
   <br />
@@ -25,9 +25,13 @@
   <img src="https://img.shields.io/badge/SPIR--V-glslang-2B5B84" alt="SPIR-V glslang" />
   <img src="https://img.shields.io/badge/SDL2-Android-1A5C9A" alt="SDL2 Android" />
   <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20NDK-ARM64-00599C?logo=cplusplus&logoColor=white" alt="C++ NDK ARM64" />
+  <br />
+  <a href="https://recompa.app/port/pdg3android/"><img src="https://img.shields.io/badge/Recompa-recompa.app-1B1650?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjIwIDIwIDY4IDY4Ij48Y2lyY2xlIGN4PSI1NCIgY3k9IjU0IiByPSIzMC41IiBmaWxsPSJub25lIiBzdHJva2U9IiNCNDRERkYiIHN0cm9rZS13aWR0aD0iNCIvPjxwYXRoIGZpbGw9IiMzM0YwRkYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTM0LDI5SDYxQTEzLDEzIDAgMCAxIDc0LDQyVjY1SDgwTDcxLDc4TDYyLDY1SDY4VjYySDQzVjc5SDM0WiBNNDYsNjJINTYuNUw2Miw3OUg1MS41WiBNNDQuNSwzNkg2My41QTYsNiAwIDAgMSA2OS41LDQyTDcwLjUsNTFBMy42LDMuNiAwIDAgMSA2NC4zLDUzLjZMNjEuNSw1MC41SDQ2LjVMNDMuNyw1My42QTMuNiwzLjYgMCAwIDEgMzcuNSw1MUwzOC41LDQyQTYsNiAwIDAgMSA0NC41LDM2WiIvPjxwYXRoIGZpbGw9IiNCNDRERkYiIGQ9Ik00NC4zLDM5LjhoMnYyLjRoMi40djJoLTIuNHYyLjRoLTJ2LTIuNGgtMi40di0yaDIuNHogTTU5LjYsNDAuNmExLjQsMS40IDAgMSAwIDIuOCwwYTEuNCwxLjQgMCAxIDAgLTIuOCwweiBNNjIuMiw0My4yYTEuNCwxLjQgMCAxIDAgMi44LDBhMS40LDEuNCAwIDEgMCAtMi44LDB6IE01Nyw0My4yYTEuNCwxLjQgMCAxIDAgMi44LDBhMS40LDEuNCAwIDEgMCAtMi44LDB6IE01OS42LDQ1LjhhMS40LDEuNCAwIDEgMCAyLjgsMGExLjQsMS40IDAgMSAwIC0yLjgsMHoiLz48L3N2Zz4%3D" alt="Recompa" /></a>
+  <a href="https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR"><img src="https://img.shields.io/badge/Android%20Ports-portal-8B5CF6?logo=android&logoColor=white" alt="Android Ports" /></a>
+  <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.6.8` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.6.9` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -46,7 +50,7 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.6.8` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.6.9` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
@@ -94,10 +98,13 @@
 | :---: | :---: |
 | ![Guía de instalación](docs/screenshots/setup_wizard.png) | ![Información del proyecto](docs/screenshots/info.png) |
 
-<p align="center">
-  <b>Menú Salir al Launcher al pulsar Atrás</b><br />
-  <img src="docs/screenshots/exit_overlay.png" alt="Menú Salir al Launcher" width="540" />
-</p>
+| Modo Foto / Cámara Libre (`FreeCam`) | Exploración panorámica (sin HUD) |
+| :---: | :---: |
+| ![Cámara Libre FreeCam](docs/screenshots/freecam.jpg) | ![Exploración panorámica sin HUD](docs/screenshots/exploration_scenic.jpg) |
+
+| Menú Rápido / Salir al Launcher (`Atrás`) | Trofeo desbloqueado en partida |
+| :---: | :---: |
+| ![Menú Rápido y Salir al Launcher](docs/screenshots/exit_overlay.jpg) | ![Notificación de trofeo en partida](docs/screenshots/trophy_unlock.jpg) |
 
 ---
 
@@ -182,7 +189,7 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 ---
 
 ## Requisitos
-* Android **8.0** o superior (`API 26+`, arquitectura **`arm64-v8a`**) con GPU **Vulkan 1.1+** y **6 GB de RAM** (8 GB recomendados).
+* Android **10** o superior (`API 29+`, arquitectura **`arm64-v8a`**; recomendado Android 12+) con GPU **Vulkan 1.1+** y **6 GB de RAM** (8 GB recomendados).
 * **Procesador mínimo (preset `Baja` · 480p):** **Snapdragon 865 / 870** o **MediaTek Dimensity 8100** (o equivalente).
 * **Procesador recomendado (540p–720p estables):** **Snapdragon 8+ Gen 1 / 8 Gen 2** o **MediaTek Dimensity 9200** o superior.
 * ~17 GB de espacio libre para ISO base + Update 1.01 (hasta ~35 GB si se agregan los 20 DLCs y mods de traducción/cinemáticas).
@@ -195,7 +202,7 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Instalación
 
-1. Descarga e instala el APK más reciente desde **[Releases](../../releases/latest)** (las actualizaciones pueden instalarse encima sin desinstalar ni perder tus partidas).
+1. Descarga e instala el APK más reciente desde **[Releases](../../releases/latest)** (las actualizaciones pueden instalarse encima sin desinstalar ni perder tus partidas). También puedes instalarlo y recibir actualizaciones desde **[recompa.app](https://recompa.app/port/pdg3android/)** ([GitHub](https://github.com/kalasyan/recompa)) o **[Android Ports](https://www.androidports.games/)** ([ficha de PDG3Android](https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR) · [guía de Obtainium](https://www.androidports.games/how-to-obtainium)).
 2. Abre **PDG3Android** y sigue el **asistente inicial integrado** para conceder permisos de almacenamiento y vincular tu copia de respaldo legítima del juego (USA `BLUS31197`) junto con su actualización `1.01` en `/sdcard/Drakengard3/`.
 3. Si deseas añadir tus DLCs o mods opcionales (incluida la traducción al español de **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/)**), impórtalos directamente desde el asistente o las pestañas del launcher.
 4. Selecciona el perfil gráfico adecuado para tu equipo y pulsa **Jugar**.
@@ -211,7 +218,11 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Historial de versiones
 
-* **`v0.6.8` (Actual):**
+* **`v0.6.9` (Actual):**
+  * **Núcleo ARM64, TLS nativo y SPU/SIMD acelerado:** visibilidad oculta (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) y TLS ELF nativo en Android 10+ (`API 29+`), optimización `-O3` con instrucciones LSE/CRC en runtime/SPU, rutas vectorizadas ARM64 NEON para `spu_fc*` / `spu_shufb` y bucles de matemáticas y partículas, hooks nativos `msdsp` para audio y mayor aceleración de rutinas nativas en ARM64.
+  * **Motor Vulkan móvil y optimización de shaders:** compilación paralela sin bloqueo de PSO en 4 hilos con deduplicación *single-flight* de SPIR-V, optimización completa `RegisterPerformancePasses()` activa por defecto para evitar *spilling* en drivers Qualcomm Stock, caché persistente de *descriptor sets* por cuadro, copia directa de constantes VS a staging, estrechamiento de barreras TBDR + *hoisting* de subidas, `16 MiB` en buffers staging / `8,192` ranuras de descriptores y fusión FSR 1.0 `RCAS` + `preTransform` tanto en `16:9` como en pantallas panorámicas.
+  * **Cargas más rápidas y combate/cinemáticas más estables:** consulta *virtual-first* y búfer ampliado en el VFS Android, contador O(1) `vm_watch_write_gen()` con omisión de planos de vídeo Bink para eliminar picos de fallos de página al iniciar cinemáticas, presupuesto suave de partículas en Android (`DOD3_PARTICLE_CAP`) para combos largos, escalado configurable de escombros en cajas fracturables manteniendo la limpieza de fragmentos, LOD dinámico de NPCs, búsqueda O(1) de Cámara Libre y filtrado de luces en vegetación SpeedTree.
+* **`v0.6.8`:**
   * **Mayor rendimiento en ARM64 y estabilidad en combate:** optimización del código nativo y de la compilación para Android orientada a elevar los FPS y estabilizar el frametime en combate, junto con ajustes de precisión por encima de 30/60+ FPS (consumo de la barra Intoner y expiración de proyectiles del dragón).
   * **Escalado AMD FSR 1.0 y optimizaciones Vulkan móviles:** soporte de **AMD FSR 1.0 (`EASU + RCAS`)** y modo **Solo nitidez (`RCAS`)** con enfoque configurable (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, barreras acotadas de *snapshot* (`RSX_SNAPSHOT_SCOPED_BARRIERS`), compilación de shaders fuera del bloqueo de pipelines y guardado no bloqueante del caché PSO.
   * **Nuevo perfil `6 GB / Gama baja` y control de física/partículas:** perfil rápido dedicado (`0.5x · 30 FPS`, cachés GPU/RAM reducidas y sugerencia automática en equipos de 6 GB / Mali / gama baja), límite dinámico de `MaxPhysicsSubsteps`, ajuste de LOD de partículas y omisión de viento de follaje (`UpdateWind`) en perfiles bajos.
@@ -229,39 +240,26 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
   * **Menú Rápido en vivo y salida segura:** controles en tiempo real desde el menú **Atrás** (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, trucos, HUD y pad táctil) con espera automática si el juego está guardando partida.
   * **Trofeos PS3 (`NPWR04682`) y respaldo `.zip` de partidas:** visor `TROPHY.TRP` en el launcher, notificaciones *toast* con ícono PNG en partida y exportación/importación portátil `.zip` (Android ↔ PC) desde *Archivos* con respaldo automático previo en `backups/`.
   * **[NUEVO - EXPERIMENTAL] Trucos reorganizados (Base + Experimentales):** separación clara entre trucos base estables y la nueva sección **Trucos Experimentales**.
-* **`v0.6.5`:**
-  * **Gran mejora de rendimiento y estabilidad en GPUs móviles (Adreno y Mali):** optimización del motor Vulkan para reducir cortes de renderizado, barreras innecesarias, recargas de memoria y sobrecarga de CPU por cuadro.
-  * **Menor consumo de RAM y menor calentamiento:** eliminación de esperas activas innecesarias en CPU y ajuste de los buffers de memoria en Android.
-  * **Más nitidez en `Alta` y `Muy Alta`:** corrección del post-procesado por defecto en Android y calibración de los perfiles gráficos para evitar texturas pixeladas o texto borroso al subir la resolución.
-  * **Ajustes extra en perfiles bajos y medios:** recorte de efectos secundarios costosos del motor (iluminación secundaria, sombras complejas y blur en personajes) manteniendo la legibilidad del juego.
-* **`v0.6.4`:**
-  * **Plantilla táctil `Zero` y editor de controles:** íconos personalizados por acción con cambio automático entre combate a pie y modo Dragón, glifos nativos integrados en pantalla, distribución limpia que no tapa el HUD y editor para mover/redimensionar cada botón desde el launcher o en vivo dentro de la partida (`✎`).
-  * **Perfiles gráficos `Baja` / `Media` y modo UE3 bajo:** nuevo perfil *Baja* a `480p` (`0.67x`) con menor alcance de dibujado (`0.7x`), menor LOD de vegetación (`0.6x`) y calidad de mallas/texturas UE3 reducida manteniendo nítido el HUD (`DOD3_LOW_QUALITY`); perfil *Media* recalibrado (`540p · 30 FPS`) para gama media/alta.
-  * **Optimizaciones portadas de `dod3-recomp v0.6.1` y `ps3recomp`:** copias Vulkan *scene-feedback* optimizadas (`RSX_SNAPSHOT_*`), función de contacto PhysX `0xDF90` (`spu_0020`) recompilada nativamente para ahorrar CPU en combate y correcciones de timing a 60+ FPS (`camera_push` y `text_reveal`).
-  * **Compatibilidad Mali y Launcher bilingüe:** fallback automático de formato de profundidad (`D24S8` / `D32FS8`) para GPUs **Mali**, launcher traducido al Español e Inglés y tipografía Serif unificada.
-* **`v0.6.3`:**
-  * Botones táctiles dedicados para clic de joysticks (`L3` / `R3` o `LS` / `RS`) junto al botón combinado en el pad en pantalla.
-  * Compatibilidad nativa con Android Game Mode (`isGame`, `GameManager` y señalización ADPF en el hilo principal del juego) para solicitar prioridad de rendimiento al sistema.
-* **`v0.6.2`:**
-  * Compatibilidad y estabilidad en Android 17 y Adreno 830 (`POCO F8 Pro`), junto con diálogos de fallo legibles.
-  * Actualizador integrado vía GitHub Releases con aviso automático, notas de versión (**Qué hay de nuevo**) e instalador directo en la app.
-  * Filtrado de mandos virtuales fantasma (`uinput-xiaomi` y similares), glifos de mando nativos y prevención de saltos accidentales de cinemáticas al tocar pantalla.
-  * Mejoras de rendimiento en combates: compilación asíncrona de shaders, guardado asíncrono de caché Vulkan, `MAILBOX`, ADPF y ajuste dedicado de partículas/explosiones.
-* **`v0.6.1`:**
-  * Asistente de instalación renovado paso a paso en 4 etapas (*Permisos*, *Base obligatoria*, *DLCs* y *Mods/Resumen*).
-  * Captura automática de fallos Java y cierres nativos con opciones para **copiar al portapapeles** o **guardar en `.txt`** dentro de `logs/` + exportación manual de diagnóstico desde *Archivos*.
-  * Botón/gesto **Atrás** en juego con menú superpuesto para regresar limpiamente al launcher sin reiniciar el sistema.
-  * Firma Release configurada (`keystore.properties` / variables `PDG3_*`) y organización del repositorio.
-* **`v0.6.0`:**
-  * Identidad completa **PDG3Android** (ícono adaptativo sin bordes blancos, banner del proyecto, pestaña *Información* con ficha de **Zero** y créditos de repositorios).
-  * Medidor de rendimiento en tiempo real ampliado (FPS, ms, CPU, GPU, RAM, temperatura) y optimizaciones Vulkan/UE3 para combates exigentes.
-  * Aislamiento de proceso del juego (`:game`) respecto al launcher y corrección de foco táctil tras bajar la barra de notificaciones.
+
+*Para versiones anteriores (`v0.6.5` e inferiores), consulta el historial completo en **[Releases](../../releases)**.*
 
 ---
 
 ## Compilación y estructura técnica
 
 Las instrucciones detalladas para compilar el motor nativo (`libdod3.so`) y las variantes **Debug** / **Release** se encuentran en **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+---
+
+## Agradecimientos
+
+Gracias a **[Yougplat](https://github.com/yugplat)** por apoyar el proyecto y colaborar activamente en las pruebas y ajustes de la versión `v0.6.9`, y a las plataformas **[recompa.app](https://recompa.app/port/pdg3android/)** y **[Android Ports](https://www.androidports.games/)** por listar y difundir el port.
+
+<p align="center">
+  <a href="https://recompa.app/port/pdg3android/"><img src="assets/badges/badge_recompa_es.svg" alt="Disponible en Recompa" height="54" /></a>
+  &nbsp;
+  <a href="https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR"><img src="assets/badges/badge_androidports_es.svg" alt="Disponible en Android Ports" height="54" /></a>
+</p>
 
 ---
 

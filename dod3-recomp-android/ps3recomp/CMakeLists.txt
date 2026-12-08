@@ -495,8 +495,19 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         # Every configuration but Debug, including none: a port configured
         # without CMAKE_BUILD_TYPE matched neither name and compiled the whole
         # runtime -- the FIFO walker, the draw engine, the MFC -- at -O0.
-        $<$<NOT:$<CONFIG:Debug>>:-O2>
+        $<$<NOT:$<CONFIG:Debug>>:$<IF:$<BOOL:${ANDROID}>,-O3,-O2>>
     )
+    if(ANDROID)
+        target_compile_options(ps3recomp_runtime PRIVATE
+            -g0
+            -fno-stack-protector
+            -fvisibility=hidden
+            -fvisibility-inlines-hidden
+            -fno-semantic-interposition
+            -march=armv8-a+lse+crc
+            -fno-math-errno
+        )
+    endif()
     # SSE4.1 (any x86-64 since ~2008): pshufb/blendv for spu_shufb, the
     # hottest SPU op in lifted audio code. Probed rather than assumed: recent
     # Apple clang rejects the flag outright for arm64 ("unsupported option

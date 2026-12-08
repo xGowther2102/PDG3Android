@@ -575,8 +575,17 @@ int64_t sys_fs_open(ppu_context* ctx)
             return (int64_t)(int32_t)CELL_EEXIST;
     }
 
-    FILE* fp = fopen(host_path, mode);
-    const int open_errno = errno;
+    FILE* fp = NULL;
+    int open_errno = ENOENT;
+    if (ps3_vfs_virtual_open &&
+        !(flags & (CELL_FS_O_CREAT | CELL_FS_O_WRONLY | CELL_FS_O_TRUNC)) &&
+        strstr(host_path, "/game/disc")) {
+        fp = ps3_vfs_virtual_open(host_path);
+    }
+    if (!fp) {
+        fp = fopen(host_path, mode);
+        open_errno = errno;
+    }
 
     if (!fp && ps3_vfs_virtual_open &&
         !(flags & (CELL_FS_O_CREAT | CELL_FS_O_WRONLY | CELL_FS_O_TRUNC))) {

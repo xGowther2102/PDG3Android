@@ -16,10 +16,12 @@
 #include <string.h>
 
 #ifdef PS3RECOMP_HAVE_GLSLANG_SPIRV
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/Public/ResourceLimits.h>
@@ -40,13 +42,16 @@ std::once_flag s_init_once;
 bool s_init_ok;
 
 #ifdef __ANDROID__
-int spv_opt_enabled()
+/* 0 = off, 1 = full performance passes (default), 2 = compact O(N) subset. */
+int spv_opt_mode()
 {
-    static const int enabled = []() {
+    static const int mode = []() {
         const char* env_opt = getenv("RSX_SPV_OPT");
-        return (env_opt && env_opt[0] == '0') ? 0 : 1;
+        if (env_opt && env_opt[0] == '0') return 0;
+        if (env_opt && env_opt[0] == '2') return 2;
+        return 1;
     }();
-    return enabled;
+    return mode;
 }
 #endif
 
@@ -97,11 +102,25 @@ bool translate(const char* hlsl, int stage, std::vector<unsigned int>& spirv, ch
 #ifdef __ANDROID__
     /* Each thread uses its own stack-allocated Optimizer so async build workers
      * translate and optimize SPIR-V in parallel without mutex contention.
-     * Unoptimized glslang SPIR-V can trigger QGL compiler null derefs in vkCreateGraphicsPipelines;
-     * allow opt-out via RSX_SPV_OPT=0 if needed. */
-    if (spv_opt_enabled()) {
+     * Mode 2 (default) runs a fast 11-pass QGL-safe O(N) subset; mode 1 runs full perf passes. */
+    const int opt_mode = spv_opt_mode();
+    if (opt_mode > 0) {
         spvtools::Optimizer spv_opt(SPV_ENV_VULKAN_1_1);
-        spv_opt.RegisterPerformancePasses();
+        if (opt_mode == 1) {
+            spv_opt.RegisterPerformancePasses();
+        } else {
+            spv_opt.RegisterPass(spvtools::CreateInlineExhaustivePass())
+                   .RegisterPass(spvtools::CreateMergeReturnPass())
+                   .RegisterPass(spvtools::CreateLocalAccessChainConvertPass())
+                   .RegisterPass(spvtools::CreateScalarReplacementPass(100))
+                   .RegisterPass(spvtools::CreateLocalSingleBlockLoadStoreElimPass())
+                   .RegisterPass(spvtools::CreateLocalSingleStoreElimPass())
+                   .RegisterPass(spvtools::CreateLocalMultiStoreElimPass())
+                   .RegisterPass(spvtools::CreateSSARewritePass())
+                   .RegisterPass(spvtools::CreateDeadBranchElimPass())
+                   .RegisterPass(spvtools::CreateAggressiveDCEPass())
+                   .RegisterPass(spvtools::CreateCFGCleanupPass());
+        }
         std::vector<unsigned int> opt_spirv;
         if (spv_opt.Run(spirv.data(), spirv.size(), &opt_spirv) && !opt_spirv.empty())
             spirv.swap(opt_spirv);
@@ -125,7 +144,9 @@ const char kTranslatorBuildTag[24] =
 
 struct Cache {
     std::mutex lock;
+    std::condition_variable cv;
     std::unordered_map<std::string, std::vector<unsigned int>> map;
+    std::unordered_set<std::string> inflight;
     std::string dir;
     bool dir_read = false;
     RsxSpirvCacheStats stats = {};
@@ -176,7 +197,9 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t nwords)
     char build_tag[24];
     memset(build_tag, 0, sizeof build_tag);
 #ifdef __ANDROID__
-    snprintf(build_tag, sizeof build_tag, "pdg3-spv-v2-opt%d", spv_opt_enabled());
+    const int mode = spv_opt_mode();
+    if (mode == 2) snprintf(build_tag, sizeof build_tag, "pdg3-spv-v3-opt2");
+    else snprintf(build_tag, sizeof build_tag, "pdg3-spv-v2-opt%d", mode);
 #else
     memcpy(build_tag, kTranslatorBuildTag, sizeof build_tag);
 #endif
@@ -251,31 +274,37 @@ extern "C" u32 rsx_hlsl_to_spirv(const char* hlsl, int stage, u32** words, char*
     const std::string key = cache_key(hlsl, stage);
     std::string dir;
     {
-        std::lock_guard<std::mutex> guard(c.lock);
-        auto it = c.map.find(key);
-        if (it != c.map.end()) {
-            c.stats.memory_hits++;
-            return copy_out(it->second, words);
+        std::unique_lock<std::mutex> guard(c.lock);
+        for (;;) {
+            auto it = c.map.find(key);
+            if (it != c.map.end()) {
+                c.stats.memory_hits++;
+                return copy_out(it->second, words);
+            }
+            if (c.inflight.count(key) == 0) break;
+            c.cv.wait(guard);
         }
+        c.inflight.insert(key);
         dir = cache_dir(c);
     }
-    /* A miss is read or translated outside the lock, so the engines' build
-     * threads still translate side by side. Two threads that miss on the same
-     * text both translate it; the first entry stays. */
+    /* A miss is read or translated outside the lock, so workers compiling DIFFERENT
+     * shaders run in parallel while concurrent misses on the SAME shader wait once. */
     std::vector<unsigned int> spirv;
     const std::string path = dir.empty() ? std::string() : cache_path(dir, key);
     const bool from_disk = !dir.empty() && cache_load(path, key, spirv);
-    if (!from_disk) {
-        if (!translate(hlsl, stage, spirv, log, log_size)) return 0;
-        if (!dir.empty()) cache_store(path, key, spirv);
-    }
+    const bool ok = from_disk || translate(hlsl, stage, spirv, log, log_size);
+    if (ok && !from_disk && !dir.empty()) cache_store(path, key, spirv);
     {
         std::lock_guard<std::mutex> guard(c.lock);
-        if (from_disk) c.stats.disk_hits++;
-        else c.stats.translations++;
-        c.map.emplace(key, spirv);
+        c.inflight.erase(key);
+        if (ok) {
+            if (from_disk) c.stats.disk_hits++;
+            else c.stats.translations++;
+            c.map.emplace(key, spirv);
+        }
+        c.cv.notify_all();
     }
-    return copy_out(spirv, words);
+    return ok ? copy_out(spirv, words) : 0;
 }
 
 extern "C" void rsx_hlsl_to_spirv_cache_stats(RsxSpirvCacheStats* out)

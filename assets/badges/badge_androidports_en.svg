@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="224" height="66" viewBox="0 0 224 66" role="img" aria-label="Get it on Android Ports">
+  <defs>
+    <radialGradient id="apBgEn" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#2E1A5E"/>
+      <stop offset="100%" stop-color="#140C29"/>
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="222" height="64" rx="10" fill="#000000" stroke="#A6A6A6" stroke-width="1.5"/>
+  <rect x="2" y="2" width="220" height="62" rx="9" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1"/>
+  <circle cx="34" cy="33" r="20" fill="url(#apBgEn)" stroke="#8B5CF6" stroke-opacity="0.55" stroke-width="1.2"/>
+  <g transform="translate(19 18) scale(1.25)">
+    <path d="M11.9995 12.0001H12.0095M15.535 15.5357C10.8488 20.222 5.46685 22.438 3.51423 20.4854C1.56161 18.5328 3.77769 13.1509 8.46398 8.46461C13.1503 3.77832 18.5322 1.56224 20.4848 3.51486C22.4374 5.46748 20.2213 10.8494 15.535 15.5357ZM15.535 8.46443C20.2213 13.1507 22.4374 18.5326 20.4848 20.4852C18.5321 22.4379 13.1502 20.2218 8.46394 15.5355C3.77765 10.8492 1.56157 5.4673 3.51419 3.51468C5.46681 1.56206 10.8487 3.77814 15.535 8.46443ZM12.4995 12.0001C12.4995 12.2763 12.2757 12.5001 11.9995 12.5001C11.7234 12.5001 11.4995 12.2763 11.4995 12.0001C11.4995 11.724 11.7234 11.5001 11.9995 11.5001C12.2757 11.5001 12.4995 11.724 12.4995 12.0001Z" fill="none" stroke="#A78BFA" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="66" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.9" fill="#E4E4E7">GET IT ON</text>
+  <text x="66" y="49" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="-0.3" fill="#FFFFFF">Android Ports</text>
+</svg>

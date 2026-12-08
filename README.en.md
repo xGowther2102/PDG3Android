@@ -16,7 +16,7 @@
   <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
   <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
   <br />
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 8.0+ arm64-v8a" />
+  <img src="https://img.shields.io/badge/Android-10%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 10+ arm64-v8a" />
   <img src="https://img.shields.io/badge/PS3-BLUS31197%20(1.01)-003791?logo=playstation&logoColor=white" alt="PS3 BLUS31197 1.01" />
   <img src="https://img.shields.io/badge/GPUs-Adreno%20%C2%B7%20Mali%20%C2%B7%20PowerVR-555555" alt="Adreno Mali PowerVR" />
   <br />
@@ -25,9 +25,13 @@
   <img src="https://img.shields.io/badge/SPIR--V-glslang-2B5B84" alt="SPIR-V glslang" />
   <img src="https://img.shields.io/badge/SDL2-Android-1A5C9A" alt="SDL2 Android" />
   <img src="https://img.shields.io/badge/C%2B%2B%20%2F%20NDK-ARM64-00599C?logo=cplusplus&logoColor=white" alt="C++ NDK ARM64" />
+  <br />
+  <a href="https://recompa.app/port/pdg3android/"><img src="https://img.shields.io/badge/Recompa-recompa.app-1B1650?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjIwIDIwIDY4IDY4Ij48Y2lyY2xlIGN4PSI1NCIgY3k9IjU0IiByPSIzMC41IiBmaWxsPSJub25lIiBzdHJva2U9IiNCNDRERkYiIHN0cm9rZS13aWR0aD0iNCIvPjxwYXRoIGZpbGw9IiMzM0YwRkYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTM0LDI5SDYxQTEzLDEzIDAgMCAxIDc0LDQyVjY1SDgwTDcxLDc4TDYyLDY1SDY4VjYySDQzVjc5SDM0WiBNNDYsNjJINTYuNUw2Miw3OUg1MS41WiBNNDQuNSwzNkg2My41QTYsNiAwIDAgMSA2OS41LDQyTDcwLjUsNTFBMy42LDMuNiAwIDAgMSA2NC4zLDUzLjZMNjEuNSw1MC41SDQ2LjVMNDMuNyw1My42QTMuNiwzLjYgMCAwIDEgMzcuNSw1MUwzOC41LDQyQTYsNiAwIDAgMSA0NC41LDM2WiIvPjxwYXRoIGZpbGw9IiNCNDRERkYiIGQ9Ik00NC4zLDM5LjhoMnYyLjRoMi40djJoLTIuNHYyLjRoLTJ2LTIuNGgtMi40di0yaDIuNHogTTU5LjYsNDAuNmExLjQsMS40IDAgMSAwIDIuOCwwYTEuNCwxLjQgMCAxIDAgLTIuOCwweiBNNjIuMiw0My4yYTEuNCwxLjQgMCAxIDAgMi44LDBhMS40LDEuNCAwIDEgMCAtMi44LDB6IE01Nyw0My4yYTEuNCwxLjQgMCAxIDAgMi44LDBhMS40LDEuNCAwIDEgMCAtMi44LDB6IE01OS42LDQ1LjhhMS40LDEuNCAwIDEgMCAyLjgsMGExLjQsMS40IDAgMSAwIC0yLjgsMHoiLz48L3N2Zz4%3D" alt="Recompa" /></a>
+  <a href="https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR"><img src="https://img.shields.io/badge/Android%20Ports-portal-8B5CF6?logo=android&logoColor=white" alt="Android Ports" /></a>
+  <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.6.8` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.6.9` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -46,7 +50,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.6.8` — **Active Development (Playable)**
+**Current Version:** `v0.6.9` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -94,10 +98,13 @@
 | :---: | :---: |
 | ![Setup Wizard](docs/screenshots/setup_wizard.png) | ![Info Tab](docs/screenshots/info.png) |
 
-<p align="center">
-  <b>Return to Launcher Overlay on Back Press</b><br />
-  <img src="docs/screenshots/exit_overlay.png" alt="Exit Overlay" width="540" />
-</p>
+| Photo Mode / FreeCam | Panoramic Exploration (HUD Off) |
+| :---: | :---: |
+| ![FreeCam Photo Mode](docs/screenshots/freecam.jpg) | ![Panoramic Exploration HUD Off](docs/screenshots/exploration_scenic.jpg) |
+
+| Quick Menu / Return to Launcher (`Back`) | In-Game Trophy Notification |
+| :---: | :---: |
+| ![Quick Menu and Exit Overlay](docs/screenshots/exit_overlay.jpg) | ![In-Game Trophy Unlock Toast](docs/screenshots/trophy_unlock.jpg) |
 
 ---
 
@@ -166,7 +173,7 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 ---
 
 ## Requirements
-* Android **8.0** or higher (`API 26+`, **`arm64-v8a`**) with **Vulkan 1.1+** GPU and **6 GB RAM** (8 GB recommended).
+* Android **10** or higher (`API 29+`, **`arm64-v8a`**; Android 12+ recommended) with **Vulkan 1.1+** GPU and **6 GB RAM** (8 GB recommended).
 * **Minimum SoC (`Low` preset · 480p):** **Snapdragon 865 / 870** or **MediaTek Dimensity 8100** (or equivalent).
 * **Recommended SoC (stable 540p–720p):** **Snapdragon 8+ Gen 1 / 8 Gen 2** or **MediaTek Dimensity 9200** or newer.
 * ~17 GB free storage for base ISO + Update 1.01 (~35 GB recommended with all 20 DLCs and optional mods).
@@ -179,7 +186,7 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Installation
 
-1. Download and install the latest APK from **[Releases](../../releases/latest)** (updates can be installed in place without uninstalling or losing saves).
+1. Download and install the latest APK from **[Releases](../../releases/latest)** (updates can be installed in place without uninstalling or losing saves). You can also install and track updates via **[recompa.app](https://recompa.app/port/pdg3android/)** ([GitHub](https://github.com/kalasyan/recompa)) or **[Android Ports](https://www.androidports.games/)** ([PDG3Android listing](https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR) · [Obtainium guide](https://www.androidports.games/how-to-obtainium)).
 2. Launch **PDG3Android** and follow the **built-in setup wizard** to grant storage permission and link your own legally obtained game backup (USA `BLUS31197`) and its `1.01` update under `/sdcard/Drakengard3/`.
 3. Optional DLCs or mods (such as the Spanish fan translation by **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/)**) can be imported directly from the wizard or launcher tabs.
 4. Pick a graphics profile suited to your device and press **Play**.
@@ -195,7 +202,11 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.6.8` (Current):**
+* **`v0.6.9` (Current):**
+  * **ARM64 Core, Native TLS & SPU/SIMD Acceleration:** hidden symbol visibility (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) with native ELF TLS on Android 10+ (`API 29+`), `-O3` + LSE/CRC tuning for SPU/runtime, ARM64 NEON vector paths for `spu_fc*` / `spu_shufb` and math/particle loops, native `msdsp` audio hooks, and expanded native ARM64 routine acceleration.
+  * **Mobile Vulkan & Shader Pipeline Upgrades:** lock-free parallel PSO builds across 4 worker threads with single-flight SPIR-V deduplication, full `RegisterPerformancePasses()` optimization by default for Qualcomm Stock QGL compatibility, per-slot persistent descriptor-set cache, direct split VS constant staging, TBDR barrier narrowing + upload hoisting, `16 MiB` staging chunks / `8,192` descriptor slots, and fused FSR 1.0 `RCAS` + `preTransform` across both `16:9` and ultrawide screens.
+  * **Faster Loading & Smoother Cutscenes/Combat:** virtual-first Android VFS lookups with buffered streams, O(1) `vm_watch_write_gen()` plus streaming Bink plane bypass to eliminate page-fault spikes on cutscene start, Android soft particle budget (`DOD3_PARTICLE_CAP`) for long combos, breakable crate/chest debris scaling while keeping cleanup intact, dynamic NPC LOD, O(1) FreeCam actor lookup, and SpeedTree light-relevance filtering.
+* **`v0.6.8`:**
   * **Higher ARM64 Performance & Combat Stability:** native ARM64 execution and Android build optimizations for higher combat FPS and steadier frame times, alongside high-framerate gameplay accuracy above 30/60+ FPS (Intoner gauge drain and dragon homing projectile expiry).
   * **AMD FSR 1.0 Upscaling & Mobile Vulkan Optimizations:** added **AMD FSR 1.0 (`EASU + RCAS`)** and **Sharpen-Only (`RCAS`)** modes with tunable sharpness (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, scoped snapshot barriers (`RSX_SNAPSHOT_SCOPED_BARRIERS`), lock-free shader compilation outside pipeline locks, and non-blocking PSO cache saves.
   * **New `6 GB / Low-End` Preset & Physics/Particle Scaling:** dedicated quick profile (`0.5x · 30 FPS`, reduced RAM/GPU caches with launcher auto-hint for 6 GB / Mali / low-end devices), dynamic `MaxPhysicsSubsteps` clamping, particle LOD scaling, and `UpdateWind` skip on low profiles.
@@ -213,30 +224,26 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
   * **In-Game Quick Menu & Safe Exit:** live settings overlay from the **Back** menu (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, cheats, Perf HUD, and touch controls) plus save-busy wait before terminating `:game`.
   * **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** built-in `TROPHY.TRP` viewer, in-game PNG trophy unlock toast notifications, and Android ↔ PC `.zip` backup/restore in *Files* with automatic pre-import backups in `backups/`.
   * **[NEW - EXPERIMENTAL] Reorganized Cheats (Core + Experimental):** clearly separates stable **Core Cheats** from the new **Experimental Cheats** section.
-* **`v0.6.5`:**
-  * **Major Mobile GPU Performance & Stability Boost (Adreno & Mali):** streamlined the Vulkan backend to cut mid-frame render pass splits, redundant barriers, memory reloads, and per-frame CPU overhead.
-  * **Lower RAM Usage & Less Thermal Throttling:** removed unnecessary CPU busy-wait pacing loops and tuned Android memory buffer limits.
-  * **Sharper `High` & `Very High` Visuals:** fixed default Android post-processing behavior and tuned graphics presets to prevent pixelated textures or blurry text at higher internal resolutions.
-  * **Extra Low/Medium Performance Tuning:** trimmed expensive secondary engine effects (secondary lighting, complex shadows, and skinned motion blur) while preserving visual clarity.
-* **`v0.6.4`:**
-  * **`Zero` Action Touch Icons & Layout Editor:** New default action-icon template with automatic ground/Dragon-flight icon switching, matching native button prompts, HUD-safe button placement, and a move/resize editor accessible from the launcher and live in-game (`✎`).
-  * **`Low` / `Medium` Presets & Low UE3 Mode:** Updated *Low* preset at `480p` (`0.67x`) with `0.7x` draw distance, `0.6x` foliage LOD, and reduced UE3 mesh/texture detail while keeping the HUD crisp (`DOD3_LOW_QUALITY`); recalibrated *Medium* (`540p · 30 FPS`) for mid/upper-mid tier devices.
-  * **Upstream `dod3-recomp v0.6.1` & `ps3recomp` Ports:** Vulkan scene-feedback copy optimizations (`RSX_SNAPSHOT_*`), natively lifted `spu_0020` PhysX `0xDF90` contact function to eliminate SPU interpreter overhead in battles, and 60+ FPS timing fixes (`camera_push` and `text_reveal`).
-  * **Mali Compatibility & Bilingual Launcher:** Automatic `D24S8` / `D32FS8` depth-stencil format fallback for **Mali** GPUs, full English/Spanish launcher localization, and unified Serif typography.
-* **`v0.6.3`:**
-  * Dedicated on-screen thumbstick click buttons (`L3` / `R3` or `LS` / `RS`) alongside the combined toggle button.
-  * Native Android Game Mode integration (`isGame`, `GameManager`, and ADPF performance hints on the main game thread) to signal sustained gaming performance to the OS.
-* **`v0.6.2`:**
-  * Stability and compatibility fixes for Android 17 and Adreno 830 (`POCO F8 Pro`), plus responsive crash report dialogs.
-  * Built-in GitHub Releases updater with startup alert, changelog notes (**What's New**), and direct in-app APK download/install.
-  * Virtual/phantom controller filtering (`uinput-xiaomi`, etc.), controller button glyphs on Android, and touch cutscene-skip prevention.
-  * Combat performance upgrades: async shader worker threads, async Vulkan pipeline cache writes, `MAILBOX` presentation, ADPF hints, and particle/explosion scaling.
+
+*For `v0.6.5` and earlier releases, see the full changelog in **[Releases](../../releases)**.*
 
 ---
 
 ## Build & Development Guide
 
 Technical build instructions (NDK cross-compilation for `libdod3.so`, `Debug` vs signed `Release` APKs, and repository layout) are documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+---
+
+## Acknowledgments
+
+Special thanks to **[Yougplat](https://github.com/yugplat)** for supporting the project and helping with testing and tuning `v0.6.9`, as well as **[recompa.app](https://recompa.app/port/pdg3android/)** and **[Android Ports](https://www.androidports.games/)** for featuring and distributing the port.
+
+<p align="center">
+  <a href="https://recompa.app/port/pdg3android/"><img src="assets/badges/badge_recompa_en.svg" alt="Get it on Recompa" height="54" /></a>
+  &nbsp;
+  <a href="https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR"><img src="assets/badges/badge_androidports_en.svg" alt="Get it on Android Ports" height="54" /></a>
+</p>
 
 ---
 

@@ -148,11 +148,11 @@ static unsigned int s_present_frames = 0;
 #define ENG_ALIGN         256u
 #define ENG_STAGE_MAX     (384u << 20)
 #ifdef __ANDROID__
-#define ENG_STAGE_CHUNK   (8u << 20)
+#define ENG_STAGE_CHUNK   (16u << 20)
 #define ENG_UBO_RANGE     16384u      /* both constant blocks; the stage keeps this much slack */
 #define ENG_FRAMES        4
 #define ENG_INFLIGHT      2
-#define ENG_SETS_PER_SLOT 4096u
+#define ENG_SETS_PER_SLOT 8192u
 #define ENG_QUERIES_PER_SLOT 16384u
 #define ENG_VIS_SLOTS     16384u
 #define ENG_MAX_REPORTS   4096
@@ -381,6 +381,7 @@ typedef struct {
     u32 base, used;   /* in a chain: where it starts in the records' offsets, and its fill */
     u64 fence;        /* the submit that last used it */
     u32 seq;          /* and that submit's number */
+    u32 last_slot;    /* frame slot (0..ENG_FRAMES-1) that last owned this chunk */
     int in_use;       /* 1: handed to a submit that may still be running; 2: in the chain being built */
 } EngStage;
 
@@ -462,10 +463,12 @@ static VkCommandBuffer s_cmd; static u32 s_slot;
 static EngObj s_obj[ENG_MAX_OBJECTS];
 static u32 s_obj_count, s_obj_free[ENG_MAX_OBJECTS], s_obj_free_count;
 static u32 s_null_tex, s_null_cube;
+static VkImageView s_null_view_2d, s_null_view_cube;
 static EngPipeline s_pipe[ENG_MAX_PIPES]; static u32 s_pipe_count;
 static SRWLOCK s_mod_lock = SRWLOCK_INIT;
 static EngModule s_mod[ENG_MAX_MODULES]; static u32 s_mod_count;
 static EngSampler s_samp[ENG_MAX_SAMPLERS]; static u32 s_samp_count;
+static u16 s_samp_hash[512];
 static VkSampler s_point_sampler, s_linear_sampler;
 static u32 s_ms_n = 1;                      /* MSAA samples in use */
 static VkShaderModule s_helper_ps_copy;     /* a target into its MSAA twin */
@@ -474,13 +477,13 @@ static VkPipeline s_fsr_easu_pso, s_fsr_rcas_pso;
 static VkImageView s_swap_view[8];
 static VkExtent2D s_swap_log_ext;
 static VkSurfaceTransformFlagBitsKHR s_swap_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-static VkPipeline s_swap_pso;
-static VkShaderModule s_helper_ps_swap;
+static VkPipeline s_swap_pso, s_swap_rcas_pso;
+static VkShaderModule s_helper_ps_swap, s_helper_ps_swap_rcas;
 static VkFormat s_swap_rp_fmt;
 static VkRenderPass s_swap_rp[2];
 static int s_depth_linear_ok, s_hw_shadow_ok, s_pretransform_on;
 static u32 s_aa_obj, s_area_obj;            /* their targets: frame-sized, window-sized */
-static u32 s_fsr_easu_obj, s_fsr_rcas_obj;
+static u32 s_fsr_easu_obj[2], s_fsr_rcas_obj;
 int rsx_aa_mode(void);                      /* rsx_draw_engine.c */
 int rsx_fsr_mode(void);                     /* rsx_draw_engine.c */
 float rsx_fsr_sharpness(void);              /* rsx_draw_engine.c */
@@ -545,6 +548,8 @@ static void eng_hdr_levels(const rsx_hdr_display* d)
 static EngView s_view[ENG_MAX_VIEWS]; static u32 s_view_count;
 static EngRecord s_rec[ENG_MAX_RECORDS]; static u32 s_rec_count, s_dropped;
 static EngRecord s_pending;
+static u32 s_rec_uploads, s_pending_vtex_mask;
+static int s_rec_uses_vtex;
 static VkBuffer s_buf[ENG_MAX_BUFS]; static MemAlloc s_buf_mem[ENG_MAX_BUFS]; static u32 s_buf_bytes[ENG_MAX_BUFS], s_buf_cap[ENG_MAX_BUFS];
 static u32 s_buf_count, s_buf_free[ENG_MAX_BUFS], s_buf_free_count; static u8 s_buf_retired[ENG_MAX_BUFS];
 static u64 s_buf_retired_fence[ENG_MAX_BUFS];
@@ -552,6 +557,7 @@ static EngStage s_stage[ENG_STAGE_POOL];
 static int s_chain[ENG_STAGE_POOL]; static u32 s_chain_n;   /* the chunks of the submit being built */
 static EngSubmit s_sub[ENG_MAX_SUBMITS];
 static u32 s_submit_seq;
+static u32 s_desc_inval_gen = 1;
 static u32 s_vs_cb_seq = ~0u, s_vs_cb_off, s_vs_cb_bytes;
 static u64 s_vis_count[ENG_VIS_SLOTS]; static u32 s_vis_next, s_vis_cur;
 static EngVisReport s_vis_pending[ENG_MAX_REPORTS]; static u32 s_vis_npending;
@@ -1078,7 +1084,6 @@ static VkRenderPass eng_get_renderpass(u32 nrt, const VkFormat* rt_fmt, VkFormat
     deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                           VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
                            VK_PIPELINE_STAGE_TRANSFER_BIT |
                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
@@ -1296,7 +1301,7 @@ static void eng_obj_destroy(EngObj* o)
 {
     if (o->ms_att) { eng_fb_invalidate_view(o->ms_att); vkDestroyImageView(s_dev, o->ms_att, NULL); }
     if (o->ms_img) { vkDestroyImage(s_dev, o->ms_img, NULL); mem_free(&o->ms_mem); }
-    if (o->view) { eng_fb_invalidate_view(o->view); vkDestroyImageView(s_dev, o->view, NULL); }
+    if (o->view) { eng_fb_invalidate_view(o->view); vkDestroyImageView(s_dev, o->view, NULL); if (!++s_desc_inval_gen) s_desc_inval_gen = 1; }
     if (o->att) { eng_fb_invalidate_view(o->att); vkDestroyImageView(s_dev, o->att, NULL); }
     if (o->img) vkDestroyImage(s_dev, o->img, NULL);
     mem_free(&o->mem);
@@ -1377,38 +1382,55 @@ static int eng_stage_make(EngStage* s, u32 cap)
     if (!s->buf) return 0;
     s->mapped = mem_ptr(&s->mem);
     s->cap = cap;
+    s->last_slot = 0xFFFFFFFFu;
     if (s->mapped && eng_stage_cpu_copy_enabled()) s->cpu_copy = (u8*)malloc(cap);
     return s->mapped != NULL;
 }
 static void eng_stage_free(EngStage* s)
 {
     free(s->cpu_copy);
-    if (s->buf) vkDestroyBuffer(s_dev, s->buf, NULL);
+    if (s->buf) { vkDestroyBuffer(s_dev, s->buf, NULL); if (!++s_desc_inval_gen) s_desc_inval_gen = 1; }
     mem_free(&s->mem);
     memset(s, 0, sizeof *s);
 }
 
-/* A free chunk of `need` bytes or more: the smallest there is, else a new
- * one, in an empty slot or in place of the smallest free one. -1 when every
- * chunk is in use. */
+/* A free chunk of `need` bytes or more: the smallest there is (preferring
+ * the slot about to submit so descriptor-set VkBuffer handles stay stable),
+ * else a new one, in an empty slot or in place of the smallest free one.
+ * -1 when every chunk is in use. */
+static inline u32 eng_stage_chunk_bytes(void)
+{
+#ifdef __ANDROID__
+    static int lr = -1;
+    if (lr < 0) { const char* e = getenv("DOD3_LOW_RAM"); lr = (e && *e && e[0] != '0') ? 1 : 0; }
+    return lr ? (8u << 20) : ENG_STAGE_CHUNK;
+#else
+    return ENG_STAGE_CHUNK;
+#endif
+}
 static int eng_stage_pick(u32 need)
 {
-    int best = -1, empty = -1, least = -1;
+    const u32 target_slot = s_submit_seq % ENG_FRAMES;
+    int best_slot = -1, best = -1, empty = -1, least = -1;
     for (int i = 0; i < ENG_STAGE_POOL; i++) {
         EngStage* s = &s_stage[i];
         if (s->in_use == 1 && fence_done(s->fence)) s->in_use = 0;
         if (s->in_use) continue;
         if (!s->buf) { if (empty < 0) empty = i; }
-        else if (s->cap >= need) { if (best < 0 || s->cap < s_stage[best].cap) best = i; }
+        else if (s->cap >= need) {
+            if (s->last_slot == target_slot && (best_slot < 0 || s->cap < s_stage[best_slot].cap)) best_slot = i;
+            if (best < 0 || s->cap < s_stage[best].cap) best = i;
+        }
         else if (least < 0 || s->cap < s_stage[least].cap) least = i;
     }
+    if (best_slot >= 0) return best_slot;
     if (best >= 0) return best;
     if (empty < 0) {
         if (least < 0) return -1;
         eng_stage_free(&s_stage[least]);
         empty = least;
     }
-    u32 cap = ENG_STAGE_CHUNK;
+    u32 cap = eng_stage_chunk_bytes();
     while (cap < need) cap *= 2u;
     if (!eng_stage_make(&s_stage[empty], cap)) { eng_stage_free(&s_stage[empty]); return -1; }
     return empty;
@@ -1472,6 +1494,7 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
 /* The chunk a record's offset is in. */
 static const EngStage* eng_stage_at(u32 off)
 {
+    if (s_chain_n == 1) return &s_stage[s_chain[0]];
     for (u32 k = s_chain_n; k-- > 0;) {
         const EngStage* s = &s_stage[s_chain[k]];
         if (off >= s->base) return s;
@@ -1484,7 +1507,7 @@ static void eng_stage_submitted(u64 fence)
 {
     for (u32 k = 0; k < s_chain_n; k++) {
         EngStage* s = &s_stage[s_chain[k]];
-        s->fence = fence; s->seq = s_submit_seq; s->in_use = fence ? 1 : 0;
+        s->fence = fence; s->seq = s_submit_seq; s->last_slot = s_slot; s->in_use = fence ? 1 : 0;
     }
     s_chain_n = 0;
     /* A load leaves more chunks than a frame of play stages, and larger
@@ -1496,7 +1519,7 @@ static void eng_stage_submitted(u64 fence)
         have++;
         if (!s->in_use && s_submit_seq - s->seq > ENG_STAGE_IDLE && (old < 0 || s->cap > s_stage[old].cap)) old = i;
     }
-    if (old >= 0 && (have > ENG_STAGE_KEEP || s_stage[old].cap > ENG_STAGE_CHUNK)) eng_stage_free(&s_stage[old]);
+    if (old >= 0 && (have > ENG_STAGE_KEEP || s_stage[old].cap > eng_stage_chunk_bytes())) eng_stage_free(&s_stage[old]);
 }
 
 /* ---- buffers the engine keeps (vertex cache) -------------------------------------- */
@@ -1854,12 +1877,8 @@ static u32 eng_cube_mask(const char* ps)
     return m;
 }
 
-/* The sample count eng_build_pso builds with: 1, or s_ms_n for the MSAA
- * builds -- set under s_pipe_lock, which every build holds. */
-static VkSampleCountFlagBits s_build_samples = VK_SAMPLE_COUNT_1_BIT;
-/* 1: with the HDR highlight plane as one more attachment (eng_pso_plane). */
-static int s_build_plane;
-static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
+static VkPipeline eng_build_pso(const EngPipeline* p, int cls, VkShaderModule fs,
+                                VkSampleCountFlagBits samples, int plane)
 {
     VkPipelineShaderStageCreateInfo st[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
                                               { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
@@ -1892,7 +1911,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     rz.frontFace = rs->front_face == 0x0901u ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
 
     VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    ms.rasterizationSamples = s_build_samples;
+    ms.rasterizationSamples = samples;
 
     VkPipelineDepthStencilStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = rs->depth_test ? VK_TRUE : VK_FALSE;
@@ -1936,7 +1955,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
     VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS];
     u32 natt = p->rt_count;
     for (u32 r = 0; r < natt; r++) { bas[r] = ba; fmts[r] = p->rt_fmt; }
-    if (s_build_plane && natt < RSX_BE_MAX_COLOR_TARGETS) {   /* the plane: written whole, never blended */
+    if (plane && natt < RSX_BE_MAX_COLOR_TARGETS) {   /* the plane: written whole, never blended */
         memset(&bas[natt], 0, sizeof bas[natt]);
         bas[natt].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -1965,7 +1984,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
         gi.pNext = &ri;
     } else {
         gi.renderPass = eng_get_renderpass(natt, fmts, p->no_depth ? VK_FORMAT_UNDEFINED : ENG_DEPTH_FMT,
-                                           s_build_samples, 0, 0, 0);
+                                           samples, 0, 0, 0);
         if (!gi.renderPass) return VK_NULL_HANDLE;
     }
     gi.stageCount = 2; gi.pStages = st;
@@ -1987,7 +2006,7 @@ static VkPipeline eng_build_pso(EngPipeline* p, int cls, VkShaderModule fs)
         if (n < 16 && ++n) fprintf(stderr, "[rsx engine/vulkan] pipeline failed: %d\n", (int)r);
         return VK_NULL_HANDLE;
     }
-    s_pso_built_since_save++;
+    __atomic_add_fetch(&s_pso_built_since_save, 1, __ATOMIC_RELAXED);
     return pso;
 }
 
@@ -2178,28 +2197,50 @@ static VkPipeline eng_pso_for(u32 pipeline, int cls, int unscaled)
     const int alt = unscaled && p->ps_plain && s_scale != 1.0f;
     VkPipeline* slot = alt ? &p->pso1[cls] : &p->pso[cls];
     int* failed = alt ? &p->failed1[cls] : &p->failed[cls];
-    if (*slot) return *slot;
-    if (*failed || !p->vs) return VK_NULL_HANDLE;
+    VkPipeline cached = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    if (__atomic_load_n(failed, __ATOMIC_ACQUIRE) || !p->vs) return VK_NULL_HANDLE;
     /* Compile unscaled SPIR-V shader module outside s_pipe_lock so worker compiles overlap cleanly. */
     VkShaderModule alt_fs = VK_NULL_HANDLE;
-    if (alt && !p->fs1) alt_fs = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
+    if (alt && !__atomic_load_n(&p->fs1, __ATOMIC_ACQUIRE))
+        alt_fs = eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
     LARGE_INTEGER q0, q1, qf; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+    VkShaderModule fs = VK_NULL_HANDLE;
+    int need_build = 0;
     AcquireSRWLockExclusive(&s_pipe_lock);
     if (!*slot && !*failed) {
-        VkShaderModule fs = p->fs;
+        fs = p->fs;
         if (alt) {
             if (!p->fs1) p->fs1 = alt_fs ? alt_fs : eng_module(p->ps_plain, RSX_SPV_STAGE_FRAGMENT, "fp (WPOS undivided)");
             fs = p->fs1;
         }
-        *slot = fs ? eng_build_pso(p, cls, fs) : VK_NULL_HANDLE;
-        if (!*slot) *failed = 1;
+        need_build = 1;
+    } else {
+        cached = *slot;
     }
+    if (alt_fs && p->fs1 != alt_fs) { vkDestroyShaderModule(s_dev, alt_fs, NULL); alt_fs = VK_NULL_HANDLE; }
     ReleaseSRWLockExclusive(&s_pipe_lock);
-    if (alt_fs && p->fs1 != alt_fs) vkDestroyShaderModule(s_dev, alt_fs, NULL);
+    if (need_build) {
+        /* vkCreateGraphicsPipelines runs WITHOUT s_pipe_lock so workers & render thread overlap. */
+        VkPipeline built = fs ? eng_build_pso(p, cls, fs, VK_SAMPLE_COUNT_1_BIT, 0) : VK_NULL_HANDLE;
+        AcquireSRWLockExclusive(&s_pipe_lock);
+        if (!*slot && !*failed) {
+            if (built) {
+                __atomic_store_n(slot, built, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(failed, 1, __ATOMIC_RELEASE);
+            }
+            cached = built;
+        } else {
+            cached = *slot;
+            if (built && built != cached) vkDestroyPipeline(s_dev, built, NULL);
+        }
+        ReleaseSRWLockExclusive(&s_pipe_lock);
+    }
     QueryPerformanceCounter(&q1);
     if (GetCurrentThreadId() == s_walker_tid)
         g_rsx_frame_pso_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
-    return *slot;
+    return cached;
 }
 
 /* ---- samplers ---------------------------------------------------------------------- */
@@ -2246,7 +2287,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d, int aniso_ok)
                   | ((u64)(d->border & 3u) << 48)
                   | ((u64)cmp << 50)
                   | ((u64)(d->compare_func & 7u) << 51);
-    for (u32 i = 0; i < s_samp_count; i++) if (s_samp[i].key == key) return (int)i;
+    u32 h = (u32)(key ^ (key >> 32)) * 2654435761u;
+    h = (h ^ (h >> 16)) & 511u;
+    while (s_samp_hash[h]) {
+        const u32 idx = (u32)s_samp_hash[h] - 1u;
+        if (s_samp[idx].key == key) return (int)idx;
+        h = (h + 1u) & 511u;
+    }
     if (s_samp_count >= ENG_MAX_SAMPLERS) return -1;
     VkSamplerCreateInfo si = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     const int filter_ok = !cmp || s_depth_linear_ok;
@@ -2278,6 +2325,7 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d, int aniso_ok)
     VkSampler s = VK_NULL_HANDLE;
     if (vkCreateSampler(s_dev, &si, NULL, &s) != VK_SUCCESS) return -1;
     s_samp[s_samp_count].key = key; s_samp[s_samp_count].smp = s;
+    s_samp_hash[h] = (u16)(s_samp_count + 1u);
     return (int)s_samp_count++;
 }
 
@@ -2442,6 +2490,7 @@ static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const 
         r->up_off = off; r->up_layer = layer; r->up_mip = mip; r->up_w = w; r->up_h = h;
         r->up_row_texels = w;
         r->up_rows_texels = h;
+        s_rec_uploads++;
         return;
     }
     if (o->sw_r8) {
@@ -2452,16 +2501,18 @@ static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const 
         u8* dst = eng_stage_ptr(off);
         const u8* s8 = (const u8*)src;
         const u8 sr = o->sw_r8_sel[1], sg = o->sw_r8_sel[2], sb = o->sw_r8_sel[3], sa = o->sw_r8_sel[0];
+        u32 lut[256];
+        for (u32 i = 0; i < 256u; i++) {
+            const u8 v = (u8)i;
+            lut[i] = (u32)eng_r8_chan(v, sr)
+                   | ((u32)eng_r8_chan(v, sg) << 8)
+                   | ((u32)eng_r8_chan(v, sb) << 16)
+                   | ((u32)eng_r8_chan(v, sa) << 24);
+        }
         for (u32 y = 0; y < nh; y++) {
             const u8* row = s8 + (size_t)y * row_bytes;
-            u8* drow = dst + (size_t)y * w * 4u;
-            for (u32 x = 0; x < w; x++) {
-                const u8 v = row[x];
-                drow[x * 4u + 0u] = eng_r8_chan(v, sr);
-                drow[x * 4u + 1u] = eng_r8_chan(v, sg);
-                drow[x * 4u + 2u] = eng_r8_chan(v, sb);
-                drow[x * 4u + 3u] = eng_r8_chan(v, sa);
-            }
+            u32* d32 = (u32*)(dst + (size_t)y * w * 4u);
+            for (u32 x = 0; x < w; x++) d32[x] = lut[row[x]];
         }
         EngRecord* r = &s_rec[s_rec_count++];
         memset(r, 0, sizeof *r);
@@ -2470,6 +2521,7 @@ static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const 
         r->up_off = off; r->up_layer = layer; r->up_mip = mip; r->up_w = w; r->up_h = nh;
         r->up_row_texels = w;
         r->up_rows_texels = nh;
+        s_rec_uploads++;
         return;
     }
     const u32 bpp = eng_bpp(o->fmt);
@@ -2489,6 +2541,7 @@ static void eng_upload_rows(u32 handle, u32 layer, u32 mip, u32 w, u32 h, const 
     r->up_off = off; r->up_layer = layer; r->up_mip = mip; r->up_w = w; r->up_h = h;
     r->up_row_texels = bc ? row_units * 4u : row_units;
     r->up_rows_texels = bc ? rows * 4u : rows;
+    s_rec_uploads++;
 }
 
 static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 mips, u32 faces, u32 remap, u32 rsx_fmt)
@@ -2864,6 +2917,43 @@ static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
     s_vs_cb_off = s_pending.vs_cb_off;
     s_vs_cb_bytes = bytes;
 }
+static void eng_bind_vs_constants_split(void* user, const void* c512, u32 c_bytes,
+                                        const float xf[8], const float point_row[4])
+{
+    (void)user;
+    const u32 total = c_bytes + 48u;
+    const u32 bytes = total > ENG_UBO_RANGE ? ENG_UBO_RANGE : total;
+    u32 off = 0;
+    if (!bytes || !eng_stage_reserve(bytes, &off)) {
+        s_pending.vs_cb_off = 0;
+        s_pending.vs_cb_bytes = 0;
+        s_vs_cb_seq = s_submit_seq;
+        s_vs_cb_off = 0;
+        s_vs_cb_bytes = 0;
+        return;
+    }
+    EngStage* s = &s_stage[s_chain[s_chain_n - 1]];
+    u8* dst = eng_stage_ptr(off);
+    const u32 n0 = c_bytes <= bytes ? c_bytes : bytes;
+    const u32 n1 = (n0 < bytes) ? ((bytes - n0 < 32u) ? (bytes - n0) : 32u) : 0u;
+    const u32 n2 = (n0 + n1 < bytes) ? ((bytes - n0 - n1 < 16u) ? (bytes - n0 - n1) : 16u) : 0u;
+    if (s->cpu_copy) {
+        u8* copy = s->cpu_copy + (off - s->base);
+        if (n0) memcpy(copy, c512, n0);
+        if (n1) memcpy(copy + n0, xf, n1);
+        if (n2) memcpy(copy + n0 + n1, point_row, n2);
+        memcpy(dst, copy, bytes);
+    } else {
+        if (n0) memcpy(dst, c512, n0);
+        if (n1) memcpy(dst + n0, xf, n1);
+        if (n2) memcpy(dst + n0 + n1, point_row, n2);
+    }
+    s_pending.vs_cb_off = off;
+    s_pending.vs_cb_bytes = bytes;
+    s_vs_cb_seq = s_submit_seq;
+    s_vs_cb_off = off;
+    s_vs_cb_bytes = bytes;
+}
 static int eng_reuse_vs_constants(void* user)
 {
     (void)user;
@@ -2890,10 +2980,14 @@ static void eng_bind_textures(void* user, const u32* textures, const rsx_be_samp
 static void eng_bind_vertex_textures(void* user, const u32* textures, const rsx_be_sampler_desc* samplers, u32 mask)
 {
     (void)user;
+    u32 active = 0;
     for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
-        s_pending.vtex[u]  = ((mask >> u) & 1u) ? textures[u] : 0;
+        const u32 th = ((mask >> u) & 1u) ? textures[u] : 0;
+        s_pending.vtex[u]  = th;
         s_pending.vsamp[u] = ((mask >> u) & 1u) ? eng_sampler_slot(&samplers[u], 0) : -1;
+        if (th) active = 1;
     }
+    s_pending_vtex_mask = active;
 }
 static void eng_set_viewport(void* user, float x, float y, float w, float h)
 { (void)user; s_pending.vp[0] = x; s_pending.vp[1] = y; s_pending.vp[2] = w; s_pending.vp[3] = h; }
@@ -2914,6 +3008,7 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices, u3
     if (indices && index_count && !eng_stage_copy(indices, index_count * (u32)sizeof(u32), &ib_off)) return;
     EngRecord* r = &s_rec[s_rec_count++];
     *r = s_pending;
+    if (s_pending_vtex_mask) s_rec_uses_vtex = 1;
     r->kind = ENG_REC_DRAW; r->topology = topology; r->vbuf = 0;
     r->vb_off = vb_off; r->stride = stride; r->vertex_count = vertex_count;
     r->ib_off = ib_off; r->index_count = indices ? index_count : 0;
@@ -2927,6 +3022,7 @@ static void eng_draw_buffer(void* user, rsx_topology topology, u32 buffer, u32 v
     if (s_rec_count >= ENG_MAX_RECORDS) { s_dropped++; return; }
     EngRecord* r = &s_rec[s_rec_count++];
     *r = s_pending;
+    if (s_pending_vtex_mask) s_rec_uses_vtex = 1;
     r->kind = ENG_REC_DRAW; r->topology = topology; r->vbuf = buffer;
     r->vb_off = vb_off; r->stride = stride; r->vertex_count = vertex_count;
     r->ib_off = ib_off; r->index_count = index_count;

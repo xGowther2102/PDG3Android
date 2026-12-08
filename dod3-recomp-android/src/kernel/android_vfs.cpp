@@ -444,6 +444,7 @@ FILE* vfs_hook_open(const char* host_path)
         delete st;
         return nullptr;
     }
+    setvbuf(f, nullptr, _IOFBF, 65536);
     return f;
 }
 

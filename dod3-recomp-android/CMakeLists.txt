@@ -522,6 +522,9 @@ if(SPU_SOURCES)
         # a libm call (another 10%). Every x86 this runs on has both.
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-msse4.1;-mfma")
+        elseif(ANDROID)
+            set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS
+                "-O3;-g0;-fno-stack-protector;-fno-unwind-tables;-fno-asynchronous-unwind-tables")
         else()
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
         endif()
@@ -682,6 +685,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         -Wall -Wextra -Wno-unused-parameter
         -fno-strict-aliasing
     )
+    if(ANDROID)
+        target_compile_options(${PROJECT_NAME} PRIVATE
+            -fvisibility=hidden
+            -fvisibility-inlines-hidden
+            -fno-semantic-interposition
+            -march=armv8-a+lse+crc
+            -fno-math-errno
+        )
+        target_link_options(${PROJECT_NAME} PRIVATE
+            -Wl,-Bsymbolic
+        )
+    endif()
 elseif(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE
         /W3 /wd4100 /wd4244 /wd4267
@@ -780,7 +795,7 @@ if(MSVC)
 else()
     set(_recomp_opts "-w;-ffp-contract=off")
     if(ANDROID)
-        list(APPEND _recomp_opts "-g0" "-fno-stack-protector")
+        list(APPEND _recomp_opts "-g0" "-fno-stack-protector" "-fno-exceptions" "-fno-rtti" "-fno-unwind-tables" "-fno-asynchronous-unwind-tables")
     endif()
     # Linux on x86-64: the Windows build's level (DOD3_X86_LEVEL, above), for
     # the same reasons -- fused fmadd, sqrt and trunc as instructions, lzcnt,
