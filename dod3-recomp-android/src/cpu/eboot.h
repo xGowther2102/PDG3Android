@@ -93,6 +93,7 @@
 #define DOD3_A_EXEC_GETSTRING    0x0145E274u
 #define DOD3_A_EXEC_BRIDGE       0x013F43A0u
 #define DOD3_A_FAST_POLL_LR      0x008B0D18u /* the render thread's fence poll */
+#define DOD3_A_RT_IDLE_POLL_LR   0x000B4464u /* the render thread's command-ring poll (func_000B4438) */
 #define DOD3_A_PERIODIC_GC_RET   0x0041C1C8u
 #define DOD3_A_LIMITER_SLEEP_RET 0x008EDE80u
 #define DOD3_A_INFLATE_PUSH_LR   0x00AC8768u /* edgeZlibAddInflateQueueElement's LFQueue push */
@@ -172,6 +173,9 @@
 #define DOD3_O_GAMEINFO_GOLD          0x4F0u /* ASqex03GameInfo -> Gold (int32) */
 #define DOD3_O_SHOOTING_CURSOR      0x13F4u /* ASqex03GamePawn: m_xTarget.m_xShooting.m_vCurPos, (x, y) of the screen */
 #define DOD3_O_SHOOTING_RECT        0x1448u /* m_xTarget.m_xShooting.m_fShootingRect_Up, _Bottom, _Left, _Right */
+#define DOD3_O_OPTION_CAMERA_FLAGS  0x40u /* USqex03GameOption, as the camera stick reads it (func_0095DA10) */
+#define DOD3_O_OPTION_CAMERA_SENS_Y 0x4Cu /* ... the up/down sensitivity, (setting + 1) / 8 (vslot_144) */
+#define DOD3_OPTION_INVERT_Y        0x04000000u /* ... in the flags: up/down inverted */
 #define DOD3_O_HUD_CANVAS          0x414u /* ASqex03GameHUD: AHUD::Canvas */
 #define DOD3_O_HUD_SCREEN_POS       0x748u /* ASqex03GameHUD: CalcTransformPosition's results, a TArray of (x, y) */
 #define DOD3_A_TREE_PROXY_VTABLE    0x016E8C34u /* FSpeedTreeSceneProxy */
@@ -199,6 +203,7 @@
 #define DOD3_A_EXEC_GETSTRING          0x0145D030u
 #define DOD3_A_EXEC_BRIDGE             0x013F31B0u
 #define DOD3_A_FAST_POLL_LR            0x008B0DD8u
+#define DOD3_A_RT_IDLE_POLL_LR         0u /* not mapped: the idle back-off is off */
 #define DOD3_A_PERIODIC_GC_RET         0x0041C2C8u
 #define DOD3_A_LIMITER_SLEEP_RET       0x008EDF10u
 #define DOD3_A_INFLATE_PUSH_LR         0x00AC7568u

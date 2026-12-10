@@ -1,9 +1,9 @@
 package com.pdg3android.xgowther2102;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -37,15 +37,13 @@ final class PadEditorToolbar {
         mPadView = padView;
         mRelativeParent = relativeParent;
         float d = ctx.getResources().getDisplayMetrics().density;
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(ctx);
 
         mBar = new LinearLayout(ctx);
         mBar.setOrientation(LinearLayout.VERTICAL);
-        mBar.setPadding(Math.round(12 * d), Math.round(7 * d), Math.round(12 * d), Math.round(7 * d));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(232, 18, 20, 29));
-        bg.setCornerRadius(11 * d);
-        bg.setStroke(Math.max(1, Math.round(d)), Color.argb(145, 232, 78, 108));
-        mBar.setBackground(bg);
+        mBar.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(12 * d), Math.round(8 * d));
+        mBar.setBackground(ConsoleTheme.topAccentRect(
+                0xF20A0A0E, pal.accentBright, pal.border, Math.round(3 * d), Math.max(1, Math.round(d))));
         mBar.setClickable(true);
 
         LinearLayout topRow = new LinearLayout(ctx);
@@ -56,9 +54,9 @@ final class PadEditorToolbar {
         titleCol.setOrientation(LinearLayout.VERTICAL);
 
         mSelLabel = new TextView(ctx);
-        mSelLabel.setTextColor(Color.rgb(255, 208, 92));
+        mSelLabel.setTextColor(pal.ivory);
         mSelLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        mSelLabel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        mSelLabel.setTypeface(Typeface.SERIF, Typeface.BOLD);
         mSelLabel.setSingleLine(true);
         mSelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleCol.addView(mSelLabel);
@@ -66,7 +64,7 @@ final class PadEditorToolbar {
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView sub = new TextView(ctx);
             sub.setText(subtitle);
-            sub.setTextColor(Color.rgb(175, 182, 198));
+            sub.setTextColor(pal.muted);
             sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
             sub.setSingleLine(true);
             sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -78,33 +76,43 @@ final class PadEditorToolbar {
         titleLp.rightMargin = Math.round(8 * d);
         topRow.addView(titleCol, titleLp);
 
-        topRow.addView(makeChip(ctx, "⇅", Color.rgb(52, 56, 74), v -> {
+        topRow.addView(makeChip(ctx, "⇅", 0xCC1C1C24, pal.text, pal.border, false, pal, v -> {
+            UiSfxPlayer.play(ctx, UiSfxPlayer.Sfx.MOVE);
             mDockBottom = !mDockBottom;
             applyDockLayoutParams();
         }));
-        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_reset), Color.rgb(66, 58, 70), v -> {
+        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_reset), 0xCC222026, pal.text, pal.border, false, pal, v -> {
+            UiSfxPlayer.play(ctx, UiSfxPlayer.Sfx.BACK);
             mPadView.resetCustomLayout();
             syncSelection(mPadView.getSelectedLabel(), mPadView.getSelectedScale());
         }));
-        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_cancel), Color.rgb(52, 56, 72),
-                v -> host.onEditorFinished(false)));
-        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_save), Color.rgb(206, 44, 62),
-                v -> host.onEditorFinished(true)));
+        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_cancel), 0xCC1C1C24, pal.text, pal.border, false, pal, v -> {
+            UiSfxPlayer.play(ctx, UiSfxPlayer.Sfx.BACK);
+            host.onEditorFinished(false);
+        }));
+        topRow.addView(makeChip(ctx, ctx.getString(R.string.pad_edit_save), pal.ivory, pal.ink, 0x33000000, true, pal, v -> {
+            UiSfxPlayer.play(ctx, UiSfxPlayer.Sfx.CONFIRM);
+            host.onEditorFinished(true);
+        }));
         mBar.addView(topRow);
 
         LinearLayout sizeRow = new LinearLayout(ctx);
         sizeRow.setOrientation(LinearLayout.HORIZONTAL);
         sizeRow.setGravity(Gravity.CENTER_VERTICAL);
-        sizeRow.setPadding(0, Math.round(4 * d), 0, 0);
+        sizeRow.setPadding(0, Math.round(5 * d), 0, 0);
 
         mSizeLabel = new TextView(ctx);
-        mSizeLabel.setTextColor(Color.rgb(235, 238, 248));
-        mSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        mSizeLabel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        mSizeLabel.setTextColor(pal.text);
+        mSizeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mSizeLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         sizeRow.addView(mSizeLabel, new LinearLayout.LayoutParams(
-                Math.round(96 * d), LinearLayout.LayoutParams.WRAP_CONTENT));
+                Math.round(98 * d), LinearLayout.LayoutParams.WRAP_CONTENT));
 
         mSizeSeek = new SeekBar(ctx);
+        mSizeSeek.setSplitTrack(false);
+        mSizeSeek.setProgressTintList(ColorStateList.valueOf(pal.accentBright));
+        mSizeSeek.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        mSizeSeek.setThumbTintList(ColorStateList.valueOf(pal.ivory));
         int steps = Math.round((VirtualPadView.MAX_SCALE - VirtualPadView.MIN_SCALE) * 100f);
         mSizeSeek.setMax(steps);
         mSizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -174,19 +182,19 @@ final class PadEditorToolbar {
         mBar.setLayoutParams(lp);
     }
 
-    private static TextView makeChip(Context ctx, String label, int fillColor, View.OnClickListener click) {
+    private static TextView makeChip(Context ctx, String label, int fillColor, int textColor,
+                                     int strokeColor, boolean topAccent, ConsoleTheme.Palette pal,
+                                     View.OnClickListener click) {
         float d = ctx.getResources().getDisplayMetrics().density;
         TextView btn = new TextView(ctx);
         btn.setText(label);
-        btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        btn.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btn.setPadding(Math.round(9 * d), Math.round(5 * d), Math.round(9 * d), Math.round(5 * d));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(fillColor);
-        bg.setCornerRadius(6 * d);
-        bg.setStroke(Math.max(1, Math.round(d)), Color.argb(90, 255, 255, 255));
-        btn.setBackground(bg);
+        btn.setTextColor(textColor);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        btn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        btn.setPadding(Math.round(10 * d), Math.round(5 * d), Math.round(10 * d), Math.round(5 * d));
+        btn.setBackground(topAccent
+                ? ConsoleTheme.rippleTopAccentRect(fillColor, pal.accentBright, strokeColor, Math.round(2 * d), Math.max(1, Math.round(d)))
+                : ConsoleTheme.rippleSharp(fillColor, strokeColor, Math.max(1, Math.round(d)), 0));
         btn.setOnClickListener(click);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);

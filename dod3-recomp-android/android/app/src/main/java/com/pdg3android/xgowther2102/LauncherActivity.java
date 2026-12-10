@@ -5,10 +5,12 @@ import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -28,9 +30,12 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -67,16 +72,26 @@ import java.util.concurrent.Executors;
  */
 public class LauncherActivity extends Activity {
 
-    private static final int COL_BG      = Color.rgb(12, 12, 16);
-    private static final int COL_CARD    = Color.argb(218, 18, 18, 25);
-    private static final int COL_SIDEBAR = Color.argb(232, 14, 14, 20);
-    private static final int COL_ACCENT  = Color.rgb(198, 40, 48);
-    private static final int COL_ACCENT2 = Color.rgb(229, 57, 65);
-    private static final int COL_TEXT    = Color.rgb(242, 240, 238);
-    private static final int COL_MUTED   = Color.rgb(168, 165, 174);
-    private static final int COL_BORDER  = Color.argb(46, 255, 255, 255);
-    private static final int COL_OK      = Color.rgb(76, 175, 80);
-    private static final int COL_WARN    = Color.rgb(255, 167, 38);
+    private ConsoleTheme.Palette mTheme = ConsoleTheme.palette(ConsoleTheme.PALETTE_CRIMSON);
+    private int COL_BG      = 0xFF0A0A0C;
+    private int COL_CARD    = 0xEB111116;
+    private int COL_SIDEBAR = 0xF5111116;
+    private int COL_ACCENT  = 0xFFBE123C;
+    private int COL_ACCENT2 = 0xFFE11D48;
+    private int COL_TEXT    = 0xFFF4EFE6;
+    private int COL_MUTED   = 0xFF9CA3AF;
+    private int COL_BORDER  = 0x2EFFFFFF;
+    private int COL_OK      = 0xFF4ADE80;
+    private int COL_WARN    = 0xFFFBBF24;
+    private int COL_IVORY   = 0xFFF2ECE1;
+    private int COL_INK     = 0xFF0E0E12;
+
+    private static final int TAB_PLAY     = 0;
+    private static final int TAB_SETTINGS = 1;
+    private static final int TAB_PAD      = 2;
+    private static final int TAB_TROPHIES = 3;
+    private static final int TAB_FILES    = 4;
+    private static final int TAB_INFO     = 5;
 
     private static final int REQ_PICK_MOD     = 1001;
     private static final int REQ_PICK_BASE    = 1002;
@@ -122,14 +137,43 @@ public class LauncherActivity extends Activity {
     private volatile boolean mUpdateChecking = false;
 
     private LinearLayout mContentContainer;
+    private ScrollView mSettingsDetailScroll;
+    private LinearLayout mCtrlFreeCamRow;
+    private FrameLayout mStageContainer;
+    private View mCurrentSceneView;
     private ImageView mBackdrop;
     private TextView[] mNavButtons;
     private TextView mStatusChipGame;
+    private TextView mQuickPlayBtn;
+    private TextView mShoulderLeftTv;
+    private TextView mShoulderRightTv;
+    private TextView mBottomHintTv;
+    private TextView mBottomPromptTv;
     private TextView mPresetDescView;
     private ControllerPreviewView mCtrlPreview;
     private TextView mCtrlPreviewTitle;
     private final Map<String, TextView> mPresetButtons = new LinkedHashMap<>();
     private int mActiveTab = 0;
+    private int mSelectedHomeTile = 0;
+    private int mSettingsCategory = 0; // 0=Gfx+Presets, 1=Scene+RAM, 2=PerfHUD, 3=System+Theme, 4=Cheats, 5=Drivers
+    private int mInfoCategory = 0;     // 0=Resumen, 1=Zero, 2=Actualizaciones, 3=Arquitectura, 4=Créditos, 5=Legal
+    private int mFilesSubTab = 0;      // 0=Base+DLCs+Diag+Saves, 1=Mods
+    private int mTrophyFilter = 0;     // 0=All, 1=Unlocked, 2=Locked
+    private volatile TrophyPackReader.PackSummary mCachedTrophies;
+    private volatile boolean mTrophiesLoading = false;
+    private TextView[] mHomeTileCards;
+    private LinearLayout mHeroTextCol;
+    private TextView mHeroBadgeTv;
+    private TextView mHeroTitleTv;
+    private TextView mHeroDescTv;
+    private TextView mHeroMetaTv;
+    private TextView mHeroCtaBtn;
+    private ImageView mHeroBgA;
+    private ImageView mHeroBgB;
+    private boolean mHeroUseA = true;
+    private int mHeroCurrentDrawableRes = 0;
+
+    private static final int QUICK_ONBOARD_VERSION = 70;
 
     private FrameLayout mSetupOverlay;
     private LinearLayout mSetupStepperRow;
@@ -139,12 +183,23 @@ public class LauncherActivity extends Activity {
     private TextView mSetupFinishBtn;
     private int mSetupStep = 0;
     private boolean mSetupManualOpen = false;
+    private FrameLayout mQuickNewOverlay;
+    private LinearLayout mQuickNewBody;
+    private boolean mQuickNewManualOpen = false;
+    private FrameLayout mQuickInfoOverlay;
+    private LinearLayout mQuickInfoBody;
     private boolean mCrashDialogShowing = false;
     private boolean mDriverGuardDialogShown = false;
     private int mDriverRepoFilter = 0; // 0=Recommended, 1=Adreno, 2=Mali, 3=All
     private volatile boolean mUpdateDialogShowing = false;
     private volatile boolean mUpdateDownloadCancelled = false;
     private volatile File mPendingInstallApk = null;
+    private boolean mKeepBgmOnRecreate = false;
+
+    private void recreateKeepingBgm() {
+        mKeepBgmOnRecreate = true;
+        recreate();
+    }
 
     private static class GfxPreset {
         final String id;
@@ -466,10 +521,43 @@ public class LauncherActivity extends Activity {
         super.attachBaseContext(LocaleHelper.wrap(newBase));
     }
 
+    private void applyThemePalette() {
+        mTheme = ConsoleTheme.currentPalette(this);
+        COL_BG      = mTheme.bg;
+        COL_CARD    = mTheme.panel;
+        COL_SIDEBAR = mTheme.panelSolid;
+        COL_ACCENT  = mTheme.accent;
+        COL_ACCENT2 = mTheme.accentBright;
+        COL_TEXT    = mTheme.text;
+        COL_MUTED   = mTheme.muted;
+        COL_BORDER  = mTheme.border;
+        COL_OK      = mTheme.ok;
+        COL_WARN    = mTheme.warn;
+        COL_IVORY   = mTheme.ivory;
+        COL_INK     = mTheme.ink;
+    }
+
+    private boolean isSpanishUi() {
+        try {
+            Locale loc = getResources().getConfiguration().getLocales().get(0);
+            return loc != null && "es".equalsIgnoreCase(loc.getLanguage());
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt("active_tab", mActiveTab);
+        outState.putInt("settings_cat", mSettingsCategory);
+        outState.putInt("info_cat", mInfoCategory);
+        outState.putInt("home_tile", mSelectedHomeTile);
+        outState.putBoolean("quick_new_open",
+                mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE);
+        outState.putBoolean("quick_new_manual", mQuickNewManualOpen);
+        outState.putBoolean("quick_info_open",
+                mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE);
     }
 
     @Override
@@ -481,6 +569,8 @@ public class LauncherActivity extends Activity {
 
         mBaseDir = new File("/sdcard/Drakengard3");
         mPrefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+        UiSfxPlayer.init(this);
+        applyThemePalette();
         ensureDrakengardFolders();
         mIni = new IniStore(new File(mBaseDir, "dod3.ini"));
 
@@ -492,23 +582,35 @@ public class LauncherActivity extends Activity {
         }
 
         int initialTab = (savedInstanceState != null) ? savedInstanceState.getInt("active_tab", 0) : 0;
+        if (initialTab < 0 || initialTab > TAB_INFO) initialTab = 0;
+        mSettingsCategory = (savedInstanceState != null) ? savedInstanceState.getInt("settings_cat", 0) : 0;
+        mInfoCategory = (savedInstanceState != null) ? savedInstanceState.getInt("info_cat", 0) : 0;
+        mSelectedHomeTile = (savedInstanceState != null) ? savedInstanceState.getInt("home_tile", 0) : 0;
+
         buildRootUI();
-        selectTab(initialTab);
+        selectTabInternal(initialTab, false);
         if (needsMandatorySetup(getScan())) {
             showSetupGuide(false);
+        } else if (savedInstanceState != null && savedInstanceState.getBoolean("quick_new_open", false)) {
+            showQuickNewVersionOverlay(savedInstanceState.getBoolean("quick_new_manual", false));
+        } else if (savedInstanceState != null && savedInstanceState.getBoolean("quick_info_open", false)) {
+            showQuickInfoOverlay();
         }
         if (savedInstanceState == null && mPrefs.getBoolean("auto_update_check", true)) {
             checkUpdatesAsync(false);
         }
+        refreshTrophiesAsync();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemUI();
+        MenuBgmPlayer.startOrResume(this);
         ensureDrakengardFolders();
         if (mIni != null && hasStoragePermission()) mIni.load();
         loadBackdrop();
+        updateAdaptiveChrome();
         refreshArchivesAsync(() -> {
             if (isFinishing() || isDestroyed()) return;
             ArchiveScan s = getScan();
@@ -516,10 +618,18 @@ public class LauncherActivity extends Activity {
                 showSetupGuide(false);
             } else if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) {
                 populateSetupOverlay();
-            } else if (mContentContainer != null && (mActiveTab == 0 || mActiveTab == 3 || mActiveTab == 4 || mActiveTab == 6)) {
-                selectTab(mActiveTab);
+            } else if (mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE) {
+                populateQuickNewVersionOverlay();
+            } else if (needsQuickNewVersionDialog()) {
+                showQuickNewVersionOverlay(false);
+            } else if (mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE) {
+                populateQuickInfoOverlay();
+            } else if (mStageContainer != null && (mActiveTab == TAB_PLAY || mActiveTab == TAB_FILES
+                    || (mActiveTab == TAB_SETTINGS && mSettingsCategory == 5))) {
+                selectTabInternal(mActiveTab, false);
             }
         });
+        refreshTrophiesAsync();
         checkDriverCrashGuard();
         checkPendingCrashAsync();
         if (mPendingInstallApk != null) {
@@ -533,7 +643,18 @@ public class LauncherActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        if (!mKeepBgmOnRecreate) {
+            MenuBgmPlayer.pause();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        if (isFinishing() && !mKeepBgmOnRecreate) {
+            MenuBgmPlayer.stopAndRelease();
+        }
         mBgExec.shutdownNow();
         mNetExec.shutdownNow();
         super.onDestroy();
@@ -542,6 +663,7 @@ public class LauncherActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             if (mSetupStep > 0) {
                 mSetupStep--;
                 populateSetupOverlay();
@@ -555,7 +677,84 @@ public class LauncherActivity extends Activity {
             mSetupManualOpen = false;
             return;
         }
+        if (mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE) {
+            dismissQuickNewVersionOverlay(true);
+            return;
+        }
+        if (mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE) {
+            dismissQuickInfoOverlay(false);
+            return;
+        }
+        if (mActiveTab != TAB_PLAY) {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            selectTab(TAB_PLAY);
+            return;
+        }
         super.onBackPressed();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int kc = event.getKeyCode();
+            if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) {
+                if (kc == KeyEvent.KEYCODE_BUTTON_B) {
+                    onBackPressed();
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+            if (mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE) {
+                if (kc == KeyEvent.KEYCODE_BUTTON_B) {
+                    dismissQuickNewVersionOverlay(true);
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+            if (mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE) {
+                if (kc == KeyEvent.KEYCODE_BUTTON_B) {
+                    dismissQuickInfoOverlay(false);
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+            if (kc == KeyEvent.KEYCODE_BUTTON_L1) {
+                int prev = (mActiveTab - 1 + 6) % 6;
+                selectTab(prev);
+                return true;
+            }
+            if (kc == KeyEvent.KEYCODE_BUTTON_R1) {
+                int next = (mActiveTab + 1) % 6;
+                selectTab(next);
+                return true;
+            }
+            if (kc == KeyEvent.KEYCODE_BUTTON_B && mActiveTab != TAB_PLAY) {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+                selectTab(TAB_PLAY);
+                return true;
+            }
+            if (mActiveTab == TAB_PLAY) {
+                if (kc == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    focusHomeTile((mSelectedHomeTile - 1 + 6) % 6, true);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    focusHomeTile((mSelectedHomeTile + 1) % 6, true);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_BUTTON_A || kc == KeyEvent.KEYCODE_DPAD_CENTER) {
+                    executeHomeTile(mSelectedHomeTile);
+                    return true;
+                }
+            } else if (mActiveTab == TAB_SETTINGS) {
+                if (kc == KeyEvent.KEYCODE_BUTTON_Y) {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.LAUNCH);
+                    launchGame();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private boolean needsMandatorySetup(ArchiveScan s) {
@@ -611,157 +810,179 @@ public class LauncherActivity extends Activity {
 
         mBackdrop = new ImageView(this);
         mBackdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        mBackdrop.setAlpha(0.16f);
         loadBackdrop();
         root.addView(mBackdrop, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         View scrim = new View(this);
         GradientDrawable grad = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] { Color.argb(235, 10, 10, 14), Color.argb(185, 12, 10, 16), Color.argb(215, 10, 10, 14) });
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { 0xEC08080B, 0xD80A0A0D, 0xF008080B });
         scrim.setBackground(grad);
         root.addView(scrim, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout mainRow = new LinearLayout(this);
-        mainRow.setOrientation(LinearLayout.HORIZONTAL);
-        mainRow.setPadding(dp(14), dp(10), dp(14), dp(10));
-        root.addView(mainRow, new FrameLayout.LayoutParams(
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        root.addView(shell, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // --- LEFT SIDEBAR ---
-        LinearLayout sidebar = new LinearLayout(this);
-        sidebar.setOrientation(LinearLayout.VERTICAL);
-        sidebar.setPadding(dp(12), dp(10), dp(12), dp(10));
-        sidebar.setBackground(makeRounded(COL_SIDEBAR, dp(14), COL_BORDER));
-        LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(dp(216), LinearLayout.LayoutParams.MATCH_PARENT);
-        sideLp.rightMargin = dp(12);
-        mainRow.addView(sidebar, sideLp);
+        // --- TOP HORIZONTAL CONSOLE NAV BAR ---
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(12), dp(6), dp(12), dp(6));
+        topBar.setBackgroundColor(0xEA0A0A0E);
+        shell.addView(topBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
 
-        LinearLayout headerRow = new LinearLayout(this);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hlp.bottomMargin = dp(4);
+        // Left: L1 badge + 6 horizontal tabs + R1 badge inside HorizontalScrollView
+        HorizontalScrollView navScroll = new HorizontalScrollView(this);
+        navScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout navStrip = new LinearLayout(this);
+        navStrip.setOrientation(LinearLayout.HORIZONTAL);
+        navStrip.setGravity(Gravity.CENTER_VERTICAL);
+        navScroll.addView(navStrip, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        ImageView ivIcon = new ImageView(this);
-        ivIcon.setImageResource(R.mipmap.ic_launcher);
-        ivIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(32), dp(32));
-        icLp.rightMargin = dp(8);
-        headerRow.addView(ivIcon, icLp);
+        mShoulderLeftTv = new TextView(this);
+        mShoulderLeftTv.setText("L1");
+        mShoulderLeftTv.setTextColor(COL_TEXT);
+        mShoulderLeftTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        mShoulderLeftTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mShoulderLeftTv.setGravity(Gravity.CENTER);
+        mShoulderLeftTv.setPadding(dp(7), dp(3), dp(7), dp(3));
+        mShoulderLeftTv.setBackground(ConsoleTheme.rippleSharp(0xFF1A1A22, COL_BORDER, dp(1), 0));
+        mShoulderLeftTv.setOnClickListener(v -> selectTab((mActiveTab - 1 + 6) % 6));
+        LinearLayout.LayoutParams l1Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        l1Lp.rightMargin = dp(8);
+        navStrip.addView(mShoulderLeftTv, l1Lp);
 
-        LinearLayout hdrCol = new LinearLayout(this);
-        hdrCol.setOrientation(LinearLayout.VERTICAL);
-
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText("PDG3Android");
-        tvTitle.setTextColor(COL_TEXT);
-        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        tvTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        tvTitle.setSingleLine(true);
-        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
-        hdrCol.addView(tvTitle);
-
-        TextView tvSub = new TextView(this);
-        tvSub.setText("DRAKENGARD 3 · v" + getAppVersion());
-        tvSub.setTextColor(COL_ACCENT2);
-        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        tvSub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        tvSub.setSingleLine(true);
-        hdrCol.addView(tvSub);
-
-        headerRow.addView(hdrCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        sidebar.addView(headerRow, hlp);
-
-        mStatusChipGame = makeStatusChip(getString(R.string.status_checking));
-        mStatusChipGame.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        mStatusChipGame.setSingleLine(true);
-        mStatusChipGame.setEllipsize(TextUtils.TruncateAt.END);
-        sidebar.addView(mStatusChipGame);
-
-        View div = new View(this);
-        div.setBackgroundColor(COL_BORDER);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-        divLp.topMargin = dp(4);
-        divLp.bottomMargin = dp(6);
-        sidebar.addView(div, divLp);
-
-        // Dedicated Nav Tabs inside ScrollView so PLAY button never overflows
-        ScrollView navScroll = new ScrollView(this);
-        navScroll.setVerticalScrollBarEnabled(false);
-        LinearLayout navList = new LinearLayout(this);
-        navList.setOrientation(LinearLayout.VERTICAL);
-        navScroll.addView(navList, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-
+        boolean es = isSpanishUi();
         String[] tabNames = {
-            getString(R.string.tab_home),
-            getString(R.string.tab_graphics),
-            getString(R.string.tab_system),
-            getString(R.string.tab_mods),
-            getString(R.string.tab_files),
-            getString(R.string.tab_cheats),
-            getString(R.string.tab_drivers),
-            getString(R.string.tab_info)
+            es ? "JUGAR" : "PLAY",
+            es ? "AJUSTES" : "SETTINGS",
+            es ? "MANDO" : "CONTROLLER",
+            es ? "TROFEOS" : "TROPHIES",
+            es ? "ARCHIVOS" : "FILES",
+            es ? "INFO" : "INFO"
         };
         mNavButtons = new TextView[tabNames.length];
         for (int i = 0; i < tabNames.length; i++) {
             final int idx = i;
             TextView b = new TextView(this);
             b.setText(tabNames[i]);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            b.setGravity(Gravity.CENTER);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            b.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            b.setLetterSpacing(0.06f);
             b.setSingleLine(true);
-            b.setEllipsize(TextUtils.TruncateAt.END);
-            b.setPadding(dp(10), dp(7), dp(10), dp(7));
+            b.setPadding(dp(13), dp(6), dp(13), dp(6));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            blp.bottomMargin = dp(3);
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+            blp.rightMargin = dp(4);
             b.setOnClickListener(v -> selectTab(idx));
-            navList.addView(b, blp);
+            navStrip.addView(b, blp);
             mNavButtons[i] = b;
         }
-        sidebar.addView(navScroll, new LinearLayout.LayoutParams(
+
+        mShoulderRightTv = new TextView(this);
+        mShoulderRightTv.setText("R1");
+        mShoulderRightTv.setTextColor(COL_TEXT);
+        mShoulderRightTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        mShoulderRightTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        mShoulderRightTv.setGravity(Gravity.CENTER);
+        mShoulderRightTv.setPadding(dp(7), dp(3), dp(7), dp(3));
+        mShoulderRightTv.setBackground(ConsoleTheme.rippleSharp(0xFF1A1A22, COL_BORDER, dp(1), 0));
+        mShoulderRightTv.setOnClickListener(v -> selectTab((mActiveTab + 1) % 6));
+        LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        r1Lp.leftMargin = dp(4);
+        navStrip.addView(mShoulderRightTv, r1Lp);
+
+        topBar.addView(navScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        // Right cluster: Ready status pill + quick Play button
+        mStatusChipGame = makeStatusChip(getString(R.string.status_checking));
+        mStatusChipGame.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        mStatusChipGame.setSingleLine(true);
+        mStatusChipGame.setEllipsize(TextUtils.TruncateAt.END);
+        mStatusChipGame.setPadding(dp(8), dp(4), dp(8), dp(4));
+        mStatusChipGame.setBackground(ConsoleTheme.sharpRect(0xCC16161D, COL_BORDER, dp(1), 0));
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        chipLp.leftMargin = dp(8);
+        topBar.addView(mStatusChipGame, chipLp);
+
+        mQuickPlayBtn = new TextView(this);
+        mQuickPlayBtn.setText(es ? "INICIAR" : "LAUNCH");
+        mQuickPlayBtn.setGravity(Gravity.CENTER);
+        mQuickPlayBtn.setTextColor(Color.WHITE);
+        mQuickPlayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        mQuickPlayBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        mQuickPlayBtn.setLetterSpacing(0.06f);
+        mQuickPlayBtn.setPadding(dp(12), dp(5), dp(12), dp(5));
+        mQuickPlayBtn.setBackground(ConsoleTheme.rippleSharp(COL_ACCENT, COL_ACCENT2, dp(1), 0));
+        mQuickPlayBtn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.LAUNCH);
+            launchGame();
+        });
+        LinearLayout.LayoutParams qpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qpLp.leftMargin = dp(8);
+        topBar.addView(mQuickPlayBtn, qpLp);
+
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        // --- CENTER SCENE STAGE ---
+        mStageContainer = new FrameLayout(this);
+        shell.addView(mStageContainer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        TextView btnPlay = new TextView(this);
-        btnPlay.setText(R.string.btn_play);
-        btnPlay.setGravity(Gravity.CENTER);
-        btnPlay.setTextColor(Color.WHITE);
-        btnPlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        btnPlay.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        btnPlay.setPadding(dp(10), dp(9), dp(10), dp(9));
-        btnPlay.setBackground(makeRounded(COL_ACCENT, dp(10), Color.argb(90, 255, 160, 160)));
-        btnPlay.setOnClickListener(v -> launchGame());
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        playLp.topMargin = dp(8);
-        sidebar.addView(btnPlay, playLp);
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
-        // --- RIGHT CONTENT PANE ---
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackground(makeRounded(COL_CARD, dp(14), COL_BORDER));
-        mainRow.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        // --- BOTTOM ADAPTIVE PROMPT BAR ---
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        bottomBar.setPadding(dp(14), dp(4), dp(14), dp(4));
+        bottomBar.setBackgroundColor(0xEB0A0A0E);
 
-        mContentContainer = new LinearLayout(this);
-        mContentContainer.setOrientation(LinearLayout.VERTICAL);
-        mContentContainer.setPadding(dp(20), dp(16), dp(20), dp(20));
-        scroll.addView(mContentContainer, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        mBottomHintTv = new TextView(this);
+        mBottomHintTv.setTextColor(COL_MUTED);
+        mBottomHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        mBottomHintTv.setSingleLine(true);
+        mBottomHintTv.setEllipsize(TextUtils.TruncateAt.END);
+        bottomBar.addView(mBottomHintTv, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        mBottomPromptTv = new TextView(this);
+        mBottomPromptTv.setTextColor(COL_TEXT);
+        mBottomPromptTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        mBottomPromptTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        mBottomPromptTv.setSingleLine(true);
+        bottomBar.addView(mBottomPromptTv);
+
+        shell.addView(bottomBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(28)));
 
         buildSetupOverlay(root);
+        buildQuickNewVersionOverlay(root);
+        buildQuickInfoOverlay(root);
 
         applyLauncherFont(root);
         setContentView(root);
+        updateAdaptiveChrome();
         refreshStatusChips();
     }
 
     private void buildSetupOverlay(FrameLayout root) {
         mSetupOverlay = new FrameLayout(this);
-        mSetupOverlay.setBackgroundColor(Color.argb(248, 10, 10, 15));
+        mSetupOverlay.setBackgroundColor(Color.argb(248, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
         mSetupOverlay.setClickable(true);
         mSetupOverlay.setFocusable(true);
         mSetupOverlay.setVisibility(View.GONE);
@@ -772,38 +993,40 @@ public class LauncherActivity extends Activity {
         mSetupOverlay.addView(shell, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Header bar
-        LinearLayout topHdr = new LinearLayout(this);
-        topHdr.setOrientation(LinearLayout.HORIZONTAL);
-        topHdr.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+        // Framed console ivory header + dark subtitle strip
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        thLp.bottomMargin = dp(8);
+        twLp.bottomMargin = dp(8);
+
+        LinearLayout hdrBar = ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                getString(R.string.setup_title).toUpperCase(Locale.ROOT),
+                "PDG3Android v" + getAppVersion());
+        titleWrap.addView(hdrBar);
+
+        LinearLayout subStrip = new LinearLayout(this);
+        subStrip.setOrientation(LinearLayout.HORIZONTAL);
+        subStrip.setGravity(Gravity.CENTER_VERTICAL);
+        subStrip.setPadding(dp(14), dp(6), dp(14), dp(6));
+        subStrip.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, COL_BORDER, dp(1), 0));
 
         ImageView ic = new ImageView(this);
         ic.setImageResource(R.mipmap.ic_launcher);
         ic.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        icLp.rightMargin = dp(10);
-        topHdr.addView(ic, icLp);
-
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView tMain = new TextView(this);
-        tMain.setText(R.string.setup_title);
-        tMain.setTextColor(COL_TEXT);
-        tMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        tMain.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        titleCol.addView(tMain);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        icLp.rightMargin = dp(8);
+        subStrip.addView(ic, icLp);
 
         TextView tSub = new TextView(this);
         tSub.setText(R.string.setup_subtitle);
         tSub.setTextColor(COL_MUTED);
         tSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        titleCol.addView(tSub);
-        topHdr.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        subStrip.addView(tSub, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        titleWrap.addView(subStrip);
 
-        shell.addView(topHdr, thLp);
+        shell.addView(titleWrap, twLp);
 
         // 4-step horizontal stepper
         mSetupStepperRow = new LinearLayout(this);
@@ -827,7 +1050,7 @@ public class LauncherActivity extends Activity {
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setPadding(dp(12), dp(8), dp(12), dp(8));
-        bottomBar.setBackground(makeRounded(Color.argb(230, 18, 18, 26), dp(10), COL_BORDER));
+        bottomBar.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, COL_BORDER, dp(1), 0));
         LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         bbLp.topMargin = dp(8);
@@ -842,6 +1065,7 @@ public class LauncherActivity extends Activity {
         mSetupBackBtn = makeActionButton(getString(R.string.setup_btn_back));
         ((LinearLayout.LayoutParams) mSetupBackBtn.getLayoutParams()).rightMargin = dp(8);
         mSetupBackBtn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             if (mSetupStep > 0) {
                 mSetupStep--;
                 populateSetupOverlay();
@@ -852,18 +1076,79 @@ public class LauncherActivity extends Activity {
         TextView btnVerify = makeActionButton(getString(R.string.setup_btn_verify));
         ((LinearLayout.LayoutParams) btnVerify.getLayoutParams()).rightMargin = dp(8);
         btnVerify.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             mCachedScan = null;
             refreshArchivesAsync(this::populateSetupOverlay);
         });
         bottomBar.addView(btnVerify);
 
         mSetupFinishBtn = makeAccentButton(getString(R.string.setup_btn_next));
-        mSetupFinishBtn.setOnClickListener(v -> handleSetupPrimaryAction());
+        mSetupFinishBtn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            handleSetupPrimaryAction();
+        });
         bottomBar.addView(mSetupFinishBtn);
 
         shell.addView(bottomBar, bbLp);
         root.addView(mSetupOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private void updateAdaptiveChrome() {
+        boolean hasPad = !listConnectedControllers().isEmpty();
+        String effStyle = ConsoleTheme.resolveEffectiveStyle(this, mIni, hasPad);
+        ConsoleTheme.PadPromptSet prompts = ConsoleTheme.promptsForStyle(effStyle, isSpanishUi());
+        if (mShoulderLeftTv != null) mShoulderLeftTv.setText(prompts.lb);
+        if (mShoulderRightTv != null) mShoulderRightTv.setText(prompts.rb);
+        if (mBottomPromptTv != null) {
+            boolean es = isSpanishUi();
+            if ("touch".equals(prompts.family)) {
+                mBottomPromptTv.setText(es
+                        ? "Toca un mosaico para explorar · Toca de nuevo para abrir"
+                        : "Tap a tile to preview · Tap again to open");
+            } else {
+                mBottomPromptTv.setText("[" + prompts.lb + "/" + prompts.rb + "] "
+                        + (es ? "Pestañas" : "Tabs")
+                        + "  ·  [" + prompts.accept + "] "
+                        + (es ? "Seleccionar" : "Select")
+                        + "  ·  [" + prompts.back + "] "
+                        + (es ? "Volver" : "Back"));
+            }
+        }
+        updateBottomHint();
+    }
+
+    private void updateBottomHint() {
+        if (mBottomHintTv == null) return;
+        boolean es = isSpanishUi();
+        switch (mActiveTab) {
+            case TAB_PLAY:
+                mBottomHintTv.setText(es
+                        ? "PDG3Android v" + getAppVersion() + " · Selecciona un modo para continuar"
+                        : "PDG3Android v" + getAppVersion() + " · Pick a mode to continue");
+                break;
+            case TAB_SETTINGS:
+                mBottomHintTv.setText(es
+                        ? "Ajustes guardados en /sdcard/Drakengard3/dod3.ini"
+                        : "Settings saved to /sdcard/Drakengard3/dod3.ini");
+                break;
+            case TAB_PAD:
+                mBottomHintTv.setText(es
+                        ? "Personaliza la vista de botones y posiciones táctiles"
+                        : "Customize controller icons and touch button positions");
+                break;
+            case TAB_TROPHIES:
+                mBottomHintTv.setText(es
+                        ? "Progreso leído en tiempo real desde TROPHY.TRP"
+                        : "Live progress read from TROPHY.TRP");
+                break;
+            case TAB_FILES:
+                mBottomHintTv.setText("/sdcard/Drakengard3/  ·  ISO / PKG / DLC / MODS");
+                break;
+            default:
+                mBottomHintTv.setText("PDG3Android · Build v" + getAppVersion());
+                break;
+        }
     }
 
     private void showSetupGuide(boolean manual) {
@@ -879,6 +1164,12 @@ public class LauncherActivity extends Activity {
         }
         mSetupOverlay.setVisibility(View.VISIBLE);
         mSetupOverlay.bringToFront();
+        mSetupOverlay.setAlpha(0f);
+        mSetupOverlay.setScaleX(0.97f);
+        mSetupOverlay.setScaleY(0.97f);
+        mSetupOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(200L).setInterpolator(new DecelerateInterpolator()).start();
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
         populateSetupOverlay();
     }
 
@@ -908,22 +1199,26 @@ public class LauncherActivity extends Activity {
             pill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             pill.setPadding(dp(8), dp(6), dp(8), dp(6));
             if (active) {
-                pill.setTextColor(Color.WHITE);
-                pill.setBackground(makeRounded(COL_ACCENT, dp(8), COL_ACCENT2));
+                pill.setTextColor(COL_INK);
+                pill.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                pill.setBackground(ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, mTheme.borderStrong, dp(3), dp(1)));
             } else if (done[i]) {
                 pill.setTextColor(COL_OK);
-                pill.setBackground(makeRounded(Color.argb(120, 24, 52, 32), dp(8), Color.argb(110, 76, 175, 80)));
+                pill.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_OK, COL_BORDER, dp(2), dp(1)));
             } else {
                 pill.setTextColor(COL_MUTED);
-                pill.setBackground(makeRounded(Color.argb(130, 32, 32, 44), dp(8), COL_BORDER));
+                pill.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, COL_BORDER, dp(1), 0));
             }
             pill.setOnClickListener(v -> {
                 if (idx == 0 || (permOk && (idx == 1 || mandatoryOk))) {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
                     mSetupStep = idx;
                     populateSetupOverlay();
                 } else if (!permOk) {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
                     Toast.makeText(this, getString(R.string.setup_toast_step1_first), Toast.LENGTH_SHORT).show();
                 } else {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
                     Toast.makeText(this, getString(R.string.setup_toast_step2_first), Toast.LENGTH_SHORT).show();
                 }
             });
@@ -943,7 +1238,7 @@ public class LauncherActivity extends Activity {
         }
         if (matching.isEmpty()) return;
         LinearLayout warnCard = makeRowCard();
-        warnCard.setBackground(makeRounded(Color.argb(170, 58, 38, 12), dp(10), COL_WARN));
+        warnCard.setBackground(ConsoleTheme.topAccentRect(0xE0261A0A, COL_WARN, COL_WARN, dp(3), dp(1)));
         TextView wt = new TextView(this);
         wt.setText(R.string.misplaced_title);
         wt.setTextColor(COL_WARN);
@@ -1001,7 +1296,10 @@ public class LauncherActivity extends Activity {
 
             if (!permOk) {
                 TextView btnPerm = makeAccentButton(getString(R.string.setup_btn_grant_perm));
-                btnPerm.setOnClickListener(v -> requestStoragePermission());
+                btnPerm.setOnClickListener(v -> {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                    requestStoragePermission();
+                });
                 hdr1.addView(btnPerm);
             }
             card1.addView(hdr1);
@@ -1051,7 +1349,10 @@ public class LauncherActivity extends Activity {
             hdr2.addView(left2, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView btnImportBase = makeAccentButton(getString(R.string.setup_btn_import_base));
-            btnImportBase.setOnClickListener(v -> openFilePicker(REQ_PICK_BASE));
+            btnImportBase.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                openFilePicker(REQ_PICK_BASE);
+            });
             hdr2.addView(btnImportBase);
             card2.addView(hdr2);
 
@@ -1093,7 +1394,10 @@ public class LauncherActivity extends Activity {
             dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView btnDlc = makeAccentButton(getString(R.string.setup_btn_import_dlc));
-            btnDlc.setOnClickListener(v -> openFilePicker(REQ_PICK_DLC));
+            btnDlc.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                openFilePicker(REQ_PICK_DLC);
+            });
             dlcHdr.addView(btnDlc);
             card3.addView(dlcHdr);
 
@@ -1135,7 +1439,10 @@ public class LauncherActivity extends Activity {
             modHdr.addView(modLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView btnMod = makeAccentButton(getString(R.string.setup_btn_import_mod));
-            btnMod.setOnClickListener(v -> openFilePicker(REQ_PICK_MOD));
+            btnMod.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                openFilePicker(REQ_PICK_MOD);
+            });
             modHdr.addView(btnMod);
             card4.addView(modHdr);
 
@@ -1208,11 +1515,13 @@ public class LauncherActivity extends Activity {
                 mSetupFinishBtn.setText(mSetupManualOpen ? R.string.setup_btn_close : R.string.setup_btn_finish);
             }
             if (stepCanAdvance) {
-                mSetupFinishBtn.setTextColor(Color.WHITE);
-                mSetupFinishBtn.setBackground(makeRounded(COL_ACCENT, dp(8), COL_ACCENT2));
+                mSetupFinishBtn.setTextColor(COL_INK);
+                mSetupFinishBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                mSetupFinishBtn.setBackground(ConsoleTheme.rippleTopAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(3), dp(1)));
             } else {
                 mSetupFinishBtn.setTextColor(COL_MUTED);
-                mSetupFinishBtn.setBackground(makeRounded(Color.argb(130, 55, 55, 68), dp(8), COL_BORDER));
+                mSetupFinishBtn.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                mSetupFinishBtn.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, COL_BORDER, dp(1), 0));
             }
         }
         applyLauncherFont(mSetupOverlay);
@@ -1277,7 +1586,522 @@ public class LauncherActivity extends Activity {
         mSetupManualOpen = false;
         if (mSetupOverlay != null) mSetupOverlay.setVisibility(View.GONE);
         refreshStatusChips();
-        selectTab(mActiveTab);
+        if (needsQuickNewVersionDialog()) {
+            showQuickNewVersionOverlay(false);
+        } else {
+            selectTab(mActiveTab);
+        }
+    }
+
+    private boolean needsQuickNewVersionDialog() {
+        return mPrefs.getInt("quick_onboard_ver", 0) < QUICK_ONBOARD_VERSION;
+    }
+
+    private void buildQuickNewVersionOverlay(FrameLayout root) {
+        mQuickNewOverlay = new FrameLayout(this);
+        mQuickNewOverlay.setBackgroundColor(Color.argb(232, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
+        mQuickNewOverlay.setClickable(true);
+        mQuickNewOverlay.setFocusable(true);
+        mQuickNewOverlay.setVisibility(View.GONE);
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cardW = Math.min(dp(660), Math.max(dp(360), dm.widthPixels - dp(36)));
+        int cardH = Math.min(dp(420), (int) (dm.heightPixels * 0.90f));
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        boolean es = isSpanishUi();
+        shell.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "NOVEDADES \u00B7 AJUSTES R\u00C1PIDOS" : "WHAT'S NEW \u00B7 QUICK SETUP",
+                "v" + getAppVersion()));
+
+        TextView introBanner = new TextView(this);
+        introBanner.setText(es
+                ? "Esta versi\u00F3n estrena interfaz horizontal renovada, m\u00FAsica de men\u00FA, sonidos, estilos visuales y configuraci\u00F3n r\u00E1pida."
+                : "This build introduces the redesigned horizontal UI, menu music, interface sounds, color themes, and quick setup.");
+        introBanner.setTextColor(COL_MUTED);
+        introBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        introBanner.setPadding(dp(14), dp(8), dp(14), dp(8));
+        introBanner.setBackgroundColor(mTheme.rowBg);
+        shell.addView(introBanner);
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(true);
+        mQuickNewBody = new LinearLayout(this);
+        mQuickNewBody.setOrientation(LinearLayout.VERTICAL);
+        mQuickNewBody.setPadding(dp(14), dp(10), dp(14), dp(10));
+        scroll.addView(mQuickNewBody, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        shell.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(14), dp(9), dp(14), dp(9));
+        footer.setBackgroundColor(mTheme.panel);
+
+        TextView hint = new TextView(this);
+        hint.setText(es
+                ? "Puedes ajustar todo despu\u00E9s en AJUSTES \u2192 Sistema"
+                : "You can change all of this later in SETTINGS \u2192 System");
+        hint.setTextColor(COL_MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        footer.addView(hint, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnDone = makeAccentButton(es ? "APLICAR Y CONTINUAR" : "APPLY & CONTINUE");
+        btnDone.setOnClickListener(v -> dismissQuickNewVersionOverlay(true));
+        footer.addView(btnDone);
+        shell.addView(footer);
+
+        FrameLayout.LayoutParams shellLp = new FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER);
+        mQuickNewOverlay.addView(shell, shellLp);
+        root.addView(mQuickNewOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showQuickNewVersionOverlay(boolean manual) {
+        if (mQuickNewOverlay == null) return;
+        mQuickNewManualOpen = manual;
+        mQuickNewOverlay.setVisibility(View.VISIBLE);
+        mQuickNewOverlay.bringToFront();
+        mQuickNewOverlay.setAlpha(0f);
+        mQuickNewOverlay.setScaleX(0.97f);
+        mQuickNewOverlay.setScaleY(0.97f);
+        mQuickNewOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(200L).setInterpolator(new DecelerateInterpolator()).start();
+        if (manual) UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        populateQuickNewVersionOverlay();
+    }
+
+    private boolean needsQuickInfoIntro() {
+        return mPrefs.getInt("quick_info_intro_ver", 0) < QUICK_ONBOARD_VERSION;
+    }
+
+    private void dismissQuickNewVersionOverlay(boolean playSfx) {
+        boolean wasManual = mQuickNewManualOpen;
+        mPrefs.edit().putInt("quick_onboard_ver", QUICK_ONBOARD_VERSION).apply();
+        mQuickNewManualOpen = false;
+        if (playSfx) UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        if (mQuickNewOverlay != null) mQuickNewOverlay.setVisibility(View.GONE);
+        if (!wasManual && needsQuickInfoIntro()) {
+            showQuickInfoOverlay();
+        } else {
+            selectTabInternal(mActiveTab, false);
+            refreshStatusChips();
+        }
+    }
+
+    private void buildQuickInfoOverlay(FrameLayout root) {
+        mQuickInfoOverlay = new FrameLayout(this);
+        mQuickInfoOverlay.setBackgroundColor(Color.argb(232, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
+        mQuickInfoOverlay.setClickable(true);
+        mQuickInfoOverlay.setFocusable(true);
+        mQuickInfoOverlay.setVisibility(View.GONE);
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cardW = Math.min(dp(680), Math.max(dp(360), dm.widthPixels - dp(36)));
+        int cardH = Math.min(dp(430), (int) (dm.heightPixels * 0.90f));
+
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        boolean es = isSpanishUi();
+        shell.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "CONOCE M\u00C1S \u00B7 PESTA\u00D1A INFO" : "DISCOVER \u00B7 INFO TAB",
+                "PDG3Android v" + getAppVersion()));
+
+        TextView banner = new TextView(this);
+        banner.setText(es
+                ? "Prioridad #1: mejorar la estabilidad y el rendimiento del juego antes que cualquier extra visual del launcher. Aqu\u00ED tienes un resumen de la pesta\u00F1a INFO."
+                : "Priority #1: improving game stability and performance always comes before any visual launcher extras. Here is a quick overview of the INFO tab.");
+        banner.setTextColor(COL_TEXT);
+        banner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        banner.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        banner.setPadding(dp(14), dp(8), dp(14), dp(8));
+        banner.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT2, COL_BORDER, dp(2), dp(1)));
+        shell.addView(banner);
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(true);
+        mQuickInfoBody = new LinearLayout(this);
+        mQuickInfoBody.setOrientation(LinearLayout.VERTICAL);
+        mQuickInfoBody.setPadding(dp(14), dp(10), dp(14), dp(10));
+        scroll.addView(mQuickInfoBody, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        shell.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        shell.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(14), dp(9), dp(14), dp(9));
+        footer.setBackgroundColor(mTheme.panel);
+
+        TextView hint = new TextView(this);
+        hint.setText(es
+                ? "Siempre disponible en la pesta\u00F1a superior INFO"
+                : "Always accessible from the top INFO tab");
+        hint.setTextColor(COL_MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        footer.addView(hint, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnGoInfo = makeActionButton(es ? "VER INFO AHORA" : "OPEN INFO NOW");
+        btnGoInfo.setSingleLine(true);
+        ((LinearLayout.LayoutParams) btnGoInfo.getLayoutParams()).rightMargin = dp(8);
+        btnGoInfo.setOnClickListener(v -> dismissQuickInfoOverlay(true));
+        footer.addView(btnGoInfo);
+
+        TextView btnPlay = makeAccentButton(es ? "EMPEZAR A JUGAR" : "START PLAYING");
+        btnPlay.setSingleLine(true);
+        btnPlay.setOnClickListener(v -> dismissQuickInfoOverlay(false));
+        footer.addView(btnPlay);
+        shell.addView(footer);
+
+        mQuickInfoOverlay.addView(shell, new FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER));
+        root.addView(mQuickInfoOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showQuickInfoOverlay() {
+        if (mQuickInfoOverlay == null) return;
+        mQuickInfoOverlay.setVisibility(View.VISIBLE);
+        mQuickInfoOverlay.bringToFront();
+        mQuickInfoOverlay.setAlpha(0f);
+        mQuickInfoOverlay.setScaleX(0.97f);
+        mQuickInfoOverlay.setScaleY(0.97f);
+        mQuickInfoOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(200L).setInterpolator(new DecelerateInterpolator()).start();
+        populateQuickInfoOverlay();
+    }
+
+    private void dismissQuickInfoOverlay(boolean goToInfo) {
+        mPrefs.edit().putInt("quick_info_intro_ver", QUICK_ONBOARD_VERSION).apply();
+        UiSfxPlayer.play(this, goToInfo ? UiSfxPlayer.Sfx.TAB : UiSfxPlayer.Sfx.CONFIRM);
+        if (mQuickInfoOverlay != null) mQuickInfoOverlay.setVisibility(View.GONE);
+        if (goToInfo) {
+            mInfoCategory = 0;
+            selectTabInternal(TAB_INFO, true);
+        } else {
+            selectTabInternal(TAB_PLAY, false);
+        }
+        refreshStatusChips();
+    }
+
+    private LinearLayout makeMiniBrandChip(int iconRes, int iconBg, int accentColor, String label) {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(dp(6), dp(5), dp(9), dp(5));
+        chip.setBackground(ConsoleTheme.topAccentRect(mTheme.panelSolid, accentColor, COL_BORDER, dp(2), dp(1)));
+
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(ConsoleTheme.sharpRect(iconBg, accentColor, dp(1), 0));
+        box.setPadding(dp(4), dp(4), dp(4), dp(4));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        box.addView(iv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        bLp.rightMargin = dp(7);
+        chip.addView(box, bLp);
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(COL_TEXT);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tv.setSingleLine(true);
+        chip.addView(tv);
+        return chip;
+    }
+
+    private void populateQuickInfoOverlay() {
+        if (mQuickInfoBody == null) return;
+        mQuickInfoBody.removeAllViews();
+        final boolean es = isSpanishUi();
+
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        cols.setWeightSum(2f);
+
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lcLp.rightMargin = dp(8);
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+        // Left 0: Core Priority
+        LinearLayout cPrio = makeQuickCard(
+                es ? "Prioridad #1: Estabilidad y Rendimiento" : "Priority #1: Stability & Performance",
+                es ? "La meta principal en cada versi\u00F3n sigue siendo optimizar FPS, estabilidad y tiempos de carga del juego; el redise\u00F1o del launcher es solo complemento."
+                   : "Our main goal in every release remains optimizing in-game FPS, stability, and loading times; launcher visuals never replace core optimization.");
+        cPrio.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT2, COL_BORDER, dp(2), dp(1)));
+        leftCol.addView(cPrio);
+
+        // Left 1: Authorship & Non-Profit
+        LinearLayout cAuth = makeQuickCard(
+                es ? "Autor\u00EDa y Proyecto Sin Fines de Lucro" : "Authorship & Non-Profit Project",
+                es ? "Port independiente creado por xGowther2102, 100% gratuito. Incluye ficha de Zero, arquitectura ARM64/Vulkan y secci\u00F3n Legal y Licencia."
+                   : "Independent, 100% free port created by xGowther2102. Includes Zero's showcase, ARM64/Vulkan architecture, and Legal & License.");
+        leftCol.addView(cAuth);
+
+        // Left 2: Direct Updates
+        LinearLayout cUpd = makeQuickCard(
+                es ? "Actualizaciones Directas" : "Direct OTA Updates",
+                es ? "Comprueba y descarga nuevas versiones desde GitHub Releases sin perder tus partidas ni ajustes."
+                   : "Check and install new versions directly from GitHub Releases without losing saves or settings.");
+        leftCol.addView(cUpd);
+
+        // Right 1: Official Platforms
+        LinearLayout cPlat = makeQuickCard(
+                es ? "Plataformas Oficiales" : "Official Platforms",
+                es ? "Sigue releases, gu\u00EDas de Obtainium y novedades del proyecto:"
+                   : "Follow releases, Obtainium guides, and updates:");
+        HorizontalScrollView pScroll = new HorizontalScrollView(this);
+        pScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout pRow = new LinearLayout(this);
+        pRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pGap = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pGap.rightMargin = dp(6);
+        pRow.addView(makeMiniBrandChip(R.drawable.ic_brand_recompa, 0xFF1B1650, 0xFFB44DFF, "Recompa.app"), pGap);
+        pRow.addView(makeMiniBrandChip(R.drawable.ic_brand_androidports, 0xFF24144B, 0xFF8B5CF6, "Android Ports"), pGap);
+        pRow.addView(makeMiniBrandChip(R.drawable.ic_brand_github, 0xFF181C24, 0xFF94A3B8, "GitHub"));
+        pScroll.addView(pRow);
+        cPlat.addView(pScroll);
+        rightCol.addView(cPlat);
+
+        // Right 2: Voluntary Donations & Credits
+        LinearLayout cDon = makeQuickCard(
+                es ? "Apoyo Voluntario y Cr\u00E9ditos" : "Voluntary Support & Credits",
+                es ? "Cr\u00E9ditos al proyecto original dod3-recomp (soyjxck), Yougplat y librer\u00EDas open-source. Donaciones 100% voluntarias:"
+                   : "Credits to the original dod3-recomp project (soyjxck), Yougplat & open-source libraries. 100% voluntary tip links:");
+        LinearLayout dRow = new LinearLayout(this);
+        dRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dGap = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dGap.rightMargin = dp(6);
+        dRow.addView(makeMiniBrandChip(R.drawable.ic_brand_kofi, 0xFFFF5E5B, 0xFFFF5E5B, "Ko-fi"), dGap);
+        dRow.addView(makeMiniBrandChip(R.drawable.ic_brand_paypal, 0xFF00457C, 0xFF009CDE, "PayPal"),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        cDon.addView(dRow);
+        rightCol.addView(cDon);
+
+        cols.addView(leftCol, lcLp);
+        cols.addView(rightCol, rcLp);
+        mQuickInfoBody.addView(cols);
+        applyLauncherFont(mQuickInfoOverlay);
+    }
+
+    private void populateQuickNewVersionOverlay() {
+        if (mQuickNewBody == null) return;
+        mQuickNewBody.removeAllViews();
+        final boolean es = isSpanishUi();
+
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        cols.setWeightSum(2f);
+
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lcLp.rightMargin = dp(8);
+
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+        // 1. Menu Music
+        LinearLayout bgmCard = makeQuickCard(
+                es ? "M\u00FAsica del Men\u00FA" : "Menu Music",
+                es ? "Elige pista continua, entrada/salida suave o silencio."
+                   : "Pick seamless loop, breathing fade in/out, or off.");
+        addQuickChoicePills(bgmCard,
+                new String[] {
+                    es ? "Loop continuo" : "Seamless Loop",
+                    es ? "Fade in/out" : "Fade In/Out",
+                    es ? "Desactivada" : "Off"
+                },
+                new String[] {
+                    ConsoleTheme.BGM_MODE_LOOP,
+                    ConsoleTheme.BGM_MODE_FADE,
+                    ConsoleTheme.BGM_MODE_OFF
+                },
+                MenuBgmPlayer.getMode(this),
+                val -> {
+                    MenuBgmPlayer.setMode(this, val);
+                    UiSfxPlayer.play(this, ConsoleTheme.BGM_MODE_OFF.equals(val)
+                            ? UiSfxPlayer.Sfx.TOGGLE_OFF : UiSfxPlayer.Sfx.MOVE);
+                });
+        leftCol.addView(bgmCard);
+
+        // 2. UI Sound Effects
+        LinearLayout sfxCard = makeQuickCard(
+                es ? "Sonidos de Interfaz" : "UI Sound Effects",
+                es ? "Tonos cortos al navegar pesta\u00F1as, mosaicos y ajustes."
+                   : "Short feedback tones while navigating tabs, tiles, and settings.");
+        final boolean sfxOn = UiSfxPlayer.isEnabled(this);
+        addQuickChoicePills(sfxCard,
+                new String[] { getString(R.string.opt_on), getString(R.string.opt_off) },
+                new String[] { "on", "off" },
+                sfxOn ? "on" : "off",
+                val -> {
+                    boolean enable = "on".equals(val);
+                    UiSfxPlayer.setEnabled(this, enable);
+                    if (enable) UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_ON);
+                });
+        leftCol.addView(sfxCard);
+
+        // 3. Theme Palette
+        LinearLayout themeCard = makeQuickCard(
+                es ? "Estilo del Tema" : "Visual Theme Style",
+                es ? "Cambia al instante la paleta de colores de toda la app."
+                   : "Switch launcher and overlay color palette.");
+        addQuickChoicePills(themeCard,
+                new String[] {
+                    es ? "Carmes\u00ED Zero" : "Zero Crimson",
+                    es ? "Libro de Ramas" : "Sepia Tome",
+                    es ? "Monocromo" : "Monochrome"
+                },
+                new String[] {
+                    ConsoleTheme.PALETTE_CRIMSON,
+                    ConsoleTheme.PALETTE_SEPIA,
+                    ConsoleTheme.PALETTE_MONO
+                },
+                ConsoleTheme.getSavedPaletteId(this),
+                val -> {
+                    if (!val.equals(ConsoleTheme.getSavedPaletteId(this))) {
+                        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                        ConsoleTheme.setSavedPaletteId(this, val);
+                        recreateKeepingBgm();
+                    }
+                });
+        rightCol.addView(themeCard);
+
+        // 4. Quick Spanish Mod Toggle (if detected in /mods)
+        ArchiveScan scan = getScan();
+        final List<ModEntry> esMods = new ArrayList<>();
+        int esEnabledCount = 0;
+        for (ModEntry m : scan.mods) {
+            if (m.isSpanish) {
+                esMods.add(m);
+                if (m.enabled) esEnabledCount++;
+            }
+        }
+        String modDesc = esMods.isEmpty()
+                ? (es ? "No detectado en /sdcard/Drakengard3/mods/"
+                      : "Not detected in /sdcard/Drakengard3/mods/")
+                : (es ? (esMods.size() + " paquete(s) detectado(s) (" + esEnabledCount + " activo(s))")
+                      : (esMods.size() + " package(s) detected (" + esEnabledCount + " active)"));
+        LinearLayout modCard = makeQuickCard(
+                es ? "Mod de Espa\u00F1ol" : "Spanish Translation Mod",
+                modDesc);
+        if (!esMods.isEmpty()) {
+            addQuickChoicePills(modCard,
+                    new String[] { getString(R.string.opt_on), getString(R.string.opt_off) },
+                    new String[] { "on", "off" },
+                    esEnabledCount > 0 ? "on" : "off",
+                    val -> {
+                        boolean enable = "on".equals(val);
+                        setSpanishModsEnabled(esMods, enable);
+                        UiSfxPlayer.play(this, enable
+                                ? UiSfxPlayer.Sfx.TOGGLE_ON : UiSfxPlayer.Sfx.TOGGLE_OFF);
+                        populateQuickNewVersionOverlay();
+                    });
+        } else {
+            TextView noneTv = new TextView(this);
+            noneTv.setText(es ? "Inst\u00E1lalo despu\u00E9s desde la pesta\u00F1a ARCHIVOS \u2192 Mods."
+                              : "You can install it later in FILES \u2192 Mods.");
+            noneTv.setTextColor(COL_MUTED);
+            noneTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            modCard.addView(noneTv);
+        }
+        rightCol.addView(modCard);
+
+        cols.addView(leftCol, lcLp);
+        cols.addView(rightCol, rcLp);
+        mQuickNewBody.addView(cols);
+        applyLauncherFont(mQuickNewOverlay);
+    }
+
+    private LinearLayout makeQuickCard(String title, String desc) {
+        LinearLayout card = makeRowCard();
+        card.setBackground(ConsoleTheme.sharpRect(mTheme.rowBg, COL_BORDER, dp(1), 0));
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextColor(COL_TEXT);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        card.addView(tv);
+        TextView td = new TextView(this);
+        td.setText(desc);
+        td.setTextColor(COL_MUTED);
+        td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        td.setPadding(0, dp(2), 0, dp(8));
+        card.addView(td);
+        return card;
+    }
+
+    private void addQuickChoicePills(LinearLayout parent, String[] labels, String[] values,
+                                     String current, StrCallback cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] btns = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            TextView p = new TextView(this);
+            configureTogglePill(p, labels[i], values[i].equalsIgnoreCase(current));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i < labels.length - 1) lp.rightMargin = dp(6);
+            p.setOnClickListener(v -> {
+                for (int k = 0; k < btns.length; k++) stylePill(btns[k], k == idx);
+                cb.onSelect(values[idx]);
+            });
+            row.addView(p, lp);
+            btns[i] = p;
+        }
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.addView(row);
+        parent.addView(hsv);
+    }
+
+    private void setSpanishModsEnabled(List<ModEntry> esMods, boolean enable) {
+        try {
+            File modsOffDir = new File(mBaseDir, "cache/mods_off");
+            if (!modsOffDir.exists()) modsOffDir.mkdirs();
+            for (ModEntry m : esMods) {
+                File flag = new File(modsOffDir, m.file.getName() + ".off");
+                if (enable) {
+                    if (flag.exists()) flag.delete();
+                } else {
+                    flag.createNewFile();
+                }
+            }
+            File legacyOff = new File(mBaseDir, "cache/ES-DATA.off");
+            if (enable && legacyOff.exists()) legacyOff.delete();
+            syncSpanishMenuLanguage();
+        } catch (Exception ignored) {}
     }
 
     private TextView makeStatusChip(String text) {
@@ -1310,27 +2134,95 @@ public class LauncherActivity extends Activity {
         }
     }
 
+    private final Map<Integer, Bitmap> mTrophyIconCache = new LinkedHashMap<>();
+
+    private void refreshTrophiesAsync() {
+        if (mTrophiesLoading || mBaseDir == null || !hasStoragePermission()) return;
+        mTrophiesLoading = true;
+        mBgExec.execute(() -> {
+            TrophyPackReader.PackSummary loaded = TrophyPackReader.load(mBaseDir);
+            Map<Integer, Bitmap> icons = new LinkedHashMap<>();
+            if (loaded.loaded && loaded.trpFile != null) {
+                for (TrophyPackReader.TrophyItem it : loaded.items) {
+                    try {
+                        byte[] png = TrophyPackReader.readIconPng(loaded.trpFile, it.id);
+                        if (png != null && png.length > 0) {
+                            Bitmap b = BitmapFactory.decodeByteArray(png, 0, png.length);
+                            if (b != null) icons.put(it.id, b);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            mCachedTrophies = loaded;
+            synchronized (mTrophyIconCache) {
+                mTrophyIconCache.clear();
+                mTrophyIconCache.putAll(icons);
+            }
+            mTrophiesLoading = false;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (mActiveTab == TAB_TROPHIES) {
+                    selectTabInternal(TAB_TROPHIES, false);
+                } else if (mActiveTab == TAB_PLAY && mHomeTileCards != null && mHomeTileCards.length > 4) {
+                    boolean es = isSpanishUi();
+                    mHomeTileCards[4].setText(loaded.loaded
+                            ? ((es ? "TROFEOS\n" : "TROPHIES\n") + loaded.unlockedCount + "/" + loaded.items.size())
+                            : (es ? "TROFEOS" : "TROPHIES"));
+                }
+            });
+        });
+    }
+
     private void selectTab(int idx) {
+        selectTabInternal(idx, true);
+    }
+
+    private void selectTabInternal(int idx, boolean withFeedback) {
+        if (idx < 0 || idx > TAB_INFO) idx = 0;
+        int prev = mActiveTab;
+        boolean changed = (prev != idx);
         mActiveTab = idx;
+        if (withFeedback && changed) {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TAB);
+        }
         for (int i = 0; i < mNavButtons.length; i++) {
             boolean active = (i == idx);
-            mNavButtons[i].setTextColor(active ? Color.WHITE : COL_MUTED);
+            mNavButtons[i].setTextColor(active ? COL_INK : COL_MUTED);
             mNavButtons[i].setBackground(active
-                    ? makeRounded(Color.argb(180, 198, 40, 48), dp(8), Color.TRANSPARENT)
-                    : makeRounded(Color.TRANSPARENT, dp(8), Color.TRANSPARENT));
+                    ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, Color.TRANSPARENT, dp(3), 0)
+                    : ConsoleTheme.rippleSharp(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0));
         }
-        mContentContainer.removeAllViews();
+        if (mQuickPlayBtn != null) {
+            mQuickPlayBtn.setVisibility(idx == TAB_PLAY ? View.GONE : View.VISIBLE);
+        }
+        updateBottomHint();
+        if (mStageContainer == null) return;
+        mStageContainer.removeAllViews();
+        mContentContainer = null;
+
+        View scene;
         switch (idx) {
-            case 0: buildHomeTab(); break;
-            case 1: buildGraphicsTab(); break;
-            case 2: buildSystemTab(); break;
-            case 3: buildModsTab(); break;
-            case 4: buildFilesTab(); break;
-            case 5: buildCheatsTab(); break;
-            case 6: buildDriversTab(); break;
-            case 7: buildInfoTab(); break;
+            case TAB_SETTINGS: scene = buildSettingsScene(); break;
+            case TAB_PAD:      scene = buildControllerScene(); break;
+            case TAB_TROPHIES: scene = buildTrophiesScene(); break;
+            case TAB_FILES:    scene = buildFilesHubScene(); break;
+            case TAB_INFO:     scene = buildInfoHubScene(); break;
+            default:           scene = buildPlayScene(); break;
         }
-        applyLauncherFont(mContentContainer);
+        mCurrentSceneView = scene;
+        applyLauncherFont(scene);
+        mStageContainer.addView(scene, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        if (withFeedback && changed) {
+            int dir = (idx >= prev) ? 1 : -1;
+            scene.setAlpha(0f);
+            scene.setTranslationX(dir * dp(24));
+            scene.animate().alpha(1f).translationX(0f)
+                    .setDuration(185L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
     }
 
     private String getAppVersion() {
@@ -1340,119 +2232,1012 @@ public class LauncherActivity extends Activity {
                 return pi.versionName;
             }
         } catch (Exception ignored) {}
-        return "0.6.0";
+        return "0.7.0";
     }
 
-    // ==================== TAB 0: HOME ====================
-    private void buildHomeTab() {
-        // 1. Hero card
-        LinearLayout hero = makeRowCard();
-        TextView ht = new TextView(this);
-        ht.setText(R.string.home_title);
-        ht.setTextColor(COL_TEXT);
-        ht.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        ht.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        hero.addView(ht);
+    // ==================== TAB 0: JUGAR (FIVEPOCKET EDITORIAL SHOWCASE) ====================
+    private View buildPlayScene() {
+        final boolean es = isSpanishUi();
+        final boolean ready = hasStoragePermission() && isMandatoryReady(getScan());
 
-        TextView hs = new TextView(this);
-        hs.setText(R.string.home_subtitle);
-        hs.setTextColor(COL_MUTED);
-        hs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hs.setPadding(0, dp(2), 0, dp(10));
-        hero.addView(hs);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
+        // --- UPPER HERO STAGE ---
+        FrameLayout hero = new FrameLayout(this);
+        hero.setBackgroundColor(0xFF0A0A0D);
 
-        TextView btnStart = makeAccentButton(getString(R.string.home_btn_launch));
-        ((LinearLayout.LayoutParams) btnStart.getLayoutParams()).rightMargin = dp(8);
-        btnStart.setOnClickListener(v -> launchGame());
-        actions.addView(btnStart);
+        mHeroBgA = new ImageView(this);
+        mHeroBgA.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        mHeroBgA.setAlpha(1f);
+        mHeroBgB = new ImageView(this);
+        mHeroBgB.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        mHeroBgB.setAlpha(0f);
+        mHeroUseA = true;
+        mHeroCurrentDrawableRes = 0;
+        hero.addView(mHeroBgA, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        hero.addView(mHeroBgB, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        TextView btnGfx = makeActionButton(getString(R.string.tab_graphics));
-        btnGfx.setPadding(dp(11), dp(8), dp(11), dp(8));
-        ((LinearLayout.LayoutParams) btnGfx.getLayoutParams()).rightMargin = dp(6);
-        btnGfx.setOnClickListener(v -> selectTab(1));
-        actions.addView(btnGfx);
+        View heroScrim = new View(this);
+        GradientDrawable hGrad = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] { 0xEC060609, 0x8A060609, 0x16060609 });
+        heroScrim.setBackground(hGrad);
+        hero.addView(heroScrim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        TextView btnMods = makeActionButton(getString(R.string.tab_mods));
-        btnMods.setPadding(dp(11), dp(8), dp(11), dp(8));
-        ((LinearLayout.LayoutParams) btnMods.getLayoutParams()).rightMargin = dp(6);
-        btnMods.setOnClickListener(v -> selectTab(3));
-        actions.addView(btnMods);
+        View bottomFade = new View(this);
+        GradientDrawable bGrad = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { Color.TRANSPARENT, 0xB808080B });
+        bottomFade.setBackground(bGrad);
+        hero.addView(bottomFade, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(72), Gravity.BOTTOM));
 
-        TextView btnFiles = makeActionButton(getString(R.string.tab_files));
-        btnFiles.setPadding(dp(11), dp(8), dp(11), dp(8));
-        btnFiles.setOnClickListener(v -> selectTab(4));
-        actions.addView(btnFiles);
+        mHeroTextCol = new LinearLayout(this);
+        mHeroTextCol.setOrientation(LinearLayout.VERTICAL);
+        mHeroTextCol.setGravity(Gravity.CENTER_VERTICAL);
+        mHeroTextCol.setPadding(dp(24), dp(14), dp(24), dp(14));
 
-        hero.addView(actions);
-        mContentContainer.addView(hero);
+        mHeroBadgeTv = new TextView(this);
+        mHeroBadgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        mHeroBadgeTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        mHeroBadgeTv.setLetterSpacing(0.08f);
+        mHeroBadgeTv.setPadding(dp(8), dp(3), dp(8), dp(3));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        badgeLp.bottomMargin = dp(8);
+        mHeroTextCol.addView(mHeroBadgeTv, badgeLp);
 
-        // 2. Quick Graphics Preset card
-        addGraphicsPresetCard(true);
+        mHeroTitleTv = new TextView(this);
+        mHeroTitleTv.setTextColor(COL_TEXT);
+        mHeroTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        mHeroTitleTv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        mHeroTitleTv.setLetterSpacing(0.04f);
+        mHeroTextCol.addView(mHeroTitleTv);
 
-        // 3. System Status summary card
-        LinearLayout statusCard = makeRowCard();
-        TextView stHdr = new TextView(this);
-        stHdr.setText(R.string.home_sys_status_title);
-        stHdr.setTextColor(COL_TEXT);
-        stHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        stHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        stHdr.setPadding(0, 0, 0, dp(4));
-        statusCard.addView(stHdr);
+        mHeroDescTv = new TextView(this);
+        mHeroDescTv.setTextColor(0xFFD6D1C9);
+        mHeroDescTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mHeroDescTv.setLineSpacing(dp(2), 1.15f);
+        mHeroDescTv.setPadding(0, dp(6), 0, dp(10));
+        int descMaxW = Math.min(dp(520), Math.round(getResources().getDisplayMetrics().widthPixels * 0.62f));
+        mHeroTextCol.addView(mHeroDescTv, new LinearLayout.LayoutParams(
+                descMaxW, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        if (!hasStoragePermission()) {
-            addStatusLine(statusCard, false, getString(R.string.home_perm_title),
-                    getString(R.string.home_perm_desc));
-            TextView btnPerm = makeActionButton(getString(R.string.btn_request_perm));
-            ((LinearLayout.LayoutParams) btnPerm.getLayoutParams()).topMargin = dp(6);
-            btnPerm.setOnClickListener(v -> requestStoragePermission());
-            statusCard.addView(btnPerm);
-        } else {
-            ArchiveScan s = getScan();
-            boolean readyDirect = (s.isoFile != null) && (s.updatePkg != null || s.hasCachedEboot);
-            boolean gameOk = readyDirect || s.hasLegacyUnpacked;
-            String gameDetail = readyDirect
-                    ? getString(R.string.home_game_detail_direct, s.dlcs.size())
-                    : (s.hasLegacyUnpacked ? getString(R.string.home_game_detail_legacy, s.dlcs.size())
-                                           : getString(R.string.home_game_detail_missing));
-            addStatusLine(statusCard, gameOk, getString(R.string.home_base_dlc_title), gameDetail);
+        LinearLayout ctaRow = new LinearLayout(this);
+        ctaRow.setOrientation(LinearLayout.HORIZONTAL);
+        ctaRow.setGravity(Gravity.CENTER_VERTICAL);
 
-            String modDetail = s.mods.isEmpty()
-                    ? getString(R.string.home_mods_none)
-                    : (s.activeModsCount > 0
-                        ? (getString(R.string.home_mods_active, s.activeModsCount, s.mods.size())
-                            + (s.activeSpanishCount > 0 ? getString(R.string.home_mods_es_tag) : "")
-                            + (s.hasUndub ? getString(R.string.home_mods_undub_tag) : ""))
-                        : getString(R.string.home_mods_paused, s.mods.size()));
-            if (s.mods.isEmpty() && s.hasUndub) {
-                modDetail = "JP DLC Undub";
-            }
-            addStatusLine(statusCard, s.activeModsCount > 0 || s.hasUndub, getString(R.string.home_mods_title), modDetail);
+        mHeroCtaBtn = new TextView(this);
+        mHeroCtaBtn.setTextColor(COL_INK);
+        mHeroCtaBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        mHeroCtaBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        mHeroCtaBtn.setLetterSpacing(0.08f);
+        mHeroCtaBtn.setPadding(dp(18), dp(9), dp(18), dp(9));
+        mHeroCtaBtn.setBackground(ConsoleTheme.rippleTopAccentRect(
+                COL_IVORY, COL_ACCENT2, 0x44000000, dp(3), dp(1)));
+        mHeroCtaBtn.setOnClickListener(v -> executeHomeTile(mSelectedHomeTile));
+        LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ctaLp.rightMargin = dp(12);
+        ctaRow.addView(mHeroCtaBtn, ctaLp);
 
-            File sc = new File(mBaseDir, "cache/spirv");
-            int spvCount = (sc.isDirectory() && sc.list() != null) ? sc.list().length : 0;
-            File vkCache = new File(mBaseDir, "cache/vk_pipeline.bin");
-            String cacheDetail = vkCache.isFile()
-                    ? getString(R.string.home_cache_ready, spvCount, formatBytes(vkCache.length()))
-                    : getString(R.string.home_cache_pending, spvCount);
-            addStatusLine(statusCard, spvCount > 0 || vkCache.isFile(), getString(R.string.home_cache_title), cacheDetail);
+        mHeroMetaTv = new TextView(this);
+        mHeroMetaTv.setTextColor(COL_MUTED);
+        mHeroMetaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        ctaRow.addView(mHeroMetaTv);
 
-            String curPreset = detectGraphicsPreset();
-            String scale = normalizeScale(mIni.get("RSX_SCALE", "1"));
-            String fpsRaw = mIni.get("DOD3_FPS", "");
-            String fpsLbl = fpsRaw.isEmpty() ? "30 FPS"
-                    : (fpsRaw.equalsIgnoreCase("adaptive") ? getString(R.string.home_fps_adaptive)
-                    : (fpsRaw.equalsIgnoreCase("uncapped") ? getString(R.string.home_fps_uncapped) : fpsRaw + " FPS"));
-            String aaLbl = mIni.get("RSX_AA", "").equalsIgnoreCase("fxaa") ? "FXAA" : getString(R.string.home_aa_none);
-            String aniso = mIni.get("RSX_ANISO", "4");
-            addStatusLine(statusCard, true,
-                    getString(R.string.home_profile_title, presetLabel(curPreset)),
-                    getString(R.string.home_profile_detail, scale, fpsLbl, aaLbl, aniso));
+        mHeroTextCol.addView(ctaRow);
+        hero.addView(mHeroTextCol, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        root.addView(hero, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        root.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        // --- LOWER 6-TILE STRIP ---
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setBackgroundColor(0xF00A0A0E);
+        strip.setPadding(dp(12), dp(8), dp(12), dp(8));
+        strip.setClipChildren(false);
+        strip.setClipToPadding(false);
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        float widthDp = dm.widthPixels / Math.max(1f, dm.density);
+        float tileWdp = (widthDp - 24f - 30f) / 6f;
+        float tileTextDp = tileWdp < 100f ? 8.8f : (tileWdp < 118f ? 9.6f : 10.5f);
+
+        TrophyPackReader.PackSummary trp = mCachedTrophies;
+        String trpTileLbl = (trp != null && trp.loaded)
+                ? ((es ? "TROFEOS\n" : "TROPHIES\n") + trp.unlockedCount + "/" + trp.items.size())
+                : (es ? "TROFEOS" : "TROPHIES");
+
+        String[] tileTitles = {
+            ready ? (es ? "MODO HISTORIA" : "STORY MODE")
+                  : (es ? "HISTORIA\n[BLOQUEADO]" : "STORY\n[LOCKED]"),
+            es ? "PREPARAR\nJUEGO" : "SETUP\nWIZARD",
+            es ? "CALIDAD\nVISUAL" : "VISUAL\nQUALITY",
+            es ? "CONTROLES\nY MANDO" : "CONTROLS\n& PAD",
+            trpTileLbl,
+            es ? "ARCHIVOS\nY MODS" : "FILES\n& MODS"
+        };
+
+        mHomeTileCards = new TextView[6];
+        for (int i = 0; i < 6; i++) {
+            final int ti = i;
+            FrameLayout cell = new FrameLayout(this);
+            cell.setClipChildren(true);
+            cell.setClipToPadding(true);
+            cell.setOutlineProvider(android.view.ViewOutlineProvider.BOUNDS);
+            cell.setClipToOutline(true);
+
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setImageResource(homeTileDrawable(i));
+            thumb.setAlpha(i == 0 && !ready ? 0.28f : 0.62f);
+            cell.addView(thumb, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+            View shade = new View(this);
+            shade.setBackgroundColor(i == 0 && !ready ? 0xA808080B : 0x7A08080B);
+            cell.addView(shade, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+            TextView lbl = new TextView(this);
+            lbl.setText(tileTitles[i]);
+            lbl.setGravity(Gravity.BOTTOM | Gravity.START);
+            lbl.setTextColor(Color.WHITE);
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_DIP, tileTextDp);
+            lbl.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            lbl.setMaxLines(2);
+            lbl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            lbl.setPadding(dp(7), dp(6), dp(7), dp(6));
+            lbl.setBackground(null);
+            lbl.setOnClickListener(v -> {
+                if (mSelectedHomeTile == ti) {
+                    executeHomeTile(ti);
+                } else {
+                    focusHomeTile(ti, true);
+                }
+            });
+            cell.addView(lbl, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            mHomeTileCards[i] = lbl;
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            if (i < 5) clp.rightMargin = dp(6);
+            strip.addView(cell, clp);
         }
-        mContentContainer.addView(statusCard);
+
+        int stripH = Math.max(dp(78), Math.min(dp(112),
+                Math.round(getResources().getDisplayMetrics().heightPixels * 0.27f)));
+        root.addView(strip, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, stripH));
+
+        focusHomeTile(mSelectedHomeTile, false);
+        return root;
+    }
+
+    private int homeTileDrawable(int idx) {
+        switch (idx) {
+            case 1: return R.drawable.ui_tile_setup;
+            case 2: return R.drawable.ui_tile_visual;
+            case 3: return R.drawable.ui_tile_controls;
+            case 4: return R.drawable.ui_tile_trophy;
+            case 5: return R.drawable.ui_tile_files;
+            default: return R.drawable.ui_tile_story;
+        }
+    }
+
+    private void focusHomeTile(int idx, boolean animate) {
+        if (idx < 0 || idx > 5) idx = 0;
+        mSelectedHomeTile = idx;
+        boolean es = isSpanishUi();
+        boolean ready = hasStoragePermission() && isMandatoryReady(getScan());
+
+        if (animate) {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+        }
+
+        if (mHomeTileCards != null) {
+            long dur = animate ? 160L : 0L;
+            for (int i = 0; i < mHomeTileCards.length; i++) {
+                TextView lbl = mHomeTileCards[i];
+                ViewParent parent = lbl.getParent();
+                boolean sel = (i == idx);
+                lbl.setBackground(null);
+                if (parent instanceof FrameLayout) {
+                    FrameLayout card = (FrameLayout) parent;
+                    card.setScaleX(1f);
+                    card.setScaleY(1f);
+                    card.setForeground(sel
+                            ? ConsoleTheme.topAccentRect(Color.TRANSPARENT, COL_ACCENT2, COL_IVORY, dp(3), dp(1))
+                            : ConsoleTheme.sharpRect(Color.TRANSPARENT, COL_BORDER, dp(1), 0));
+                    if (card.getChildCount() >= 2) {
+                        View thumb = card.getChildAt(0);
+                        View shade = card.getChildAt(1);
+                        float targetAlpha = (i == 0 && !ready) ? 0.28f : (sel ? 0.86f : 0.52f);
+                        float shadeAlpha = sel ? 0.45f : 0.85f;
+                        thumb.animate().scaleX(sel ? 1.06f : 1f).scaleY(sel ? 1.06f : 1f)
+                                .alpha(targetAlpha).setDuration(dur).start();
+                        shade.animate().alpha(shadeAlpha).setDuration(dur).start();
+                    }
+                }
+            }
+        }
+
+        int targetRes = homeTileDrawable(idx);
+        if (mHeroBgA != null && mHeroBgB != null && targetRes != mHeroCurrentDrawableRes) {
+            mHeroCurrentDrawableRes = targetRes;
+            ImageView incoming = mHeroUseA ? mHeroBgA : mHeroBgB;
+            ImageView outgoing = mHeroUseA ? mHeroBgB : mHeroBgA;
+            mHeroUseA = !mHeroUseA;
+            incoming.setImageResource(targetRes);
+            incoming.setAlpha(0f);
+            incoming.animate().alpha(1f).setDuration(animate ? 260L : 0L).start();
+            outgoing.animate().alpha(0f).setDuration(animate ? 260L : 0L).start();
+        }
+
+        String badge;
+        String title;
+        String desc;
+        String cta;
+        boolean lockedMode = false;
+        ArchiveScan scan = hasStoragePermission() ? getScan() : null;
+        String presetName = presetLabel(detectGraphicsPreset());
+        DriverManager.DriverInfo drv = DriverManager.findDriverById(this, DriverManager.getSelectedDriverId(mPrefs));
+        String drvLabel = (drv != null ? drv.name : (es ? "Driver del sistema" : "System Driver"));
+        String styleLabel = ControllerPreviewView.friendlyStyleName(this, resolveControllerPreviewStyle());
+
+        switch (idx) {
+            case 0:
+                lockedMode = !ready;
+                badge = ready ? (es ? "LISTO PARA JUGAR" : "READY TO PLAY")
+                              : (es ? "BLOQUEADO · FALTAN ARCHIVOS" : "LOCKED · MISSING FILES");
+                title = es ? "MODO HISTORIA" : "STORY MODE";
+                desc = ready
+                        ? (es ? "Acompaña a Zero y a Mikhail en la historia completa de Drakengard 3, con cinemáticas, voces y guardado directo en tu dispositivo."
+                              : "Join Zero and Mikhail through the full Drakengard 3 campaign with cutscenes, voices, and direct device saves.")
+                        : (es ? "Antes de entrar en combate, prepara tu copia del juego y la actualización 1.01 usando el asistente guiado."
+                              : "Before entering battle, prepare your game disc and 1.01 update using the guided setup wizard.");
+                cta = ready ? (es ? "INICIAR HISTORIA" : "START STORY")
+                            : (es ? "ABRIR ASISTENTE" : "OPEN WIZARD");
+                break;
+            case 1:
+                badge = es ? "ASISTENTE GUIADO" : "GUIDED SETUP";
+                title = es ? "PREPARAR JUEGO" : "SETUP WIZARD";
+                desc = es
+                        ? "Revisa en 4 pasos sencillos si ya tienes permisos, la copia del juego, tus DLCs y cualquier parche de idioma listo."
+                        : "Check in 4 easy steps whether permissions, your game copy, DLCs, and language patches are ready.";
+                cta = es ? "REVISAR ARCHIVOS" : "CHECK FILES";
+                break;
+            case 2:
+                badge = es ? "PERFIL ACTIVO: " + presetName.toUpperCase(Locale.ROOT)
+                           : "ACTIVE PROFILE: " + presetName.toUpperCase(Locale.ROOT);
+                title = es ? "CALIDAD VISUAL" : "VISUAL QUALITY";
+                desc = es
+                        ? "Elige entre más nitidez visual o más fluidez en combate, ajusta la distancia de vista, trucos o prueba drivers de video."
+                        : "Choose between sharper visuals or smoother combat framerate, adjust view distance, cheats, or GPU drivers.";
+                cta = es ? "ABRIR AJUSTES" : "OPEN SETTINGS";
+                break;
+            case 3:
+                badge = es ? "ESTILO ACTUAL: " + styleLabel.toUpperCase(Locale.ROOT)
+                           : "ACTIVE STYLE: " + styleLabel.toUpperCase(Locale.ROOT);
+                title = es ? "CONTROLES Y MANDO" : "CONTROLS & PAD";
+                desc = es
+                        ? "Cambia los iconos entre PlayStation, Xbox, Nintendo o diseño Zero, y acomoda los botones en pantalla a tu gusto."
+                        : "Switch prompts between PlayStation, Xbox, Nintendo, or Zero icons, and freely arrange touch buttons.";
+                cta = es ? "CONFIGURAR MANDO" : "CONFIGURE PAD";
+                break;
+            case 4:
+                TrophyPackReader.PackSummary tp = mCachedTrophies;
+                badge = (tp != null && tp.loaded)
+                        ? (es ? tp.unlockedCount + " DE " + tp.items.size() + " DESBLOQUEADOS"
+                              : tp.unlockedCount + " OF " + tp.items.size() + " UNLOCKED")
+                        : (es ? "REGISTRO DE TROFEOS" : "TROPHY COLLECTION");
+                title = es ? "TROFEOS" : "TROPHIES";
+                desc = es
+                        ? "Consulta tu progreso hacia el Platino, revisa los trofeos secretos y mira cuándo desbloqueaste cada logro."
+                        : "Track your road to the Platinum trophy, view unlocked icons, and check unlock timestamps.";
+                cta = es ? "VER TROFEOS" : "VIEW TROPHIES";
+                break;
+            default:
+                int dlcCount = scan != null ? scan.dlcs.size() : 0;
+                int modCount = scan != null ? scan.activeModsCount : 0;
+                badge = es ? (dlcCount + " DLCs · " + modCount + " MODS ACTIVOS")
+                           : (dlcCount + " DLCs · " + modCount + " ACTIVE MODS");
+                title = es ? "ARCHIVOS Y MODS" : "FILES & MODS";
+                desc = es
+                        ? "Agrega paquetes adicionales, activa o pausa traducciones, respalda tus partidas guardadas y exporta registros de diagnóstico."
+                        : "Install expansion packs, toggle translations or mods, back up savedata, and export diagnostic logs.";
+                cta = es ? "GESTIONAR ARCHIVOS" : "MANAGE FILES";
+                break;
+        }
+
+        if (mHeroBadgeTv != null) {
+            mHeroBadgeTv.setText(badge);
+            mHeroBadgeTv.setTextColor(lockedMode ? COL_WARN : Color.WHITE);
+            mHeroBadgeTv.setBackground(ConsoleTheme.sharpRect(
+                    lockedMode ? 0xD93B240C : COL_ACCENT,
+                    lockedMode ? COL_WARN : COL_ACCENT2,
+                    dp(1), 0));
+        }
+        if (mHeroTitleTv != null) mHeroTitleTv.setText(title);
+        if (mHeroDescTv != null) mHeroDescTv.setText(desc);
+        if (mHeroCtaBtn != null) mHeroCtaBtn.setText(cta);
+        if (mHeroMetaTv != null) {
+            mHeroMetaTv.setText(presetName + "  ·  " + drvLabel + "  ·  " + styleLabel);
+        }
+
+        if (animate && mHeroTextCol != null) {
+            mHeroTextCol.setAlpha(0.15f);
+            mHeroTextCol.setTranslationY(dp(10));
+            mHeroTextCol.animate().alpha(1f).translationY(0f)
+                    .setDuration(190L).setInterpolator(new DecelerateInterpolator()).start();
+        }
+    }
+
+    private void executeHomeTile(int idx) {
+        boolean ready = hasStoragePermission() && isMandatoryReady(getScan());
+        switch (idx) {
+            case 0:
+                if (ready) {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.LAUNCH);
+                    launchGame();
+                } else {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+                    showSetupGuide(true);
+                }
+                break;
+            case 1:
+                showSetupGuide(true);
+                break;
+            case 2:
+                mSettingsCategory = 0;
+                selectTab(TAB_SETTINGS);
+                break;
+            case 3:
+                selectTab(TAB_PAD);
+                break;
+            case 4:
+                selectTab(TAB_TROPHIES);
+                break;
+            case 5:
+                selectTab(TAB_FILES);
+                break;
+        }
+    }
+
+    // ==================== TAB 1: AJUSTES (FIVEPOCKET 2-COL CONSOLE TABLE) ====================
+    private View buildSettingsScene() {
+        final boolean es = isSpanishUi();
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
+
+        String[] catNames = {
+            es ? "Gráficos" : "Graphics",
+            es ? "Escena" : "Scene",
+            es ? "Métricas" : "Metrics",
+            es ? "Sistema" : "System",
+            es ? "Trucos" : "Cheats",
+            es ? "Drivers GPU" : "GPU Drivers"
+        };
+        if (mSettingsCategory < 0 || mSettingsCategory >= catNames.length) mSettingsCategory = 0;
+
+        frame.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "AJUSTES" : "SETTINGS", catNames[mSettingsCategory].toUpperCase(Locale.ROOT)),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout split = new LinearLayout(this);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+
+        // Left category rail (short names, clean architectural width)
+        ScrollView catScroll = new ScrollView(this);
+        catScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout catList = new LinearLayout(this);
+        catList.setOrientation(LinearLayout.VERTICAL);
+        catList.setBackgroundColor(0xD80C0C10);
+
+        final TextView[] catBtns = new TextView[catNames.length];
+        for (int i = 0; i < catNames.length; i++) {
+            final int ci = i;
+            boolean sel = (i == mSettingsCategory);
+            TextView cb = new TextView(this);
+            cb.setText(catNames[i]);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            cb.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            cb.setSingleLine(true);
+            cb.setEllipsize(TextUtils.TruncateAt.END);
+            cb.setPadding(dp(12), dp(11), dp(10), dp(11));
+            cb.setTextColor(sel ? COL_INK : COL_TEXT);
+            cb.setBackground(sel
+                    ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, Color.TRANSPARENT, dp(3), 0)
+                    : ConsoleTheme.rippleSharp(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0));
+            cb.setOnClickListener(v -> {
+                if (mSettingsCategory != ci) {
+                    mSettingsCategory = ci;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_SETTINGS, false);
+                }
+            });
+            catList.addView(cb, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            catList.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            catBtns[i] = cb;
+        }
+        catScroll.addView(catList, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        split.addView(catScroll, new LinearLayout.LayoutParams(dp(148), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        split.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                dp(1), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        // Right detail pane
+        mSettingsDetailScroll = new ScrollView(this);
+        mSettingsDetailScroll.setFillViewport(true);
+        mContentContainer = new LinearLayout(this);
+        mContentContainer.setOrientation(LinearLayout.VERTICAL);
+        mContentContainer.setPadding(dp(16), dp(14), dp(16), dp(16));
+        mSettingsDetailScroll.addView(mContentContainer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        split.addView(mSettingsDetailScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        populateSettingsCategory();
+
+        mContentContainer.setAlpha(0f);
+        mContentContainer.animate().alpha(1f).setDuration(140L).start();
+
+        frame.addView(split, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(frame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        return outer;
+    }
+
+    private void populateSettingsCategory() {
+        if (mContentContainer == null) return;
+        mContentContainer.removeAllViews();
+        switch (mSettingsCategory) {
+            case 0: buildGraphicsCoreCategory(); break;
+            case 1: buildGraphicsSceneCategory(); break;
+            case 2: buildPerfHudCategory(); break;
+            case 3: buildSystemAndThemeCategory(); break;
+            case 4: buildCheatsTab(); break;
+            case 5: buildDriversTab(); break;
+        }
+        applyLauncherFont(mContentContainer);
+    }
+
+    private void refreshSettingsDetailPane(boolean preserveScroll) {
+        if (mActiveTab != TAB_SETTINGS || mContentContainer == null || mSettingsDetailScroll == null) {
+            selectTabInternal(mActiveTab, false);
+            return;
+        }
+        final int prevY = preserveScroll ? mSettingsDetailScroll.getScrollY() : 0;
+        populateSettingsCategory();
+        mSettingsDetailScroll.post(() -> {
+            if (mSettingsDetailScroll != null) {
+                mSettingsDetailScroll.scrollTo(0, prevY);
+            }
+        });
+    }
+
+    // ==================== TAB 2: MANDO ====================
+    private View buildControllerScene() {
+        final boolean es = isSpanishUi();
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
+
+        frame.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "MANDO Y CONTROLES" : "CONTROLLER & TOUCH",
+                ControllerPreviewView.friendlyStyleName(this, resolveControllerPreviewStyle()).toUpperCase(Locale.ROOT)),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout split = new LinearLayout(this);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+
+        ScrollView leftScroll = new ScrollView(this);
+        leftScroll.setFillViewport(true);
+        mContentContainer = new LinearLayout(this);
+        mContentContainer.setOrientation(LinearLayout.VERTICAL);
+        mContentContainer.setPadding(dp(14), dp(12), dp(14), dp(14));
+        leftScroll.addView(mContentContainer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        split.addView(leftScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.15f));
+
+        buildControllerLeftControls();
+
+        split.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                dp(1), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        // Right preview pane
+        LinearLayout rightPane = new LinearLayout(this);
+        rightPane.setOrientation(LinearLayout.VERTICAL);
+        rightPane.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        String initialStyle = resolveControllerPreviewStyle();
+        mCtrlPreviewTitle = new TextView(this);
+        mCtrlPreviewTitle.setText(getString(R.string.sys_preview_title,
+                ControllerPreviewView.friendlyStyleName(this, initialStyle)));
+        mCtrlPreviewTitle.setTextColor(COL_TEXT);
+        mCtrlPreviewTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mCtrlPreviewTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        mCtrlPreviewTitle.setPadding(0, 0, 0, dp(6));
+        rightPane.addView(mCtrlPreviewTitle);
+
+        mCtrlPreview = new ControllerPreviewView(this);
+        mCtrlPreview.setStyle(initialStyle);
+        rightPane.addView(mCtrlPreview, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout guideBox = new LinearLayout(this);
+        guideBox.setOrientation(LinearLayout.VERTICAL);
+        guideBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+        guideBox.setBackground(ConsoleTheme.topAccentRect(0xCC16161D, COL_ACCENT, COL_BORDER, dp(2), dp(1)));
+        TextView gt = new TextView(this);
+        gt.setText(es ? "CONTROLES EN MODO FOTO CAM" : "PHOTO MODE (CAM) LAYOUT");
+        gt.setTextColor(COL_ACCENT2);
+        gt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        gt.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        gt.setLetterSpacing(0.06f);
+        guideBox.addView(gt);
+
+        mCtrlFreeCamRow = new LinearLayout(this);
+        mCtrlFreeCamRow.setOrientation(LinearLayout.HORIZONTAL);
+        mCtrlFreeCamRow.setGravity(Gravity.CENTER_VERTICAL);
+        mCtrlFreeCamRow.setPadding(0, dp(5), 0, dp(2));
+        HorizontalScrollView fcScroll = new HorizontalScrollView(this);
+        fcScroll.setHorizontalScrollBarEnabled(false);
+        fcScroll.addView(mCtrlFreeCamRow);
+        guideBox.addView(fcScroll);
+        rebuildControllerFreeCamStrip(initialStyle);
+
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        gLp.topMargin = dp(8);
+        rightPane.addView(guideBox, gLp);
+
+        split.addView(rightPane, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.95f));
+
+        frame.addView(split, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(frame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        return outer;
+    }
+
+    // ==================== TAB 3: TROFEOS (INLINE TROPHY VIEWER) ====================
+    private View buildTrophiesScene() {
+        final boolean es = isSpanishUi();
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
+
+        TrophyPackReader.PackSummary pack = mCachedTrophies;
+        String rightMeta = (pack != null && pack.loaded)
+                ? (pack.unlockedCount + " / " + pack.items.size())
+                : "NPWR04682";
+        frame.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "TROFEOS DE DRAKENGARD 3" : "DRAKENGARD 3 TROPHIES", rightMeta),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        if (pack == null || !pack.loaded) {
+            if (!mTrophiesLoading) refreshTrophiesAsync();
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(24), dp(24), dp(24), dp(24));
+
+            TextView et = new TextView(this);
+            et.setText(mTrophiesLoading
+                    ? (es ? "Leyendo archivo TROPHY.TRP..." : "Reading TROPHY.TRP...")
+                    : getString(R.string.files_trophies_missing));
+            et.setTextColor(COL_MUTED);
+            et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            et.setGravity(Gravity.CENTER);
+            empty.addView(et);
+
+            TextView btnOpenFiles = makeAccentButton(es ? "IR A ARCHIVOS" : "OPEN FILES");
+            ((LinearLayout.LayoutParams) btnOpenFiles.getLayoutParams()).topMargin = dp(12);
+            btnOpenFiles.setOnClickListener(v -> selectTab(TAB_FILES));
+            empty.addView(btnOpenFiles);
+
+            frame.addView(empty, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            outer.addView(frame, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+            return outer;
+        }
+
+        // Top progress + filter strip
+        LinearLayout topSummary = new LinearLayout(this);
+        topSummary.setOrientation(LinearLayout.HORIZONTAL);
+        topSummary.setGravity(Gravity.CENTER_VERTICAL);
+        topSummary.setPadding(dp(14), dp(10), dp(14), dp(10));
+        topSummary.setBackgroundColor(0xD80D0D12);
+
+        LinearLayout progCol = new LinearLayout(this);
+        progCol.setOrientation(LinearLayout.VERTICAL);
+        int total = Math.max(1, pack.items.size());
+        int pct = (pack.unlockedCount * 100) / total;
+        TextView statsTv = new TextView(this);
+        statsTv.setText(getString(R.string.trophy_dlg_sub,
+                pack.unlockedCount, pack.items.size(),
+                pack.platUnlocked, pack.goldUnlocked, pack.silverUnlocked, pack.bronzeUnlocked)
+                + "  (" + pct + "%)");
+        statsTv.setTextColor(COL_TEXT);
+        statsTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        statsTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        progCol.addView(statsTv);
+
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(total);
+        pb.setProgress(pack.unlockedCount);
+        pb.setProgressTintList(ColorStateList.valueOf(COL_ACCENT2));
+        pb.setProgressBackgroundTintList(ColorStateList.valueOf(0x33FFFFFF));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        pbLp.topMargin = dp(5);
+        progCol.addView(pb, pbLp);
+
+        topSummary.addView(progCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout filterBox = new LinearLayout(this);
+        filterBox.setOrientation(LinearLayout.HORIZONTAL);
+        String[] fLabels = {
+            getString(R.string.trophy_filter_all),
+            getString(R.string.trophy_filter_unlocked),
+            getString(R.string.trophy_filter_locked)
+        };
+        final TextView[] fBtns = new TextView[3];
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(14), dp(10), dp(14), dp(14));
+
+        final Runnable rebuildTrophyList = () -> {
+            listBox.removeAllViews();
+            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+            int nonPlatTotal = Math.max(1, pack.items.size() - pack.platTotal);
+            int nonPlatUnlocked = Math.max(0, pack.unlockedCount - pack.platUnlocked);
+
+            for (TrophyPackReader.TrophyItem item : pack.items) {
+                if (mTrophyFilter == 1 && !item.unlocked) continue;
+                if (mTrophyFilter == 2 && item.unlocked) continue;
+
+                int gradeColor = "P".equals(item.grade) ? 0xFF7DD3FC
+                        : "G".equals(item.grade) ? 0xFFFACC15
+                        : "S".equals(item.grade) ? 0xFFCBD5E1
+                        : 0xFFD97706;
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(9), dp(10), dp(9));
+                row.setBackground(item.unlocked
+                        ? ConsoleTheme.topAccentRect(0xDC1B1720, gradeColor, COL_BORDER, dp(2), dp(1))
+                        : ConsoleTheme.sharpRect(0xAA121218, COL_BORDER, dp(1), 0));
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(6);
+
+                ImageView iv = new ImageView(this);
+                Bitmap bmp;
+                synchronized (mTrophyIconCache) {
+                    bmp = mTrophyIconCache.get(item.id);
+                }
+                if (bmp != null) iv.setImageBitmap(bmp);
+                iv.setAlpha(item.unlocked ? 1f : 0.35f);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(44), dp(44));
+                ilp.rightMargin = dp(12);
+                row.addView(iv, ilp);
+
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                String gradeLbl = "P".equals(item.grade) ? getString(R.string.trophy_grade_platinum)
+                        : "G".equals(item.grade) ? getString(R.string.trophy_grade_gold)
+                        : "S".equals(item.grade) ? getString(R.string.trophy_grade_silver)
+                        : getString(R.string.trophy_grade_bronze);
+                boolean hideDetails = item.hidden && !item.unlocked;
+
+                TextView tTitle = new TextView(this);
+                tTitle.setText("[" + gradeLbl.toUpperCase(Locale.ROOT) + "]  "
+                        + (hideDetails ? getString(R.string.trophy_hidden_name) : item.name));
+                tTitle.setTextColor(item.unlocked ? COL_TEXT : COL_MUTED);
+                tTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                col.addView(tTitle);
+
+                TextView tDesc = new TextView(this);
+                tDesc.setText(hideDetails ? getString(R.string.trophy_hidden_desc) : item.detail);
+                tDesc.setTextColor(COL_MUTED);
+                tDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                col.addView(tDesc);
+
+                // Per-trophy progress bar & status percentage
+                int tMax;
+                int tCur;
+                String tProgText;
+                if ("P".equals(item.grade)) {
+                    tMax = nonPlatTotal;
+                    tCur = item.unlocked ? nonPlatTotal : nonPlatUnlocked;
+                    int tPct = (tCur * 100) / Math.max(1, tMax);
+                    tProgText = (es ? "PROGRESO " : "PROGRESS ") + tCur + "/" + tMax + " (" + tPct + "%)";
+                } else {
+                    tMax = 100;
+                    tCur = item.unlocked ? 100 : 0;
+                    tProgText = item.unlocked
+                            ? (item.unlockedAtSec > 0
+                                ? ("100%  ·  " + getString(R.string.trophy_unlocked_on, df.format(new Date(item.unlockedAtSec * 1000L))))
+                                : (es ? "100%  ·  DESBLOQUEADO" : "100%  ·  UNLOCKED"))
+                            : (hideDetails
+                                ? (es ? "0%  ·  TROFEO OCULTO" : "0%  ·  HIDDEN TROPHY")
+                                : (es ? "0%  ·  PENDIENTE" : "0%  ·  LOCKED"));
+                }
+
+                LinearLayout tProgRow = new LinearLayout(this);
+                tProgRow.setOrientation(LinearLayout.HORIZONTAL);
+                tProgRow.setGravity(Gravity.CENTER_VERTICAL);
+                tProgRow.setPadding(0, dp(5), 0, 0);
+
+                ProgressBar tPb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                tPb.setMax(tMax);
+                tPb.setProgress(tCur);
+                tPb.setProgressTintList(ColorStateList.valueOf(item.unlocked ? COL_OK : gradeColor));
+                tPb.setProgressBackgroundTintList(ColorStateList.valueOf(0x28FFFFFF));
+                LinearLayout.LayoutParams tPbLp = new LinearLayout.LayoutParams(0, dp(5), 1f);
+                tPbLp.rightMargin = dp(8);
+                tProgRow.addView(tPb, tPbLp);
+
+                TextView tPctTv = new TextView(this);
+                tPctTv.setText(tProgText);
+                tPctTv.setTextColor(item.unlocked ? COL_OK : COL_MUTED);
+                tPctTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                tPctTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                tProgRow.addView(tPctTv);
+
+                col.addView(tProgRow);
+                row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                listBox.addView(row, rlp);
+            }
+            applyLauncherFont(listBox);
+        };
+
+        for (int i = 0; i < 3; i++) {
+            final int fi = i;
+            TextView b = new TextView(this);
+            configureTogglePill(b, fLabels[i], i == mTrophyFilter);
+            b.setOnClickListener(v -> {
+                mTrophyFilter = fi;
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                for (int k = 0; k < 3; k++) stylePill(fBtns[k], k == fi);
+                rebuildTrophyList.run();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(6);
+            filterBox.addView(b, blp);
+            fBtns[i] = b;
+        }
+        topSummary.addView(filterBox);
+
+        frame.addView(topSummary, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        frame.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.addView(listBox, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        rebuildTrophyList.run();
+
+        frame.addView(listScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(frame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        return outer;
+    }
+
+    // ==================== TAB 4: ARCHIVOS Y MODS ====================
+    private View buildFilesHubScene() {
+        final boolean es = isSpanishUi();
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
+
+        frame.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "ARCHIVOS Y MODS" : "FILES & MODS", "/sdcard/Drakengard3/"),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout subBar = new LinearLayout(this);
+        subBar.setOrientation(LinearLayout.HORIZONTAL);
+        subBar.setGravity(Gravity.CENTER_VERTICAL);
+        subBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        subBar.setBackgroundColor(0xD80D0D12);
+
+        TextView tabBase = new TextView(this);
+        configureTogglePill(tabBase, es ? "Base, DLCs y Respaldo" : "Base, DLCs & Backups", mFilesSubTab == 0);
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tbLp.rightMargin = dp(6);
+        tabBase.setOnClickListener(v -> {
+            if (mFilesSubTab != 0) {
+                mFilesSubTab = 0;
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                selectTabInternal(TAB_FILES, false);
+            }
+        });
+        subBar.addView(tabBase, tbLp);
+
+        TextView tabMods = new TextView(this);
+        configureTogglePill(tabMods, es ? "Mods y Traducción" : "Mods & Patches", mFilesSubTab == 1);
+        tabMods.setOnClickListener(v -> {
+            if (mFilesSubTab != 1) {
+                mFilesSubTab = 1;
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                selectTabInternal(TAB_FILES, false);
+            }
+        });
+        subBar.addView(tabMods);
+
+        subBar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView btnWizard = makeAccentButton(es ? "Asistente 4 Pasos" : "4-Step Wizard");
+        btnWizard.setPadding(dp(12), dp(6), dp(12), dp(6));
+        btnWizard.setOnClickListener(v -> showSetupGuide(true));
+        subBar.addView(btnWizard);
+
+        frame.addView(subBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        frame.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        mContentContainer = new LinearLayout(this);
+        mContentContainer.setOrientation(LinearLayout.VERTICAL);
+        mContentContainer.setPadding(dp(16), dp(14), dp(16), dp(16));
+        scroll.addView(mContentContainer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        if (mFilesSubTab == 1) buildModsTab();
+        else buildFilesTab();
+
+        frame.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(frame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        return outer;
+    }
+
+    // ==================== TAB 5: INFO (SIDEBAR + DETAIL) ====================
+    private View buildInfoHubScene() {
+        final boolean es = isSpanishUi();
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setBackground(ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
+
+        String[] catNames = {
+            es ? "Resumen" : "Overview",
+            "Zero",
+            es ? "Actualizaciones" : "Updates",
+            es ? "Arquitectura" : "Architecture",
+            es ? "Cr\u00E9ditos" : "Credits",
+            es ? "Legal y Licencia" : "Legal & License"
+        };
+        if (mInfoCategory < 0 || mInfoCategory >= catNames.length) mInfoCategory = 0;
+
+        frame.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "INFORMACI\u00D3N" : "INFORMATION",
+                catNames[mInfoCategory].toUpperCase(Locale.ROOT) + "  \u00B7  v" + getAppVersion()),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout split = new LinearLayout(this);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+
+        // Left category rail (matching AJUSTES style & active accent)
+        ScrollView catScroll = new ScrollView(this);
+        catScroll.setVerticalScrollBarEnabled(false);
+        LinearLayout catList = new LinearLayout(this);
+        catList.setOrientation(LinearLayout.VERTICAL);
+        catList.setBackgroundColor(0xD80C0C10);
+
+        for (int i = 0; i < catNames.length; i++) {
+            final int ci = i;
+            boolean sel = (i == mInfoCategory);
+            TextView cb = new TextView(this);
+            cb.setText(catNames[i]);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            cb.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            cb.setSingleLine(true);
+            cb.setEllipsize(TextUtils.TruncateAt.END);
+            cb.setPadding(dp(12), dp(11), dp(10), dp(11));
+            cb.setTextColor(sel ? COL_INK : COL_TEXT);
+            cb.setBackground(sel
+                    ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, Color.TRANSPARENT, dp(3), 0)
+                    : ConsoleTheme.rippleSharp(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0));
+            cb.setOnClickListener(v -> {
+                if (mInfoCategory != ci) {
+                    mInfoCategory = ci;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_INFO, false);
+                }
+            });
+            catList.addView(cb, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            catList.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        }
+        catScroll.addView(catList, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        split.addView(catScroll, new LinearLayout.LayoutParams(dp(152), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        split.addView(ConsoleTheme.hairline(this, COL_BORDER), new LinearLayout.LayoutParams(
+                dp(1), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        // Right detail pane
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        mContentContainer = new LinearLayout(this);
+        mContentContainer.setOrientation(LinearLayout.VERTICAL);
+        mContentContainer.setPadding(dp(16), dp(14), dp(16), dp(16));
+        scroll.addView(mContentContainer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        split.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        populateInfoCategory();
+
+        mContentContainer.setAlpha(0f);
+        mContentContainer.animate().alpha(1f).setDuration(140L).start();
+
+        frame.addView(split, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        outer.addView(frame, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        return outer;
+    }
+
+    private void populateInfoCategory() {
+        if (mContentContainer == null) return;
+        mContentContainer.removeAllViews();
+        switch (mInfoCategory) {
+            case 0: buildInfoOverviewCategory(); break;
+            case 1: buildInfoZeroCategory(); break;
+            case 2: buildInfoUpdatesCategory(); break;
+            case 3: buildInfoArchitectureCategory(); break;
+            case 4: buildInfoCreditsCategory(); break;
+            case 5: buildInfoLegalCategory(); break;
+        }
+        applyLauncherFont(mContentContainer);
     }
 
     // ==================== QUICK GRAPHICS PRESETS ====================
@@ -1546,8 +3331,13 @@ public class LauncherActivity extends Activity {
 
     private void applyGraphicsPreset(String id, boolean fromHome) {
         if ("custom".equals(id)) {
-            if (fromHome) selectTab(1);
-            else refreshPresetBanner();
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+            if (fromHome) {
+                mSettingsCategory = 0;
+                selectTab(TAB_SETTINGS);
+            } else {
+                refreshPresetBanner();
+            }
             return;
         }
         GfxPreset target = null;
@@ -1581,7 +3371,8 @@ public class LauncherActivity extends Activity {
         mIni.setInMemory("RSX_SKIP_OCCLUSION", "1");
         mIni.save();
 
-        selectTab(mActiveTab);
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        refreshSettingsDetailPane(true);
     }
 
     private void refreshPresetBanner() {
@@ -1661,8 +3452,8 @@ public class LauncherActivity extends Activity {
         mContentContainer.addView(card);
     }
 
-    // ==================== TAB 1: GRAPHICS ====================
-    private void buildGraphicsTab() {
+    // ==================== AJUSTES CATEGORIES & MANDO LEFT ====================
+    private void buildGraphicsCoreCategory() {
         addSectionHeader(getString(R.string.gfx_sec_title), getString(R.string.gfx_sec_sub));
         addGraphicsPresetCard(false);
 
@@ -1716,12 +3507,6 @@ public class LauncherActivity extends Activity {
                 mIni.get("RSX_ANISO", "4"),
                 val -> { mIni.set("RSX_ANISO", val); refreshPresetBanner(); });
 
-        addChoiceRow(getString(R.string.gfx_fov_title), getString(R.string.gfx_fov_desc),
-                new String[] { getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
-                new String[] { "", "5", "10", "15", "20", "25", "30" },
-                mIni.get("DOD3_FOV", ""),
-                val -> mIni.set("DOD3_FOV", val));
-
         addChoiceRow(getString(R.string.gfx_shadows_title), getString(R.string.gfx_shadows_desc),
                 new String[] {
                     getString(R.string.opt_off),
@@ -1733,6 +3518,24 @@ public class LauncherActivity extends Activity {
                 new String[] { "off", "low", "", "high", "ultra" },
                 mIni.get("DOD3_SHADOWS", ""),
                 val -> { mIni.set("DOD3_SHADOWS", val); refreshPresetBanner(); });
+
+        addChoiceRow(getString(R.string.gfx_tex_qual_title), getString(R.string.gfx_tex_qual_desc),
+                new String[] { getString(R.string.opt_original), getString(R.string.gfx_tex_qual_med), getString(R.string.gfx_tex_qual_low) },
+                new String[] { "", "medium", "low" },
+                mIni.get("DOD3_TEX_QUALITY", "").toLowerCase(),
+                val -> { mIni.set("DOD3_TEX_QUALITY", val); refreshPresetBanner(); });
+    }
+
+    private void buildGraphicsSceneCategory() {
+        boolean es = isSpanishUi();
+        addSectionHeader(es ? "Escena, Efectos y RAM" : "Scene, Effects & RAM",
+                es ? "Ajusta cámara, distancia de dibujado, efectos y límites de memoria." : "Tune camera FOV, draw distance, FX, and memory limits.");
+
+        addChoiceRow(getString(R.string.gfx_fov_title), getString(R.string.gfx_fov_desc),
+                new String[] { getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
+                new String[] { "", "5", "10", "15", "20", "25", "30" },
+                mIni.get("DOD3_FOV", ""),
+                val -> mIni.set("DOD3_FOV", val));
 
         addChoiceRow(getString(R.string.gfx_draw_title), getString(R.string.gfx_draw_desc),
                 new String[] { "0.5x", "0.7x", getString(R.string.opt_original), "2x", "3x", "5x", "10x" },
@@ -1784,12 +3587,6 @@ public class LauncherActivity extends Activity {
                 mIni.getBool("DOD3_LOW_QUALITY", false),
                 on -> { mIni.set("DOD3_LOW_QUALITY", on ? "1" : ""); refreshPresetBanner(); });
 
-        addChoiceRow(getString(R.string.gfx_tex_qual_title), getString(R.string.gfx_tex_qual_desc),
-                new String[] { getString(R.string.opt_original), getString(R.string.gfx_tex_qual_med), getString(R.string.gfx_tex_qual_low) },
-                new String[] { "", "medium", "low" },
-                mIni.get("DOD3_TEX_QUALITY", "").toLowerCase(),
-                val -> { mIni.set("DOD3_TEX_QUALITY", val); refreshPresetBanner(); });
-
         addSwitchRow(getString(R.string.gfx_low_ram_title), getString(R.string.gfx_low_ram_desc),
                 mIni.getBool("DOD3_LOW_RAM", false),
                 on -> { mIni.set("DOD3_LOW_RAM", on ? "1" : ""); refreshPresetBanner(); });
@@ -1799,7 +3596,9 @@ public class LauncherActivity extends Activity {
                 new String[] { "", "border", "0" },
                 mIni.get("DOD3_SCREEN_BLOOD", ""),
                 val -> mIni.set("DOD3_SCREEN_BLOOD", val));
+    }
 
+    private void buildPerfHudCategory() {
         addSectionHeader(getString(R.string.perf_sec_title), getString(R.string.perf_sec_sub));
 
         addSwitchRow(getString(R.string.perf_show_title),
@@ -1903,7 +3702,10 @@ public class LauncherActivity extends Activity {
             cb.setButtonTintList(ColorStateList.valueOf(COL_ACCENT2));
         }
         cb.setChecked(mPrefs.getBoolean(prefKey, true));
-        cb.setOnCheckedChangeListener((b, c) -> mPrefs.edit().putBoolean(prefKey, c).apply());
+        cb.setOnCheckedChangeListener((b, c) -> {
+            UiSfxPlayer.play(this, c ? UiSfxPlayer.Sfx.TOGGLE_ON : UiSfxPlayer.Sfx.TOGGLE_OFF);
+            mPrefs.edit().putBoolean(prefKey, c).apply();
+        });
         return cb;
     }
 
@@ -1917,47 +3719,263 @@ public class LauncherActivity extends Activity {
     }
 
     private String resolveControllerPreviewStyle() {
-        String tpl = mPrefs.getString("pad_template", "actions");
-        if (tpl.equals("actions") || tpl.equals("ps3") || tpl.equals("ps4") || tpl.equals("ps5")
-                || tpl.equals("xbox") || tpl.equals("switch")) {
-            return tpl;
-        }
-        String prompts = mIni.get("DOD3_PROMPTS", "").trim().toLowerCase();
-        if (prompts.equals("actions") || prompts.equals("ps3") || prompts.equals("ps4")
-                || prompts.equals("ps5") || prompts.equals("xbox") || prompts.equals("switch")) {
-            return prompts;
-        }
-        return detectConnectedPadFamily();
+        return ConsoleTheme.resolveEffectiveStyle(this, mIni, !listConnectedControllers().isEmpty());
     }
 
     private void updateControllerPreview() {
-        if (mCtrlPreview == null) return;
+        updateAdaptiveChrome();
         String style = resolveControllerPreviewStyle();
-        mCtrlPreview.setStyle(style);
+        if (mCtrlPreview != null) {
+            mCtrlPreview.setStyle(style);
+        }
         if (mCtrlPreviewTitle != null) {
             mCtrlPreviewTitle.setText(getString(R.string.sys_preview_title,
                     ControllerPreviewView.friendlyStyleName(this, style)));
         }
+        rebuildControllerFreeCamStrip(style);
     }
 
-    private void buildSystemTab() {
-        addSectionHeader(getString(R.string.sys_sec_title), getString(R.string.sys_sec_sub));
+    private void rebuildControllerFreeCamStrip(String style) {
+        if (mCtrlFreeCamRow == null) return;
+        mCtrlFreeCamRow.removeAllViews();
+        String[][] pairs = ConsoleTheme.formatFreeCamLegendPairs(style, isSpanishUi());
+        for (int i = 0; i < pairs.length; i++) {
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dp(6), dp(3), dp(6), dp(3));
+            chip.setBackground(ConsoleTheme.sharpRect(0xD01E1E28, COL_BORDER, dp(1), 0));
 
-        addChoiceRow(getString(R.string.sys_app_lang_title), getString(R.string.sys_app_lang_desc),
-                new String[] {
-                    getString(R.string.sys_app_lang_auto),
-                    getString(R.string.sys_app_lang_en),
-                    getString(R.string.sys_app_lang_es)
-                },
-                new String[] { LocaleHelper.LANG_AUTO, LocaleHelper.LANG_EN, LocaleHelper.LANG_ES },
-                LocaleHelper.getSavedLanguage(this),
-                val -> {
-                    if (!val.equals(LocaleHelper.getSavedLanguage(this))) {
-                        LocaleHelper.setSavedLanguage(this, val);
-                        recreate();
-                    }
+            TextView kTv = new TextView(this);
+            kTv.setText(pairs[i][0]);
+            kTv.setTextColor(COL_INK);
+            kTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            kTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            kTv.setPadding(dp(4), dp(1), dp(4), dp(1));
+            kTv.setBackgroundColor(COL_IVORY);
+            LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            kLp.rightMargin = dp(5);
+            chip.addView(kTv, kLp);
+
+            TextView vTv = new TextView(this);
+            vTv.setText(pairs[i][1]);
+            vTv.setTextColor(COL_TEXT);
+            vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+            vTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            chip.addView(vTv);
+
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i < pairs.length - 1) cLp.rightMargin = dp(5);
+            mCtrlFreeCamRow.addView(chip, cLp);
+        }
+    }
+
+    private void showGamepadRemapDialog() {
+        final boolean es = isSpanishUi();
+        final String effStyle = resolveControllerPreviewStyle();
+        final String labelStyle = "actions".equals(effStyle) ? "xbox" : effStyle;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.topAccentRect(COL_SIDEBAR, COL_ACCENT2, COL_BORDER, dp(3), dp(1)));
+
+        box.addView(ConsoleTheme.buildIvoryHeader(this, mTheme,
+                es ? "PERSONALIZAR BOTONES DEL MANDO" : "REMAP CONTROLLER BUTTONS",
+                ControllerPreviewView.friendlyStyleName(this, labelStyle).toUpperCase(Locale.ROOT)),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView sub = new TextView(this);
+        sub.setText(es
+                ? "Toca cualquier acción para asignarle otro botón físico (puedes pulsar el botón real en tu mando o elegirlo en pantalla)."
+                : "Tap any action to assign a different physical button (press the real button on your controller or pick it on screen).");
+        sub.setTextColor(COL_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        sub.setPadding(dp(14), dp(10), dp(14), dp(8));
+        box.addView(sub);
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(14), dp(4), dp(14), dp(10));
+        sv.addView(list, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        box.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.min(dp(230), Math.round(getResources().getDisplayMetrics().heightPixels * 0.48f))));
+
+        final Runnable[] rebuildRows = new Runnable[1];
+        rebuildRows[0] = () -> {
+            list.removeAllViews();
+            for (final GamepadRemapper.ActionSlot slot : GamepadRemapper.SLOTS) {
+                int phys = GamepadRemapper.getPhysicalForAction(this, slot.gameKeyCode);
+                boolean custom = (phys != slot.gameKeyCode);
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(10), dp(7), dp(10), dp(7));
+                row.setBackground(ConsoleTheme.rippleSharp(
+                        custom ? 0xD820161C : 0xB814141C,
+                        custom ? COL_ACCENT2 : COL_BORDER, dp(1), 0));
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rLp.bottomMargin = dp(5);
+
+                LinearLayout left = new LinearLayout(this);
+                left.setOrientation(LinearLayout.VERTICAL);
+                TextView aTv = new TextView(this);
+                aTv.setText(es ? slot.labelEs : slot.labelEn);
+                aTv.setTextColor(COL_TEXT);
+                aTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                aTv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                left.addView(aTv);
+
+                TextView defTv = new TextView(this);
+                defTv.setText((es ? "Por defecto: " : "Default: ") + GamepadRemapper.keyLabel(slot.gameKeyCode, labelStyle));
+                defTv.setTextColor(COL_MUTED);
+                defTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                left.addView(defTv);
+                row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView keyPill = new TextView(this);
+                keyPill.setText(GamepadRemapper.keyLabel(phys, labelStyle));
+                keyPill.setTextColor(custom ? COL_INK : COL_TEXT);
+                keyPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                keyPill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                keyPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+                keyPill.setBackground(custom
+                        ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(2), dp(1))
+                        : ConsoleTheme.sharpRect(0xD022222C, COL_BORDER, dp(1), 0));
+                row.addView(keyPill);
+
+                row.setOnClickListener(v -> {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    showGamepadCaptureDialog(slot, labelStyle, () -> {
+                        rebuildRows[0].run();
+                        updateControllerPreview();
+                    });
                 });
+                list.addView(row, rLp);
+            }
+            applyLauncherFont(list);
+        };
+        rebuildRows[0].run();
 
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        footer.setPadding(dp(14), dp(8), dp(14), dp(12));
+
+        TextView btnReset = makeActionButton(es ? "Restablecer" : "Reset All");
+        ((LinearLayout.LayoutParams) btnReset.getLayoutParams()).rightMargin = dp(8);
+        btnReset.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            GamepadRemapper.resetAll(this);
+            rebuildRows[0].run();
+            updateControllerPreview();
+        });
+        footer.addView(btnReset);
+
+        TextView btnDone = makeAccentButton(es ? "Listo" : "Done");
+        footer.addView(btnDone);
+        box.addView(footer);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        btnDone.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            dlg.dismiss();
+        });
+        applyLauncherFont(box);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            dlg.getWindow().setLayout(Math.min(dp(560), (int) (dm.widthPixels * 0.90f)),
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private void showGamepadCaptureDialog(final GamepadRemapper.ActionSlot slot, final String labelStyle, final Runnable onPicked) {
+        final boolean es = isSpanishUi();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(14), dp(16), dp(12));
+        box.setBackground(ConsoleTheme.topAccentRect(COL_SIDEBAR, COL_ACCENT2, COL_BORDER, dp(3), dp(1)));
+
+        TextView title = new TextView(this);
+        title.setText(es ? slot.labelEs : slot.labelEn);
+        title.setTextColor(COL_TEXT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        box.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText(es
+                ? "Pulsa ahora un botón en tu mando físico (Xbox / PS / Switch) o elige un botón debajo:"
+                : "Press any button on your connected controller now, or tap a button below:");
+        hint.setTextColor(COL_MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hint.setPadding(0, dp(4), 0, dp(10));
+        box.addView(hint);
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        int curPhys = GamepadRemapper.getPhysicalForAction(this, slot.gameKeyCode);
+        for (int r = 0; r < GamepadRemapper.ASSIGNABLE_KEYS.length; r += 4) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(6);
+            for (int c = 0; c < 4 && (r + c) < GamepadRemapper.ASSIGNABLE_KEYS.length; c++) {
+                final int kc = GamepadRemapper.ASSIGNABLE_KEYS[r + c];
+                TextView btn = new TextView(this);
+                configureTogglePill(btn, GamepadRemapper.keyLabel(kc, labelStyle), kc == curPhys);
+                btn.setOnClickListener(v -> {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                    GamepadRemapper.assignPhysicalToAction(this, slot.gameKeyCode, kc);
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    onPicked.run();
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (c < 3) blp.rightMargin = dp(6);
+                row.addView(btn, blp);
+            }
+            grid.addView(row, rlp);
+        }
+        box.addView(grid);
+
+        TextView cancel = makeActionButton(getString(R.string.btn_cancel));
+        ((LinearLayout.LayoutParams) cancel.getLayoutParams()).topMargin = dp(6);
+        cancel.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+        box.addView(cancel);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        dlgRef[0] = dlg;
+        dlg.setOnKeyListener((d, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && GamepadRemapper.isSupportedButtonKey(keyCode)) {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                GamepadRemapper.assignPhysicalToAction(this, slot.gameKeyCode, keyCode);
+                dlg.dismiss();
+                onPicked.run();
+                return true;
+            }
+            return false;
+        });
+        applyLauncherFont(box);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+    }
+
+    private void buildControllerLeftControls() {
         // Connected hardware controllers card
         LinearLayout hwCard = makeRowCard();
         TextView hwTitle = new TextView(this);
@@ -1990,24 +4008,6 @@ public class LauncherActivity extends Activity {
                 new String[] { "actions", "auto", "ps3", "ps4", "ps5", "xbox", "switch" },
                 mPrefs.getString("pad_template", "actions"),
                 val -> { mPrefs.edit().putString("pad_template", val).apply(); updateControllerPreview(); });
-
-        // Visual controller template & button mapping preview card
-        LinearLayout prevCard = makeRowCard();
-        String initialStyle = resolveControllerPreviewStyle();
-        mCtrlPreviewTitle = new TextView(this);
-        mCtrlPreviewTitle.setText(getString(R.string.sys_preview_title,
-                ControllerPreviewView.friendlyStyleName(this, initialStyle)));
-        mCtrlPreviewTitle.setTextColor(COL_TEXT);
-        mCtrlPreviewTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        mCtrlPreviewTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        mCtrlPreviewTitle.setPadding(0, 0, 0, dp(6));
-        prevCard.addView(mCtrlPreviewTitle);
-
-        mCtrlPreview = new ControllerPreviewView(this);
-        mCtrlPreview.setStyle(initialStyle);
-        prevCard.addView(mCtrlPreview, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)));
-        mContentContainer.addView(prevCard);
 
         addSwitchRow(getString(R.string.sys_pad_vis_title), getString(R.string.sys_pad_vis_desc),
                 mPrefs.getBoolean("pad_visible", true),
@@ -2053,8 +4053,9 @@ public class LauncherActivity extends Activity {
         custDesc.setPadding(0, dp(2), 0, dp(8));
         customizeCard.addView(custDesc);
 
-        TextView btnCustomize = makeActionButton(getString(R.string.sys_pad_customize_btn));
+        TextView btnCustomize = makeAccentButton(getString(R.string.sys_pad_customize_btn));
         btnCustomize.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             Intent ed = new Intent(this, PadLayoutEditorActivity.class);
             ed.putExtra("pad_template", mPrefs.getString("pad_template", "actions"));
             ed.putExtra("pad_opacity", mPrefs.getInt("pad_opacity", 75));
@@ -2062,6 +4063,237 @@ public class LauncherActivity extends Activity {
         });
         customizeCard.addView(btnCustomize);
         mContentContainer.addView(customizeCard);
+
+        boolean es = isSpanishUi();
+        LinearLayout remapCard = makeRowCard();
+        TextView rmTitle = new TextView(this);
+        rmTitle.setText(es ? "Botones del mando físico" : "Physical Gamepad Mapping");
+        rmTitle.setTextColor(COL_TEXT);
+        rmTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        rmTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        remapCard.addView(rmTitle);
+
+        TextView rmDesc = new TextView(this);
+        rmDesc.setText(es
+                ? "Reasigna saltar, ataques, esquivar, fijar blanco, armas o pausa a cualquier botón de tu mando."
+                : "Remap jump, attacks, dodge, lock-on, weapons, or pause to any button on your controller.");
+        rmDesc.setTextColor(COL_MUTED);
+        rmDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        rmDesc.setPadding(0, dp(2), 0, dp(8));
+        remapCard.addView(rmDesc);
+
+        TextView btnRemap = makeAccentButton(es ? "Personalizar botones del mando" : "Customize Gamepad Buttons");
+        btnRemap.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            showGamepadRemapDialog();
+        });
+        remapCard.addView(btnRemap);
+        mContentContainer.addView(remapCard);
+    }
+
+    private String getActiveAppIconId() {
+        try {
+            PackageManager pm = getPackageManager();
+            int state = pm.getComponentEnabledSetting(new ComponentName(
+                    getPackageName(), "com.pdg3android.xgowther2102.LauncherIconStory"));
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+                return ConsoleTheme.ICON_STORY;
+            }
+            int logoState = pm.getComponentEnabledSetting(new ComponentName(
+                    getPackageName(), "com.pdg3android.xgowther2102.LauncherIconLogo"));
+            if (logoState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    || logoState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
+                return ConsoleTheme.ICON_LOGO;
+            }
+        } catch (Throwable ignored) {}
+        return mPrefs != null
+                ? mPrefs.getString(ConsoleTheme.PREF_APP_ICON, ConsoleTheme.ICON_LOGO)
+                : ConsoleTheme.ICON_LOGO;
+    }
+
+    private void applyAppIconAndRestart(String iconId) {
+        if (iconId == null || iconId.equals(getActiveAppIconId())) return;
+        boolean es = isSpanishUi();
+        if (mPrefs != null) {
+            mPrefs.edit().putString(ConsoleTheme.PREF_APP_ICON, iconId).commit();
+        }
+        PackageManager pm;
+        ComponentName target;
+        ComponentName other;
+        try {
+            pm = getPackageManager();
+            String pkg = getPackageName();
+            ComponentName logoAlias = new ComponentName(
+                    pkg, "com.pdg3android.xgowther2102.LauncherIconLogo");
+            ComponentName storyAlias = new ComponentName(
+                    pkg, "com.pdg3android.xgowther2102.LauncherIconStory");
+            target = ConsoleTheme.ICON_STORY.equals(iconId) ? storyAlias : logoAlias;
+            other = ConsoleTheme.ICON_STORY.equals(iconId) ? logoAlias : storyAlias;
+
+            pm.setComponentEnabledSetting(target,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
+        } catch (Throwable t) {
+            Toast.makeText(this,
+                    (es ? "No se pudo cambiar el icono: " : "Could not switch app icon: ") + t.getMessage(),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        Toast.makeText(this,
+                es ? "Aplicando icono y reiniciando launcher..." : "Applying icon and restarting launcher...",
+                Toast.LENGTH_SHORT).show();
+        mKeepBgmOnRecreate = true;
+        Intent restart = Intent.makeMainActivity(target);
+        restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        startActivity(restart);
+        finishAndRemoveTask();
+        overridePendingTransition(0, 0);
+
+        try {
+            pm.setComponentEnabledSetting(other,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
+        } catch (Throwable ignored) {}
+    }
+
+    private void buildSystemAndThemeCategory() {
+        boolean es = isSpanishUi();
+        addSectionHeader(es ? "Sistema, Tema y Sonido" : "System, Theme & Audio",
+                es ? "Idioma, paleta visual de la interfaz, sonidos y caché." : "Language, UI color palette, sound effects, and cache.");
+
+        addChoiceRow(es ? "Paleta Visual" : "UI Palette",
+                es ? "Cambia el tema de color del launcher y menús internos." : "Switch launcher and in-game menu color theme.",
+                new String[] {
+                    es ? "Carmesí Zero" : "Zero Crimson",
+                    es ? "Libro de Ramas" : "Sepia Tome",
+                    es ? "Monocromo" : "Monochrome"
+                },
+                new String[] { ConsoleTheme.PALETTE_CRIMSON, ConsoleTheme.PALETTE_SEPIA, ConsoleTheme.PALETTE_MONO },
+                ConsoleTheme.getSavedPaletteId(this),
+                val -> {
+                    if (!val.equals(ConsoleTheme.getSavedPaletteId(this))) {
+                        ConsoleTheme.setSavedPaletteId(this, val);
+                        recreateKeepingBgm();
+                    }
+                });
+
+        addChoiceRow(es ? "Tipograf\u00EDa del Launcher" : "Launcher Font",
+                es ? "Fuerza la fuente cl\u00E1sica del launcher o elige un estilo alternativo (ignora fuentes personalizadas del sistema salvo en modo Sistema)."
+                   : "Force the classic launcher typeface or pick an alternate style (bypasses system font overlays unless System is selected).",
+                new String[] {
+                    "Drakengard Serif",
+                    es ? "Mixta (Serif + Sans)" : "Mixed (Serif + Sans)",
+                    es ? "Moderna (Roboto)" : "Modern (Roboto)",
+                    es ? "Sistema" : "System"
+                },
+                new String[] {
+                    ConsoleTheme.FONT_SERIF,
+                    ConsoleTheme.FONT_MIXED,
+                    ConsoleTheme.FONT_SANS,
+                    ConsoleTheme.FONT_SYSTEM
+                },
+                ConsoleTheme.getSavedFontStyle(this),
+                val -> {
+                    if (!val.equals(ConsoleTheme.getSavedFontStyle(this))) {
+                        ConsoleTheme.setSavedFontStyle(this, val);
+                        recreateKeepingBgm();
+                    }
+                });
+
+        addChoiceRow(es ? "Icono de la App" : "App Icon",
+                es ? "Elige el icono de PDG3Android en tu pantalla de inicio. Al cambiarlo, el launcher se reinicia para aplicarlo."
+                   : "Choose the PDG3Android home screen icon. Switching restarts the launcher to apply it.",
+                new String[] {
+                    "Logo PDG3Android",
+                    "Zero y Mikhail"
+                },
+                new String[] { ConsoleTheme.ICON_LOGO, ConsoleTheme.ICON_STORY },
+                getActiveAppIconId(),
+                this::applyAppIconAndRestart);
+
+        addSwitchRow(es ? "Sonidos de Interfaz" : "UI Sound Effects",
+                es ? "Tonos cortos de interfaz al mover pestañas, mosaicos o alternar ajustes."
+                   : "Short UI feedback tones when navigating tabs, tiles, or toggles.",
+                UiSfxPlayer.isEnabled(this),
+                on -> {
+                    UiSfxPlayer.setEnabled(this, on);
+                    if (on) UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                });
+
+        addChoiceRow(es ? "Música del Menú" : "Menu Music",
+                es ? "Pista coral oscura original en loop continuo, con entrada/salida suave o apagada."
+                   : "Original dark choral launcher track: seamless loop, breathing fade in/out, or off.",
+                new String[] {
+                    es ? "Loop continuo" : "Seamless Loop",
+                    es ? "Fade in/out" : "Fade In/Out",
+                    es ? "Desactivada" : "Off"
+                },
+                new String[] {
+                    ConsoleTheme.BGM_MODE_LOOP,
+                    ConsoleTheme.BGM_MODE_FADE,
+                    ConsoleTheme.BGM_MODE_OFF
+                },
+                MenuBgmPlayer.getMode(this),
+                val -> MenuBgmPlayer.setMode(this, val));
+
+        int curBgmVol = MenuBgmPlayer.getVolumePercent(this);
+        LinearLayout bgmVolCard = makeRowCard();
+        TextView bgmVolLbl = new TextView(this);
+        bgmVolLbl.setText(es
+                ? ("Volumen de Música: " + curBgmVol + "%")
+                : ("Menu Music Volume: " + curBgmVol + "%"));
+        bgmVolLbl.setTextColor(COL_TEXT);
+        bgmVolLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        bgmVolLbl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        bgmVolCard.addView(bgmVolLbl);
+
+        SeekBar bgmVolBar = new SeekBar(this);
+        bgmVolBar.setMax(100);
+        bgmVolBar.setProgress(curBgmVol);
+        styleMaterialSeekBar(bgmVolBar);
+        bgmVolBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean u) {
+                int v = Math.max(0, Math.min(100, p));
+                bgmVolLbl.setText(es
+                        ? ("Volumen de Música: " + v + "%")
+                        : ("Menu Music Volume: " + v + "%"));
+                if (u) MenuBgmPlayer.setVolumePercent(LauncherActivity.this, v);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {
+                MenuBgmPlayer.setVolumePercent(LauncherActivity.this, s.getProgress());
+            }
+        });
+        bgmVolCard.addView(bgmVolBar);
+        mContentContainer.addView(bgmVolCard);
+
+        LinearLayout testSfxCard = makeRowCard();
+        testSfxCard.setOrientation(LinearLayout.HORIZONTAL);
+        testSfxCard.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tsLbl = new TextView(this);
+        tsLbl.setText(es ? "Prueba rápida de audio de interfaz (canal Multimedia/Juego)"
+                         : "Quick UI audio check (Media/Game audio stream)");
+        tsLbl.setTextColor(COL_MUTED);
+        tsLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        testSfxCard.addView(tsLbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnTestSfx = makeActionButton(es ? "Probar sonido" : "Test Sound");
+        btnTestSfx.setOnClickListener(v -> UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE));
+        testSfxCard.addView(btnTestSfx);
+        mContentContainer.addView(testSfxCard);
+
+        addChoiceRow(getString(R.string.sys_app_lang_title), getString(R.string.sys_app_lang_desc),
+                new String[] {
+                    getString(R.string.sys_app_lang_auto),
+                    getString(R.string.sys_app_lang_en),
+                    getString(R.string.sys_app_lang_es)
+                },
+                new String[] { LocaleHelper.LANG_AUTO, LocaleHelper.LANG_EN, LocaleHelper.LANG_ES },
+                LocaleHelper.getSavedLanguage(this),
+                val -> {
+                    if (!val.equals(LocaleHelper.getSavedLanguage(this))) {
+                        LocaleHelper.setSavedLanguage(this, val);
+                        recreateKeepingBgm();
+                    }
+                });
 
         addChoiceRow(getString(R.string.sys_cam_title), getString(R.string.sys_cam_desc),
                 new String[] { getString(R.string.sys_cam_console), getString(R.string.opt_original) },
@@ -2111,9 +4343,26 @@ public class LauncherActivity extends Activity {
         cacheCard.addView(d);
 
         TextView btnClear = makeActionButton(getString(R.string.sys_cache_btn));
-        btnClear.setOnClickListener(v -> clearAllShaderCaches());
+        btnClear.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            clearAllShaderCaches();
+        });
         cacheCard.addView(btnClear);
         mContentContainer.addView(cacheCard);
+
+        LinearLayout quickCard = makeRowCard();
+        quickCard.setOrientation(LinearLayout.HORIZONTAL);
+        quickCard.setGravity(Gravity.CENTER_VERTICAL);
+        TextView qLbl = new TextView(this);
+        qLbl.setText(es ? "Revisar novedades y ajustes rápidos de esta versión"
+                        : "Revisit what's new & quick setup for this version");
+        qLbl.setTextColor(COL_MUTED);
+        qLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        quickCard.addView(qLbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnQuick = makeActionButton(es ? "Ajustes rápidos" : "Quick Setup");
+        btnQuick.setOnClickListener(v -> showQuickNewVersionOverlay(true));
+        quickCard.addView(btnQuick);
+        mContentContainer.addView(quickCard);
     }
 
     // ==================== TAB 2: MODS (OPTIONAL) ====================
@@ -2145,7 +4394,10 @@ public class LauncherActivity extends Activity {
         topCard.addView(topLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnAddMod = makeAccentButton(getString(R.string.mods_btn_install));
-        btnAddMod.setOnClickListener(v -> openFilePicker(REQ_PICK_MOD));
+        btnAddMod.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openFilePicker(REQ_PICK_MOD);
+        });
         topCard.addView(btnAddMod);
         mContentContainer.addView(topCard);
 
@@ -2207,6 +4459,7 @@ public class LauncherActivity extends Activity {
         pOnLp.rightMargin = dp(8);
 
         bOff.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_OFF);
             m.enabled = false;
             setModEnabled(m.file, false);
             stylePill(bOff, true);
@@ -2214,6 +4467,7 @@ public class LauncherActivity extends Activity {
             refreshStatusChips();
         });
         bOn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_ON);
             m.enabled = true;
             setModEnabled(m.file, true);
             stylePill(bOff, false);
@@ -2230,7 +4484,10 @@ public class LauncherActivity extends Activity {
         bDel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         bDel.setPadding(dp(10), dp(6), dp(10), dp(6));
         bDel.setBackground(makeRounded(Color.argb(120, 75, 25, 30), dp(7), Color.argb(110, 229, 57, 65)));
-        bDel.setOnClickListener(v -> confirmDeleteMod(m));
+        bDel.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+            confirmDeleteMod(m);
+        });
         actions.addView(bDel);
 
         card.addView(actions);
@@ -2247,7 +4504,8 @@ public class LauncherActivity extends Activity {
                     if (m.file.delete()) {
                         syncSpanishMenuLanguage();
                         refreshStatusChips();
-                        selectTab(3);
+                        mFilesSubTab = 1;
+                        selectTabInternal(TAB_FILES, false);
                         Toast.makeText(this, getString(R.string.mods_del_ok), Toast.LENGTH_SHORT).show();
                     } else {
                         Toast.makeText(this, getString(R.string.mods_del_fail, m.file.getName()), Toast.LENGTH_SHORT).show();
@@ -2326,7 +4584,10 @@ public class LauncherActivity extends Activity {
         reqHdr.addView(reqLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnAddBase = makeAccentButton(getString(R.string.files_btn_add_base));
-        btnAddBase.setOnClickListener(v -> openFilePicker(REQ_PICK_BASE));
+        btnAddBase.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openFilePicker(REQ_PICK_BASE);
+        });
         reqHdr.addView(btnAddBase);
         reqCard.addView(reqHdr);
 
@@ -2373,7 +4634,10 @@ public class LauncherActivity extends Activity {
         dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnAddDlc = makeActionButton(getString(R.string.files_btn_add_dlc));
-        btnAddDlc.setOnClickListener(v -> openFilePicker(REQ_PICK_DLC));
+        btnAddDlc.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openFilePicker(REQ_PICK_DLC);
+        });
         dlcHdr.addView(btnAddDlc);
         dlcCard.addView(dlcHdr);
 
@@ -2419,6 +4683,7 @@ public class LauncherActivity extends Activity {
         TextView btnViewCrash = makeActionButton(getString(R.string.files_btn_view_crash));
         ((LinearLayout.LayoutParams) btnViewCrash.getLayoutParams()).rightMargin = dp(8);
         btnViewCrash.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             String rep = CrashReporter.readLatestReport(this);
             if (rep == null || rep.trim().isEmpty()) {
                 Toast.makeText(this, getString(R.string.files_toast_no_crash), Toast.LENGTH_SHORT).show();
@@ -2430,6 +4695,7 @@ public class LauncherActivity extends Activity {
 
         TextView btnSaveDiag = makeAccentButton(getString(R.string.files_btn_save_diag));
         btnSaveDiag.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             Toast.makeText(this, getString(R.string.files_toast_collecting), Toast.LENGTH_SHORT).show();
             mBgExec.execute(() -> {
                 String snap = CrashReporter.buildDiagnosticSnapshot(this, mBaseDir);
@@ -2469,11 +4735,17 @@ public class LauncherActivity extends Activity {
         saveBtns.setOrientation(LinearLayout.HORIZONTAL);
         TextView btnExportSaves = makeAccentButton(getString(R.string.files_btn_export_saves));
         ((LinearLayout.LayoutParams) btnExportSaves.getLayoutParams()).rightMargin = dp(8);
-        btnExportSaves.setOnClickListener(v -> openSaveExportPicker());
+        btnExportSaves.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openSaveExportPicker();
+        });
         saveBtns.addView(btnExportSaves);
 
         TextView btnImportSaves = makeActionButton(getString(R.string.files_btn_import_saves));
-        btnImportSaves.setOnClickListener(v -> openSaveImportPicker());
+        btnImportSaves.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openSaveImportPicker();
+        });
         saveBtns.addView(btnImportSaves);
         savesCard.addView(saveBtns);
         mContentContainer.addView(savesCard);
@@ -2498,7 +4770,10 @@ public class LauncherActivity extends Activity {
         trpCard.addView(td);
 
         TextView btnTrophies = makeActionButton(getString(R.string.files_btn_trophies));
-        btnTrophies.setOnClickListener(v -> showTrophiesDialog(tp));
+        btnTrophies.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            showTrophiesDialog(tp);
+        });
         trpCard.addView(btnTrophies);
         mContentContainer.addView(trpCard);
     }
@@ -2521,7 +4796,10 @@ public class LauncherActivity extends Activity {
         permCard.addView(pd);
 
         TextView btnPerm = makeActionButton(getString(R.string.btn_request_perm));
-        btnPerm.setOnClickListener(v -> requestStoragePermission());
+        btnPerm.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            requestStoragePermission();
+        });
         permCard.addView(btnPerm);
         mContentContainer.addView(permCard);
         return false;
@@ -2665,11 +4943,17 @@ public class LauncherActivity extends Activity {
 
         TextView btnInstall = makeAccentButton(getString(R.string.drv_btn_install));
         ((LinearLayout.LayoutParams) btnInstall.getLayoutParams()).rightMargin = dp(8);
-        btnInstall.setOnClickListener(v -> openDriverZipPicker());
+        btnInstall.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openDriverZipPicker();
+        });
         btnRow.addView(btnInstall);
 
         TextView btnClear = makeActionButton(getString(R.string.drv_btn_clear_cache));
-        btnClear.setOnClickListener(v -> clearAllShaderCaches());
+        btnClear.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            clearAllShaderCaches();
+        });
         btnRow.addView(btnClear);
 
         hwCard.addView(btnRow);
@@ -2716,21 +5000,14 @@ public class LauncherActivity extends Activity {
             final int fi = i;
             boolean sel = (mDriverRepoFilter == fi);
             TextView pill = new TextView(this);
-            pill.setText(fLabels[i]);
-            pill.setTextColor(sel ? Color.WHITE : COL_MUTED);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            pill.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            pill.setPadding(dp(11), dp(6), dp(11), dp(6));
-            pill.setBackground(makeRounded(
-                    sel ? COL_ACCENT : Color.argb(180, 32, 32, 46),
-                    dp(8),
-                    sel ? COL_ACCENT2 : COL_BORDER));
+            configureTogglePill(pill, fLabels[i], sel);
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             plp.rightMargin = dp(6);
             pill.setOnClickListener(v -> {
                 mDriverRepoFilter = fi;
-                selectTab(mActiveTab);
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                refreshSettingsDetailPane(true);
             });
             filterRow.addView(pill, plp);
         }
@@ -2800,7 +5077,10 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(8);
         card.setLayoutParams(lp);
-        card.setOnClickListener(v -> openRepoReleasesDialog(repo));
+        card.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openRepoReleasesDialog(repo);
+        });
 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
@@ -2850,7 +5130,10 @@ public class LauncherActivity extends Activity {
 
         TextView btnBrowse = makeActionButton(getString(R.string.drv_repo_btn_browse));
         ((LinearLayout.LayoutParams) btnBrowse.getLayoutParams()).leftMargin = dp(10);
-        btnBrowse.setOnClickListener(v -> openRepoReleasesDialog(repo));
+        btnBrowse.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openRepoReleasesDialog(repo);
+        });
         card.addView(btnBrowse);
 
         mContentContainer.addView(card);
@@ -2959,9 +5242,11 @@ public class LauncherActivity extends Activity {
                     ((LinearLayout.LayoutParams) btnDl.getLayoutParams()).leftMargin = dp(8);
                     btnDl.setOnClickListener(v -> {
                         if (SaveBackupHelper.isGameProcessRunning(this)) {
+                            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
                             Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
                             return;
                         }
+                        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
                         btnDl.setEnabled(false);
                         statusTv.setVisibility(View.VISIBLE);
                         statusTv.setTextColor(COL_TEXT);
@@ -3025,7 +5310,8 @@ public class LauncherActivity extends Activity {
     private void handleDriverImportResult(DriverManager.ImportResult res) {
         if (res != null && res.ok && res.driver != null) {
             mPrefs.edit().putString(DriverManager.PREF_DRIVER_ID, res.driver.id).apply();
-            selectTab(mActiveTab);
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            refreshSettingsDetailPane(true);
             Toast.makeText(this, getString(R.string.drv_install_ok, res.driver.name), Toast.LENGTH_LONG).show();
         } else if (res != null && "api".equals(res.errorKey)) {
             Toast.makeText(this, getString(R.string.drv_err_api, res.requiredApi), Toast.LENGTH_LONG).show();
@@ -3046,10 +5332,9 @@ public class LauncherActivity extends Activity {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(14), dp(10), dp(14), dp(10));
-        card.setBackground(makeRounded(
-                active ? Color.argb(175, 52, 24, 30) : COL_CARD,
-                dp(10),
-                active ? Color.argb(210, 229, 57, 65) : COL_BORDER));
+        card.setBackground(active
+                ? ConsoleTheme.topAccentRect(0xDC22141B, COL_ACCENT2, COL_ACCENT2, dp(2), dp(1))
+                : ConsoleTheme.sharpRect(COL_CARD, COL_BORDER, dp(1), 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(8);
@@ -3106,7 +5391,10 @@ public class LauncherActivity extends Activity {
         if (removable != null) {
             TextView btnDel = makeActionButton(getString(R.string.drv_btn_delete));
             ((LinearLayout.LayoutParams) btnDel.getLayoutParams()).leftMargin = dp(10);
-            btnDel.setOnClickListener(v -> confirmDeleteDriver(removable));
+            btnDel.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+                confirmDeleteDriver(removable);
+            });
             card.addView(btnDel);
         }
 
@@ -3119,7 +5407,8 @@ public class LauncherActivity extends Activity {
             return;
         }
         mPrefs.edit().putString(DriverManager.PREF_DRIVER_ID, id).apply();
-        selectTab(mActiveTab);
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        refreshSettingsDetailPane(true);
     }
 
     private void openDriverZipPicker() {
@@ -3144,7 +5433,8 @@ public class LauncherActivity extends Activity {
                 .setMessage(getString(R.string.drv_delete_msg, info.name))
                 .setPositiveButton(R.string.drv_btn_delete, (dlg, w) -> {
                     DriverManager.deleteDriver(this, mPrefs, mBaseDir, info.id);
-                    selectTab(mActiveTab);
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+                    refreshSettingsDetailPane(true);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .show();
@@ -3182,152 +5472,339 @@ public class LauncherActivity extends Activity {
                     .setMessage(getString(R.string.drv_guard_msg, failed))
                     .setPositiveButton(android.R.string.ok, null)
                     .show();
-            if (mActiveTab == 6 && mContentContainer != null) {
-                selectTab(6);
+            if (mActiveTab == TAB_SETTINGS && mSettingsCategory == 5 && mContentContainer != null) {
+                selectTabInternal(TAB_SETTINGS, false);
             }
         }
     }
 
-    // ==================== TAB 7: INFORMATION & CREDITS ====================
-    private void buildInfoTab() {
-        String ver = getAppVersion();
-        addSectionHeader(getString(R.string.info_sec_title), getString(R.string.info_sec_sub, ver));
+    // ==================== TAB 5 DETAIL CATEGORIES ====================
+    private void openExternalUrl(final String url) {
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, url, Toast.LENGTH_SHORT).show();
+        }
+    }
 
-        // 1. Project Showcase Banner & General App Info Card (above Zero)
-        LinearLayout projectCard = new LinearLayout(this);
-        projectCard.setOrientation(LinearLayout.VERTICAL);
-        projectCard.setPadding(dp(16), dp(14), dp(16), dp(14));
-        GradientDrawable projectBg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[] { Color.argb(215, 36, 16, 25), Color.argb(195, 18, 18, 28) });
-        projectBg.setCornerRadius(dp(12));
-        projectBg.setStroke(dp(1), Color.argb(160, 229, 57, 65));
-        projectCard.setBackground(projectBg);
-        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pcLp.bottomMargin = dp(10);
-        projectCard.setLayoutParams(pcLp);
+    private TextView makeSharpTag(String label, boolean highlight) {
+        TextView ch = new TextView(this);
+        ch.setText(label);
+        ch.setTextColor(highlight ? COL_INK : COL_TEXT);
+        ch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        ch.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        ch.setPadding(dp(9), dp(4), dp(9), dp(4));
+        ch.setBackground(highlight
+                ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(2), dp(1))
+                : ConsoleTheme.sharpRect(mTheme.panelSolid, COL_BORDER, dp(1), 0));
+        return ch;
+    }
 
-        FrameLayout bannerBox = new FrameLayout(this);
-        bannerBox.setPadding(dp(14), dp(8), dp(14), dp(8));
-        GradientDrawable bannerBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] { Color.argb(242, 246, 242, 244), Color.argb(232, 228, 218, 224) });
-        bannerBg.setCornerRadius(dp(10));
-        bannerBg.setStroke(dp(1), Color.argb(130, 229, 57, 65));
-        bannerBox.setBackground(bannerBg);
-        LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(130));
-        bbLp.bottomMargin = dp(12);
+    private LinearLayout makeStoreBadgeButton(int iconRes, int iconBgColor, int accentColor,
+                                              String topSmall, String mainTitle, final String url) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(7), dp(12), dp(7));
+        card.setBackground(ConsoleTheme.rippleTopAccentRect(mTheme.panelSolid, accentColor, COL_BORDER, dp(2), dp(1)));
 
-        ImageView ivProjectLogo = new ImageView(this);
-        ivProjectLogo.setImageResource(R.drawable.pdg3_project_logo);
-        ivProjectLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        bannerBox.addView(ivProjectLogo, new FrameLayout.LayoutParams(
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(ConsoleTheme.sharpRect(iconBgColor, accentColor, dp(1), 0));
+        iconBox.setPadding(dp(5), dp(5), dp(5), dp(5));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconBox.addView(iv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        projectCard.addView(bannerBox, bbLp);
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        ibLp.rightMargin = dp(9);
+        card.addView(iconBox, ibLp);
 
-        LinearLayout titleBar = new LinearLayout(this);
-        titleBar.setOrientation(LinearLayout.HORIZONTAL);
-        titleBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView tvTop = new TextView(this);
+        tvTop.setText(topSmall);
+        tvTop.setTextColor(COL_MUTED);
+        tvTop.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        tvTop.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tvTop.setLetterSpacing(0.08f);
+        textCol.addView(tvTop);
+
+        TextView tvMain = new TextView(this);
+        tvMain.setText(mainTitle);
+        tvMain.setTextColor(COL_TEXT);
+        tvMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvMain.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tvMain.setSingleLine(true);
+        textCol.addView(tvMain);
+
+        card.addView(textCol);
+        card.setOnClickListener(v -> openExternalUrl(url));
+        return card;
+    }
+
+    private LinearLayout makeDonationBrandCard(int iconRes, int badgeBg, int cardFill, int accentColor,
+                                               String brandName, String subtitle, String handleUrl, final String url) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(11), dp(9), dp(11), dp(9));
+        card.setBackground(ConsoleTheme.rippleTopAccentRect(cardFill, accentColor, accentColor, dp(3), dp(1)));
+
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(ConsoleTheme.sharpRect(badgeBg, Color.argb(120, 255, 255, 255), dp(1), 0));
+        iconBox.setPadding(dp(7), dp(7), dp(7), dp(7));
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(iconRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iconBox.addView(iv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        ibLp.rightMargin = dp(10);
+        card.addView(iconBox, ibLp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView tvBrand = new TextView(this);
+        tvBrand.setText(brandName);
+        tvBrand.setTextColor(Color.WHITE);
+        tvBrand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvBrand.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        textCol.addView(tvBrand);
+
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextColor(0xFFE6E6EC);
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        tvSub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        textCol.addView(tvSub);
+
+        TextView tvHandle = new TextView(this);
+        tvHandle.setText(handleUrl);
+        tvHandle.setTextColor(0xFFD0D4DC);
+        tvHandle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.2f);
+        tvHandle.setTypeface(Typeface.MONOSPACE, Typeface.NORMAL);
+        tvHandle.setSingleLine(true);
+        tvHandle.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(tvHandle);
+
+        card.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.setOnClickListener(v -> openExternalUrl(url));
+        return card;
+    }
+
+    private void buildInfoOverviewCategory() {
+        final boolean es = isSpanishUi();
+        final String ver = getAppVersion();
+
+        // 1. Compact Horizontal Identity Card (proportional logo + prominent authorship)
+        LinearLayout idCard = new LinearLayout(this);
+        idCard.setOrientation(LinearLayout.HORIZONTAL);
+        idCard.setGravity(Gravity.CENTER_VERTICAL);
+        idCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        idCard.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT, COL_BORDER, dp(2), dp(1)));
+        LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        idLp.bottomMargin = dp(8);
+        idCard.setLayoutParams(idLp);
+
+        FrameLayout logoBox = new FrameLayout(this);
+        logoBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+        logoBox.setBackground(ConsoleTheme.sharpRect(COL_IVORY, COL_BORDER, dp(1), 0));
+        ImageView ivLogo = new ImageView(this);
+        ivLogo.setImageResource(R.drawable.pdg3_project_logo);
+        ivLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logoBox.addView(ivLogo, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(dp(146), dp(92));
+        lbLp.rightMargin = dp(14);
+        idCard.addView(logoBox, lbLp);
+
+        LinearLayout idRight = new LinearLayout(this);
+        idRight.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView appTitle = new TextView(this);
         appTitle.setText("PDG3Android");
         appTitle.setTextColor(COL_TEXT);
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         appTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
         LinearLayout.LayoutParams atLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         atLp.rightMargin = dp(8);
-        titleBar.addView(appTitle, atLp);
+        titleRow.addView(appTitle, atLp);
 
         TextView verBadge = new TextView(this);
         verBadge.setText("v" + ver);
         verBadge.setTextColor(Color.WHITE);
-        verBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        verBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         verBadge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         verBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
-        verBadge.setBackground(makeRounded(COL_ACCENT, dp(6), COL_ACCENT2));
-        titleBar.addView(verBadge);
-        projectCard.addView(titleBar);
+        verBadge.setBackground(ConsoleTheme.sharpRect(COL_ACCENT, COL_ACCENT2, dp(1), 0));
+        titleRow.addView(verBadge);
+        idRight.addView(titleRow);
 
-        TextView projSub = new TextView(this);
-        projSub.setText(R.string.info_project_sub);
-        projSub.setTextColor(COL_ACCENT2);
-        projSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        projSub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        projSub.setPadding(0, dp(4), 0, 0);
-        projectCard.addView(projSub);
-
-        TextView creatorLine = new TextView(this);
-        creatorLine.setText(R.string.info_creator_line);
-        creatorLine.setTextColor(Color.rgb(242, 220, 224));
-        creatorLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        creatorLine.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        creatorLine.setPadding(0, dp(2), 0, dp(8));
-        projectCard.addView(creatorLine);
+        TextView authorLine = new TextView(this);
+        authorLine.setText(es
+                ? "Port Android por xGowther2102 \u00B7 Basado en dod3-recomp de soyjxck"
+                : "Android port by xGowther2102 \u00B7 Based on dod3-recomp by soyjxck");
+        authorLine.setTextColor(COL_ACCENT2);
+        authorLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        authorLine.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        authorLine.setPadding(0, dp(3), 0, dp(4));
+        idRight.addView(authorLine);
 
         TextView appDesc = new TextView(this);
         appDesc.setText(R.string.info_app_desc);
-        appDesc.setTextColor(Color.rgb(220, 218, 226));
-        appDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        appDesc.setLineSpacing(dp(2), 1.0f);
-        appDesc.setPadding(0, 0, 0, dp(8));
-        projectCard.addView(appDesc);
+        appDesc.setTextColor(COL_MUTED);
+        appDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        appDesc.setLineSpacing(dp(2), 1.08f);
+        idRight.addView(appDesc);
 
-        LinearLayout infoBox = new LinearLayout(this);
-        infoBox.setOrientation(LinearLayout.VERTICAL);
-        infoBox.setPadding(dp(10), dp(8), dp(10), dp(8));
-        infoBox.setBackground(makeRounded(Color.argb(115, 22, 20, 30), dp(8), COL_BORDER));
-        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+        TextView priorityNote = new TextView(this);
+        priorityNote.setText(es
+                ? "PRIORIDAD PRINCIPAL: mejorar la estabilidad, compatibilidad y rendimiento del juego est\u00E1 siempre por encima de cualquier cambio visual del launcher."
+                : "CORE PRIORITY: improving in-game stability, compatibility, and performance always comes before any visual launcher changes.");
+        priorityNote.setTextColor(COL_TEXT);
+        priorityNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        priorityNote.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        priorityNote.setLineSpacing(dp(2), 1.08f);
+        priorityNote.setPadding(dp(10), dp(7), dp(10), dp(7));
+        priorityNote.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT2, COL_BORDER, dp(2), dp(1)));
+        LinearLayout.LayoutParams prioLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ibLp.bottomMargin = dp(10);
+        prioLp.topMargin = dp(8);
+        idRight.addView(priorityNote, prioLp);
 
+        idCard.addView(idRight, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        mContentContainer.addView(idCard);
+
+        // 2. Store-style Platform & Distribution Badges ("DISPONIBLE EN / GET IT ON")
+        LinearLayout platCard = makeRowCard();
+        TextView plTitle = new TextView(this);
+        plTitle.setText(es ? "Disponible en / Plataformas" : "Available on / Platforms");
+        plTitle.setTextColor(COL_TEXT);
+        plTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        plTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        plTitle.setPadding(0, 0, 0, dp(8));
+        platCard.addView(plTitle);
+
+        HorizontalScrollView platScroll = new HorizontalScrollView(this);
+        platScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout platRow = new LinearLayout(this);
+        platRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout bRecompa = makeStoreBadgeButton(
+                R.drawable.ic_brand_recompa, 0xFF1B1650, 0xFFB44DFF,
+                es ? "DISPONIBLE EN" : "GET IT ON", "Recompa.app",
+                "https://recompa.app/port/pdg3android/");
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        brLp.rightMargin = dp(8);
+        platRow.addView(bRecompa, brLp);
+
+        LinearLayout bAndroidPorts = makeStoreBadgeButton(
+                R.drawable.ic_brand_androidports, 0xFF24144B, 0xFF8B5CF6,
+                es ? "DISPONIBLE EN" : "GET IT ON", "Android Ports",
+                "https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR");
+        LinearLayout.LayoutParams baLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        baLp.rightMargin = dp(8);
+        platRow.addView(bAndroidPorts, baLp);
+
+        LinearLayout bGitHub = makeStoreBadgeButton(
+                R.drawable.ic_brand_github, 0xFF181C24, 0xFF94A3B8,
+                es ? "REPOSITORIO" : "SOURCE & RELEASES", "GitHub",
+                "https://github.com/xGowther2102/PDG3Android");
+        platRow.addView(bGitHub);
+
+        platScroll.addView(platRow);
+        platCard.addView(platScroll);
+        mContentContainer.addView(platCard);
+
+        // 2b. Highlighted Voluntary Donation Brand Cards (Ko-fi & PayPal)
+        LinearLayout donCard = makeRowCard();
+        TextView dnTitle = new TextView(this);
+        dnTitle.setText(es ? "Apoyar el Proyecto \u00B7 Donaciones Voluntarias"
+                           : "Support the Project \u00B7 Voluntary Donations");
+        dnTitle.setTextColor(COL_TEXT);
+        dnTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        dnTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        dnTitle.setPadding(0, 0, 0, dp(8));
+        donCard.addView(dnTitle);
+
+        LinearLayout donRow = new LinearLayout(this);
+        donRow.setOrientation(LinearLayout.HORIZONTAL);
+        donRow.setWeightSum(2f);
+
+        LinearLayout kofiCard = makeDonationBrandCard(
+                R.drawable.ic_brand_kofi, 0xFFFF5E5B, 0xEB2A1417, 0xFFFF5E5B,
+                "Ko-fi",
+                es ? "DONACI\u00D3N VOLUNTARIA" : "VOLUNTARY TIP",
+                "ko-fi.com/xGowther2102",
+                "https://ko-fi.com/xGowther2102");
+        LinearLayout.LayoutParams kfLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        kfLp.rightMargin = dp(8);
+        donRow.addView(kofiCard, kfLp);
+
+        LinearLayout paypalCard = makeDonationBrandCard(
+                R.drawable.ic_brand_paypal, 0xFF00457C, 0xEB102238, 0xFF009CDE,
+                "PayPal",
+                es ? "DONACI\u00D3N DIRECTA" : "DIRECT DONATION",
+                "paypal.me/xGowther2102",
+                "https://paypal.me/xGowther2102");
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        donRow.addView(paypalCard, ppLp);
+
+        donCard.addView(donRow);
+        mContentContainer.addView(donCard);
+
+        // 3. Technical Specs + Non-Profit Tag Strip
+        LinearLayout metaCard = makeRowCard();
         TextView metaTv = new TextView(this);
         metaTv.setText(getString(R.string.info_meta, ver, getPackageName()));
-        metaTv.setTextColor(Color.rgb(208, 206, 216));
+        metaTv.setTextColor(COL_TEXT);
         metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        metaTv.setLineSpacing(dp(2), 1.0f);
-        infoBox.addView(metaTv);
-        projectCard.addView(infoBox, ibLp);
+        metaTv.setLineSpacing(dp(2), 1.1f);
+        metaTv.setPadding(0, 0, 0, dp(8));
+        metaCard.addView(metaTv);
 
+        HorizontalScrollView tagScroll = new HorizontalScrollView(this);
+        tagScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout chipRow = new LinearLayout(this);
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] tags = {
             getString(R.string.info_tag_vulkan),
             getString(R.string.info_tag_arm64),
-            getString(R.string.info_tag_vfs)
+            getString(R.string.info_tag_vfs),
+            es ? "Sin fines de lucro" : "Non-Profit"
         };
         for (int i = 0; i < tags.length; i++) {
-            TextView ch = new TextView(this);
-            ch.setText(tags[i]);
-            ch.setTextColor(COL_TEXT);
-            ch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            ch.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            ch.setPadding(dp(8), dp(4), dp(8), dp(4));
-            ch.setBackground(makeRounded(Color.argb(160, 40, 28, 36), dp(6), Color.argb(90, 229, 57, 65)));
+            TextView ch = makeSharpTag(tags[i], i == 3);
             LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             if (i < tags.length - 1) chLp.rightMargin = dp(6);
             chipRow.addView(ch, chLp);
         }
-        projectCard.addView(chipRow);
-        mContentContainer.addView(projectCard);
+        tagScroll.addView(chipRow);
+        metaCard.addView(tagScroll);
+        mContentContainer.addView(metaCard);
+    }
 
-        // 2. Protagonist Showcase Card: Zero (below Project card)
+    private void buildInfoZeroCategory() {
         LinearLayout zeroCard = new LinearLayout(this);
         zeroCard.setOrientation(LinearLayout.HORIZONTAL);
         zeroCard.setGravity(Gravity.CENTER_VERTICAL);
-        zeroCard.setPadding(dp(16), dp(14), dp(12), dp(14));
-        GradientDrawable zeroBg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[] { Color.argb(210, 36, 16, 25), Color.argb(190, 20, 20, 30) });
-        zeroBg.setCornerRadius(dp(12));
-        zeroBg.setStroke(dp(1), Color.argb(150, 229, 57, 65));
-        zeroCard.setBackground(zeroBg);
+        zeroCard.setPadding(dp(16), dp(14), dp(14), dp(14));
+        zeroCard.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT, COL_BORDER, dp(2), dp(1)));
         LinearLayout.LayoutParams zcLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        zcLp.bottomMargin = dp(10);
         zeroCard.setLayoutParams(zcLp);
 
         LinearLayout zLeft = new LinearLayout(this);
@@ -3336,14 +5813,14 @@ public class LauncherActivity extends Activity {
         TextView heroRole = new TextView(this);
         heroRole.setText(R.string.info_zero_role);
         heroRole.setTextColor(COL_ACCENT2);
-        heroRole.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        heroRole.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         heroRole.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         zLeft.addView(heroRole);
 
         TextView heroName = new TextView(this);
         heroName.setText("Zero");
         heroName.setTextColor(COL_TEXT);
-        heroName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        heroName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
         heroName.setTypeface(Typeface.SERIF, Typeface.BOLD);
         heroName.setPadding(0, dp(2), 0, 0);
         zLeft.addView(heroName);
@@ -3351,30 +5828,29 @@ public class LauncherActivity extends Activity {
         TextView heroSub = new TextView(this);
         heroSub.setText(R.string.info_zero_sub);
         heroSub.setTextColor(COL_MUTED);
-        heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        heroSub.setPadding(0, 0, 0, dp(6));
+        heroSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        heroSub.setPadding(0, 0, 0, dp(8));
         zLeft.addView(heroSub);
+
+        zLeft.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
         TextView zeroBio = new TextView(this);
         zeroBio.setText(R.string.info_zero_bio);
-        zeroBio.setTextColor(Color.rgb(220, 218, 226));
+        zeroBio.setTextColor(COL_TEXT);
         zeroBio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        zeroBio.setLineSpacing(dp(2), 1.0f);
+        zeroBio.setLineSpacing(dp(2), 1.15f);
+        zeroBio.setPadding(0, dp(8), 0, 0);
         zLeft.addView(zeroBio);
 
         LinearLayout.LayoutParams zlLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        zlLp.rightMargin = dp(10);
+        zlLp.rightMargin = dp(14);
         zeroCard.addView(zLeft, zlLp);
 
         FrameLayout artWrap = new FrameLayout(this);
-        View halo = new View(this);
-        GradientDrawable glow = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] { Color.argb(75, 229, 57, 65), Color.argb(18, 198, 40, 48), Color.TRANSPARENT });
-        glow.setShape(GradientDrawable.OVAL);
-        halo.setBackground(glow);
-        FrameLayout.LayoutParams haloLp = new FrameLayout.LayoutParams(dp(124), dp(124), Gravity.CENTER);
-        artWrap.addView(halo, haloLp);
+        int accentGlow = Color.argb(65, Color.red(COL_ACCENT), Color.green(COL_ACCENT), Color.blue(COL_ACCENT));
+        artWrap.setBackground(ConsoleTheme.sharpRect(accentGlow, COL_BORDER, dp(1), 0));
+        artWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
 
         ImageView ivZero = new ImageView(this);
         ivZero.setImageResource(R.drawable.zero_art);
@@ -3382,22 +5858,26 @@ public class LauncherActivity extends Activity {
         artWrap.addView(ivZero, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        zeroCard.addView(artWrap, new LinearLayout.LayoutParams(dp(130), dp(188)));
+        zeroCard.addView(artWrap, new LinearLayout.LayoutParams(dp(144), dp(208)));
         mContentContainer.addView(zeroCard);
+    }
 
-        // 2b. GitHub Releases update checker card (below Zero)
+    private void buildInfoUpdatesCategory() {
+        final String ver = getAppVersion();
         LinearLayout updCard = makeRowCard();
+        updCard.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT, COL_BORDER, dp(2), dp(1)));
+
         TextView ut = new TextView(this);
         ut.setText(R.string.upd_card_title);
         ut.setTextColor(COL_TEXT);
-        ut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        ut.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         ut.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         updCard.addView(ut);
 
         TextView uVer = new TextView(this);
         uVer.setText(getString(R.string.upd_installed_ver, ver));
         uVer.setTextColor(COL_MUTED);
-        uVer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        uVer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         uVer.setPadding(0, dp(2), 0, dp(4));
         updCard.addView(uVer);
 
@@ -3415,7 +5895,7 @@ public class LauncherActivity extends Activity {
                 uStatus.setTextColor(COL_OK);
             }
         } else if (mLastUpdateResult != null && !mLastUpdateResult.errorMsg.isEmpty()) {
-            uStatus.setText("• " + mLastUpdateResult.errorMsg);
+            uStatus.setText("\u2022 " + mLastUpdateResult.errorMsg);
             uStatus.setTextColor(COL_WARN);
         } else {
             uStatus.setText(R.string.upd_prompt);
@@ -3462,11 +5942,13 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         aoLp.rightMargin = dp(6);
         bAutoOff.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_OFF);
             stylePill(bAutoOff, true);
             stylePill(bAutoOn, false);
             mPrefs.edit().putBoolean("auto_update_check", false).apply();
         });
         bAutoOn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_ON);
             stylePill(bAutoOff, false);
             stylePill(bAutoOn, true);
             mPrefs.edit().putBoolean("auto_update_check", true).apply();
@@ -3486,7 +5968,10 @@ public class LauncherActivity extends Activity {
                 mUpdateChecking ? R.string.upd_btn_checking : R.string.upd_btn_check));
         btnCheckUpd.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnCheckUpd.getLayoutParams()).rightMargin = dp(8);
-        btnCheckUpd.setOnClickListener(v -> checkUpdatesAsync(true));
+        btnCheckUpd.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            checkUpdatesAsync(true);
+        });
         updRow1.addView(btnCheckUpd);
 
         if (mLastUpdateResult != null && mLastUpdateResult.ok && mLastUpdateResult.updateAvailable) {
@@ -3495,7 +5980,10 @@ public class LauncherActivity extends Activity {
                     ? getString(R.string.upd_btn_dl_install)
                     : getString(R.string.upd_btn_dl_tag, updRes.latestTag));
             btnDl.setSingleLine(true);
-            btnDl.setOnClickListener(v -> startApkDownloadAndInstall(updRes));
+            btnDl.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                startApkDownloadAndInstall(updRes);
+            });
             updRow1.addView(btnDl);
         }
         updCard.addView(updRow1, r1Lp);
@@ -3509,7 +5997,10 @@ public class LauncherActivity extends Activity {
             TextView btnNotes = makeActionButton(getString(R.string.upd_btn_whats_new));
             btnNotes.setSingleLine(true);
             ((LinearLayout.LayoutParams) btnNotes.getLayoutParams()).rightMargin = dp(8);
-            btnNotes.setOnClickListener(v -> showReleaseNotesDialog(notesRes));
+            btnNotes.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                showReleaseNotesDialog(notesRes);
+            });
             updRow2.addView(btnNotes);
         }
 
@@ -3518,78 +6009,266 @@ public class LauncherActivity extends Activity {
         btnRel.setOnClickListener(v -> {
             String page = (mLastUpdateResult != null && !mLastUpdateResult.pageUrl.isEmpty())
                     ? mLastUpdateResult.pageUrl : UpdateChecker.RELEASES_URL;
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
-            } catch (Exception e) {
-                Toast.makeText(this, page, Toast.LENGTH_LONG).show();
-            }
+            openExternalUrl(page);
         });
         updRow2.addView(btnRel);
         updCard.addView(updRow2);
         mContentContainer.addView(updCard);
+    }
 
-        // 3. General architecture card
-        LinearLayout genCard = makeRowCard();
-        TextView gt = new TextView(this);
-        gt.setText(R.string.arch_card_title);
-        gt.setTextColor(COL_TEXT);
-        gt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        gt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        gt.setPadding(0, 0, 0, dp(4));
-        genCard.addView(gt);
+    private void buildInfoArchitectureCategory() {
+        addSectionHeader(getString(R.string.arch_card_title),
+                isSpanishUi()
+                        ? "Componentes nativos y traducci\u00F3n de hardware en ARM64."
+                        : "Native runtime layers and hardware translation on ARM64.");
 
-        addStatusLine(genCard, true, getString(R.string.arch_recomp_t), getString(R.string.arch_recomp_d));
-        addStatusLine(genCard, true, getString(R.string.arch_vk_t), getString(R.string.arch_vk_d));
-        addStatusLine(genCard, true, getString(R.string.arch_vfs_t), getString(R.string.arch_vfs_d));
-        addStatusLine(genCard, true, getString(R.string.arch_input_t), getString(R.string.arch_input_d));
-        mContentContainer.addView(genCard);
+        String[][] items = {
+            { getString(R.string.arch_recomp_t), getString(R.string.arch_recomp_d) },
+            { getString(R.string.arch_vk_t), getString(R.string.arch_vk_d) },
+            { getString(R.string.arch_vfs_t), getString(R.string.arch_vfs_d) },
+            { getString(R.string.arch_input_t), getString(R.string.arch_input_d) }
+        };
 
-        // 3. Main repository & dependency repositories
-        LinearLayout repoCard = makeRowCard();
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setWeightSum(2f);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r == 0) rLp.bottomMargin = dp(8);
+
+            for (int c = 0; c < 2; c++) {
+                int idx = r * 2 + c;
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setPadding(dp(12), dp(10), dp(12), dp(12));
+                cell.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT, COL_BORDER, dp(2), dp(1)));
+
+                TextView t = new TextView(this);
+                t.setText(items[idx][0]);
+                t.setTextColor(COL_TEXT);
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                t.setPadding(0, 0, 0, dp(4));
+                cell.addView(t);
+
+                TextView d = new TextView(this);
+                d.setText(items[idx][1]);
+                d.setTextColor(COL_MUTED);
+                d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                d.setLineSpacing(dp(2), 1.08f);
+                cell.addView(d);
+
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+                if (c == 0) cLp.rightMargin = dp(8);
+                row.addView(cell, cLp);
+            }
+            mContentContainer.addView(row, rLp);
+        }
+    }
+
+    private void buildInfoCreditsCategory() {
+        final boolean es = isSpanishUi();
+
+        LinearLayout teamCard = makeRowCard();
+        TextView tt = new TextView(this);
+        tt.setText(es ? "Autor\u00EDa, Apoyo y Plataformas" : "Authorship, Support & Platforms");
+        tt.setTextColor(COL_TEXT);
+        tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tt.setPadding(0, 0, 0, dp(8));
+        teamCard.addView(tt);
+
+        addRepoRow(teamCard,
+                es ? "xGowther2102 \u00B7 Creador principal" : "xGowther2102 \u00B7 Lead Creator",
+                es ? "Desarrollo del port Android, optimizaciones gr\u00E1ficas, interfaz y mantenimiento de PDG3Android."
+                   : "Android port development, graphics optimizations, launcher UI, and maintenance of PDG3Android.",
+                "https://github.com/xGowther2102/PDG3Android", true);
+        addRepoRow(teamCard,
+                es ? "Ko-fi \u00B7 Apoyar el proyecto" : "Ko-fi \u00B7 Support the Project",
+                es ? "Donaci\u00F3n voluntaria v\u00EDa Ko-fi para caf\u00E9 y dispositivos de prueba (totalmente gratuito)."
+                   : "Voluntary Ko-fi tip jar for coffee and test hardware (PDG3Android remains completely free).",
+                "https://ko-fi.com/xGowther2102", true);
+        addRepoRow(teamCard,
+                es ? "PayPal \u00B7 Donaci\u00F3n directa" : "PayPal \u00B7 Direct Donation",
+                es ? "Aporte voluntario directo v\u00EDa PayPal para apoyar el mantenimiento del proyecto."
+                   : "Direct voluntary PayPal support for ongoing maintenance and testing.",
+                "https://paypal.me/xGowther2102", true);
+        addRepoRow(teamCard,
+                es ? "Agradecimientos \u00B7 Yougplat" : "Special Thanks \u00B7 Yougplat",
+                es ? "Pruebas continuas en hardware y apoyo en el desarrollo de PDG3Android."
+                   : "Continuous hardware testing and development support on PDG3Android.",
+                "https://github.com/yugplat", false);
+        addRepoRow(teamCard,
+                "Recompa.app",
+                es ? "Ficha del port y descargas directas para Android en Recompa."
+                   : "Android port listing and direct updates on Recompa.",
+                "https://recompa.app/port/pdg3android/", false);
+        addRepoRow(teamCard,
+                "Android Ports",
+                es ? "Portal de puertos nativos para Android: ficha oficial de PDG3Android."
+                   : "Android native ports catalog: official PDG3Android entry.",
+                "https://www.androidports.games/game-details?recordId=28Qq21uTbRokCR", false);
+        addRepoRow(teamCard,
+                es ? "Gu\u00EDa de Obtainium \u00B7 Android Ports" : "Obtainium Guide \u00B7 Android Ports",
+                es ? "C\u00F3mo recibir actualizaciones autom\u00E1ticas de PDG3Android con Obtainium."
+                   : "How to track and install automatic PDG3Android updates with Obtainium.",
+                "https://www.androidports.games/how-to-obtainium", false);
+        mContentContainer.addView(teamCard);
+
+        LinearLayout ogCard = makeRowCard();
+        TextView ogT = new TextView(this);
+        ogT.setText(es ? "Proyecto Original y Base de Recompilaci\u00F3n" : "Original Project & Base Recompiler");
+        ogT.setTextColor(COL_TEXT);
+        ogT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ogT.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        ogT.setPadding(0, 0, 0, dp(2));
+        ogCard.addView(ogT);
+
+        TextView ogSub = new TextView(this);
+        ogSub.setText(es ? "Autor original de dod3-recomp y base t\u00E9cnica sobre la que nace PDG3Android."
+                         : "Original dod3-recomp author and upstream technical foundation behind PDG3Android.");
+        ogSub.setTextColor(COL_MUTED);
+        ogSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        ogSub.setPadding(0, 0, 0, dp(8));
+        ogCard.addView(ogSub);
+
+        addRepoRow(ogCard,
+                es ? "dod3-recomp \u00B7 soyjxck (Repositorio Original)" : "dod3-recomp \u00B7 soyjxck (Original Repository)",
+                es ? "Proyecto original de recompilaci\u00F3n est\u00E1tica de Drakengard 3 creado por soyjxck: lifting PPU/SPU, parches de Unreal Engine 3 y base del port."
+                   : "Original Drakengard 3 static recompilation project by soyjxck: PPU/SPU lifting, Unreal Engine 3 patches, and core foundation.",
+                "https://github.com/soyjxck/dod3-recomp", true);
+        addRepoRow(ogCard,
+                "dod3-decomp \u00B7 soyjxck",
+                es ? "Cuerpos nativos en C++ verificados para acelerar funciones cr\u00EDticas de Drakengard 3."
+                   : "Verified native C++ bodies accelerating hot Drakengard 3 functions.",
+                "https://github.com/soyjxck/dod3-decomp", false);
+        addRepoRow(ogCard,
+                "ps3recomp \u00B7 soyjxck (Runtime Fork)",
+                getString(R.string.repo_ps3fork_d),
+                "https://github.com/soyjxck/ps3recomp", false);
+        addRepoRow(ogCard,
+                es ? "ps3recomp \u00B7 sp00nznet (Proyecto Original)" : "ps3recomp \u00B7 sp00nznet (Upstream Project)",
+                getString(R.string.repo_ps3orig_d),
+                "https://github.com/sp00nznet/ps3recomp", false);
+        mContentContainer.addView(ogCard);
+
+        LinearLayout ossCard = makeRowCard();
         TextView rt = new TextView(this);
-        rt.setText(R.string.repo_card_title);
+        rt.setText(es ? "Librer\u00EDas Open-Source Integradas" : "Integrated Open-Source Libraries");
         rt.setTextColor(COL_TEXT);
-        rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        rt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         rt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         rt.setPadding(0, 0, 0, dp(2));
-        repoCard.addView(rt);
+        ossCard.addView(rt);
 
         TextView rs = new TextView(this);
-        rs.setText(R.string.repo_card_sub);
+        rs.setText(es ? "Pulsa cualquier fila para abrir su repositorio oficial."
+                      : "Tap any entry to open its official repository.");
         rs.setTextColor(COL_MUTED);
-        rs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        rs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         rs.setPadding(0, 0, 0, dp(8));
-        repoCard.addView(rs);
+        ossCard.addView(rs);
 
-        addRepoRow(repoCard, getString(R.string.repo_dod3_t), getString(R.string.repo_dod3_d),
-                "https://github.com/soyjxck/dod3-recomp", true);
-        addRepoRow(repoCard, getString(R.string.repo_ps3fork_t), getString(R.string.repo_ps3fork_d),
-                "https://github.com/soyjxck/ps3recomp", false);
-        addRepoRow(repoCard, getString(R.string.repo_ps3orig_t), getString(R.string.repo_ps3orig_d),
-                "https://github.com/sp00nznet/ps3recomp", false);
-        addRepoRow(repoCard, "SDL2 & SDL_GameControllerDB", getString(R.string.repo_sdl_d),
+        addRepoRow(ossCard, "SDL2 & SDL_GameControllerDB", getString(R.string.repo_sdl_d),
                 "https://github.com/libsdl-org/SDL", false);
-        addRepoRow(repoCard, "SDL_GameControllerDB", getString(R.string.repo_gcdb_d),
+        addRepoRow(ossCard, "SDL_GameControllerDB", getString(R.string.repo_gcdb_d),
                 "https://github.com/mdqinc/SDL_GameControllerDB", false);
-        addRepoRow(repoCard, "glslang · SPIRV-Tools · SPIRV-Cross", getString(R.string.repo_glsl_d),
+        addRepoRow(ossCard, "glslang \u00B7 SPIRV-Tools \u00B7 SPIRV-Cross", getString(R.string.repo_glsl_d),
                 "https://github.com/KhronosGroup/glslang", false);
-        addRepoRow(repoCard, "ps3libraries", getString(R.string.repo_ps3lib_d),
+        addRepoRow(ossCard, "ps3libraries", getString(R.string.repo_ps3lib_d),
                 "https://github.com/ps3dev/ps3libraries", false);
-        addRepoRow(repoCard, "zlib & minimp3", getString(R.string.repo_zlib_d),
+        addRepoRow(ossCard, "zlib & minimp3", getString(R.string.repo_zlib_d),
                 "https://github.com/lieff/minimp3", false);
+        mContentContainer.addView(ossCard);
+    }
 
-        mContentContainer.addView(repoCard);
+    private void buildInfoLegalCategory() {
+        final boolean es = isSpanishUi();
+
+        LinearLayout nonprofitCard = new LinearLayout(this);
+        nonprofitCard.setOrientation(LinearLayout.VERTICAL);
+        nonprofitCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        nonprofitCard.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, COL_ACCENT2, COL_BORDER, dp(3), dp(1)));
+        LinearLayout.LayoutParams npLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        npLp.bottomMargin = dp(8);
+
+        TextView npTitle = new TextView(this);
+        npTitle.setText(es ? "Proyecto Sin Fines de Lucro" : "Non-Profit Project");
+        npTitle.setTextColor(COL_TEXT);
+        npTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        npTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        npTitle.setPadding(0, 0, 0, dp(4));
+        nonprofitCard.addView(npTitle);
+
+        TextView npBody = new TextView(this);
+        npBody.setText(es
+                ? "PDG3Android es un proyecto independiente, gratuito y estrictamente sin fines de lucro desarrollado por xGowther2102 con fines educativos, de investigaci\u00F3n t\u00E9cnica y de preservaci\u00F3n.\n\n"
+                  + "\u2022 No incluye ni distribuye archivos con copyright (sin ISO, actualizaciones PKG, DLCs, claves ni recursos del juego): cada usuario debe aportar su propia copia legal en /sdcard/Drakengard3/.\n"
+                  + "\u2022 Cualquier apoyo recibido por Ko-fi o PayPal es estrictamente voluntario y no desbloquea funciones ni vende software o contenido del juego."
+                : "PDG3Android is an independent, free, and strictly non-profit project developed by xGowther2102 for educational, technical research, and preservation purposes.\n\n"
+                  + "\u2022 It includes and distributes NO copyrighted game files (no ISO, PKG updates, DLCs, keys, or game assets): users must supply their own legal copy in /sdcard/Drakengard3/.\n"
+                  + "\u2022 Any support via Ko-fi or PayPal is strictly voluntary and does not sell software or unlock copyrighted content.");
+        npBody.setTextColor(COL_TEXT);
+        npBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        npBody.setLineSpacing(dp(2), 1.15f);
+        nonprofitCard.addView(npBody);
+        mContentContainer.addView(nonprofitCard, npLp);
+
+        LinearLayout crCard = makeRowCard();
+        TextView crTitle = new TextView(this);
+        crTitle.setText(es ? "Copyright y Marcas Registradas" : "Copyright & Trademarks");
+        crTitle.setTextColor(COL_TEXT);
+        crTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        crTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        crTitle.setPadding(0, 0, 0, dp(4));
+        crCard.addView(crTitle);
+
+        TextView crBody = new TextView(this);
+        crBody.setText(es
+                ? "Drakengard 3 (Drag-On Dragoon 3), sus personajes, historia, m\u00FAsica oficial y marcas comerciales son propiedad de Square Enix Co., Ltd. y Access Games Inc. Este proyecto no est\u00E1 afiliado, patrocinado ni respaldado por Square Enix, Access Games ni Sony Interactive Entertainment."
+                : "Drakengard 3 (Drag-On Dragoon 3), its characters, story, official soundtrack, and trademarks belong to Square Enix Co., Ltd. and Access Games Inc. This project is not affiliated with, sponsored, or endorsed by Square Enix, Access Games, or Sony Interactive Entertainment.");
+        crBody.setTextColor(COL_MUTED);
+        crBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        crBody.setLineSpacing(dp(2), 1.12f);
+        crCard.addView(crBody);
+        mContentContainer.addView(crCard);
+
+        LinearLayout licCard = makeRowCard();
+        TextView licTitle = new TextView(this);
+        licTitle.setText(es ? "Autor\u00EDa, Contenido Original y Licencias" : "Authorship, Original Assets & Licenses");
+        licTitle.setTextColor(COL_TEXT);
+        licTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        licTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        licTitle.setPadding(0, 0, 0, dp(4));
+        licCard.addView(licTitle);
+
+        TextView licBody = new TextView(this);
+        licBody.setText(es
+                ? "\u00A9 2026 xGowther2102 \u00B7 PDG3Android (basado en dod3-recomp de soyjxck).\n"
+                  + "\u2022 La interfaz del launcher, herramientas integradas, efectos de sonido y pistas ambientales del men\u00FA son creaciones originales generadas para este proyecto.\n"
+                  + "\u2022 El software se entrega \"tal cual\" (AS IS), sin garant\u00EDa expresa ni impl\u00EDcita.\n"
+                  + "\u2022 Los proyectos base y bibliotecas integradas (dod3-recomp, dod3-decomp, ps3recomp, SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) conservan sus respectivas licencias abiertas."
+                : "\u00A9 2026 xGowther2102 \u00B7 PDG3Android (based on dod3-recomp by soyjxck).\n"
+                  + "\u2022 The launcher interface, built-in utilities, UI sound effects, and launcher menu ambient tracks are original creations produced for this project.\n"
+                  + "\u2022 Provided \"AS IS\", without warranty of any kind.\n"
+                  + "\u2022 Upstream base projects and integrated third-party libraries (dod3-recomp, dod3-decomp, ps3recomp, SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) remain under their respective open licenses.");
+        licBody.setTextColor(COL_MUTED);
+        licBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        licBody.setLineSpacing(dp(2), 1.12f);
+        licCard.addView(licBody);
+        mContentContainer.addView(licCard);
     }
 
     private void addRepoRow(LinearLayout parent, String title, String desc, final String url, boolean primary) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(8), dp(12), dp(8));
-        row.setBackground(makeRounded(
-                primary ? Color.argb(150, 56, 22, 30) : Color.argb(100, 26, 26, 36),
-                dp(8),
-                primary ? COL_ACCENT2 : COL_BORDER));
+        row.setPadding(dp(12), dp(9), dp(12), dp(9));
+        row.setBackground(primary
+                ? ConsoleTheme.rippleTopAccentRect(mTheme.rowBg, COL_ACCENT2, COL_ACCENT, dp(2), dp(1))
+                : ConsoleTheme.rippleSharp(mTheme.panelSolid, COL_BORDER, dp(1), 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(6);
@@ -3599,9 +6278,9 @@ public class LauncherActivity extends Activity {
         left.setOrientation(LinearLayout.VERTICAL);
 
         TextView tvT = new TextView(this);
-        tvT.setText((primary ? "★  " : "•  ") + title);
-        tvT.setTextColor(primary ? Color.WHITE : COL_TEXT);
-        tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tvT.setText((primary ? "\u2605  " : "\u2022  ") + title);
+        tvT.setTextColor(COL_TEXT);
+        tvT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
         tvT.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         left.addView(tvT);
 
@@ -3613,8 +6292,8 @@ public class LauncherActivity extends Activity {
 
         TextView tvU = new TextView(this);
         tvU.setText(url);
-        tvU.setTextColor(primary ? Color.rgb(255, 165, 172) : Color.rgb(138, 178, 245));
-        tvU.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tvU.setTextColor(primary ? COL_ACCENT2 : COL_MUTED);
+        tvU.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
         tvU.setTypeface(Typeface.MONOSPACE, Typeface.NORMAL);
         tvU.setPadding(0, dp(2), 0, 0);
         left.addView(tvU);
@@ -3623,20 +6302,19 @@ public class LauncherActivity extends Activity {
 
         TextView badge = new TextView(this);
         badge.setText(primary ? R.string.repo_badge_primary : R.string.repo_badge_open);
-        badge.setTextColor(Color.WHITE);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setTextColor(primary ? COL_INK : COL_TEXT);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
         badge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         badge.setPadding(dp(8), dp(4), dp(8), dp(4));
-        badge.setBackground(makeRounded(primary ? COL_ACCENT : Color.argb(145, 52, 52, 72), dp(6), COL_BORDER));
-        row.addView(badge);
+        badge.setBackground(primary
+                ? ConsoleTheme.topAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(2), dp(1))
+                : ConsoleTheme.sharpRect(mTheme.rowBg, COL_BORDER, dp(1), 0));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.leftMargin = dp(10);
+        row.addView(badge, bLp);
 
-        row.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-            } catch (Exception e) {
-                Toast.makeText(this, url, Toast.LENGTH_SHORT).show();
-            }
-        });
+        row.setOnClickListener(v -> openExternalUrl(url));
         parent.addView(row);
     }
 
@@ -3764,6 +6442,7 @@ public class LauncherActivity extends Activity {
             TextView b = new TextView(this);
             configureTogglePill(b, fLabels[i], i == 0);
             b.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
                 filter[0] = idx;
                 for (int k = 0; k < 3; k++) stylePill(fBtns[k], k == idx);
                 rebuildList.run();
@@ -3960,19 +6639,7 @@ public class LauncherActivity extends Activity {
 
     // ==================== UI HELPERS ====================
     private static void applyLauncherFont(View root) {
-        if (root instanceof TextView) {
-            TextView tv = (TextView) root;
-            Typeface cur = tv.getTypeface();
-            if (cur != Typeface.MONOSPACE) {
-                int style = (cur != null && cur.isBold()) ? Typeface.BOLD : Typeface.NORMAL;
-                tv.setTypeface(Typeface.SERIF, style);
-            }
-        } else if (root instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) root;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                applyLauncherFont(vg.getChildAt(i));
-            }
-        }
+        ConsoleTheme.applyConsoleTypography(root);
     }
 
     private void addSectionHeader(String title, String sub) {
@@ -3995,11 +6662,10 @@ public class LauncherActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(14), dp(10), dp(14), dp(10));
-        card.setBackground(makeRounded(Color.argb(130, 28, 28, 38), dp(10), COL_BORDER));
-        card.setElevation(dp(3));
+        card.setBackground(ConsoleTheme.sharpRect(mTheme.rowBg, COL_BORDER, dp(1), 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(6);
         card.setLayoutParams(lp);
         return card;
     }
@@ -4035,6 +6701,7 @@ public class LauncherActivity extends Activity {
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             plp.rightMargin = dp(6);
             p.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
                 for (int k = 0; k < btns.length; k++) stylePill(btns[k], k == idx);
                 cb.onSelect(values[idx]);
             });
@@ -4058,11 +6725,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void stylePill(TextView p, boolean active) {
-        p.setTextColor(active ? Color.WHITE : COL_MUTED);
-        p.setBackground(makeRippleRounded(
-                active ? COL_ACCENT : Color.argb(145, 44, 44, 60),
-                dp(7),
-                active ? COL_ACCENT2 : COL_BORDER));
+        p.setTextColor(active ? COL_INK : COL_MUTED);
+        p.setBackground(active
+                ? ConsoleTheme.rippleTopAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(2), dp(1))
+                : ConsoleTheme.rippleSharp(0xB4191922, COL_BORDER, dp(1), 0));
     }
 
     private void addSwitchRow(String title, String desc, boolean initial, BoolCallback cb) {
@@ -4101,11 +6767,13 @@ public class LauncherActivity extends Activity {
         pOffLp.rightMargin = dp(6);
 
         bOff.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_OFF);
             stylePill(bOff, true);
             stylePill(bOn, false);
             cb.onToggle(false);
         });
         bOn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_ON);
             stylePill(bOff, false);
             stylePill(bOn, true);
             cb.onToggle(true);
@@ -4161,12 +6829,11 @@ public class LauncherActivity extends Activity {
     private TextView makeActionButton(String label) {
         TextView b = new TextView(this);
         b.setText(label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setTextColor(COL_TEXT);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setBackground(makeRippleRounded(Color.argb(180, 70, 70, 92), dp(8), COL_BORDER));
-        b.setElevation(dp(2));
+        b.setBackground(ConsoleTheme.rippleSharp(0xCC22222C, COL_BORDER, dp(1), 0));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         b.setLayoutParams(lp);
@@ -4176,12 +6843,11 @@ public class LauncherActivity extends Activity {
     private TextView makeAccentButton(String label) {
         TextView b = new TextView(this);
         b.setText(label);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        b.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        b.setTextColor(COL_INK);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setTypeface(Typeface.SERIF, Typeface.BOLD);
         b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setBackground(makeRippleRounded(COL_ACCENT, dp(8), COL_ACCENT2));
-        b.setElevation(dp(4));
+        b.setBackground(ConsoleTheme.rippleTopAccentRect(COL_IVORY, COL_ACCENT2, 0x33000000, dp(3), dp(1)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         b.setLayoutParams(lp);
@@ -4222,7 +6888,7 @@ public class LauncherActivity extends Activity {
     private void checkUpdatesAsync(final boolean manual) {
         if (mUpdateChecking) return;
         mUpdateChecking = true;
-        if (manual && mActiveTab == 7) selectTab(7);
+        if (manual && mActiveTab == TAB_INFO) selectTabInternal(TAB_INFO, false);
         final String curVer = getAppVersion();
         mNetExec.execute(() -> {
             UpdateChecker.Result res = UpdateChecker.checkLatest(this, curVer);
@@ -4233,7 +6899,7 @@ public class LauncherActivity extends Activity {
             }
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (mActiveTab == 7) selectTab(7);
+                if (mActiveTab == TAB_INFO) selectTabInternal(TAB_INFO, false);
                 if (res.ok && res.updateAvailable) {
                     if (!mUpdateDialogShowing && (manual || !mCrashDialogShowing)) {
                         showUpdateAvailableDialog(res);
@@ -4259,16 +6925,16 @@ public class LauncherActivity extends Activity {
         }
 
         ScrollView sc = new ScrollView(this);
-        sc.setBackground(makeRounded(Color.rgb(10, 10, 14), dp(8), COL_BORDER));
+        sc.setBackground(ConsoleTheme.sharpRect(mTheme.bg, COL_BORDER, dp(1), 0));
         sc.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         TextView notesTv = new TextView(this);
         float density = getResources().getDisplayMetrics().density;
         notesTv.setText(MarkdownRenderer.render(notes, density));
-        notesTv.setTextColor(Color.rgb(225, 223, 232));
+        notesTv.setTextColor(COL_TEXT);
         notesTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         notesTv.setLineSpacing(dp(2), 1.15f);
-        notesTv.setLinkTextColor(Color.rgb(255, 138, 143));
+        notesTv.setLinkTextColor(COL_ACCENT2);
         notesTv.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         sc.addView(notesTv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
@@ -4281,45 +6947,60 @@ public class LauncherActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(12));
-        box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
 
-        TextView title = new TextView(this);
-        title.setText(R.string.upd_dlg_title);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        box.addView(title);
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                getString(R.string.upd_dlg_title).toUpperCase(Locale.ROOT),
+                res.latestTag));
+
+        LinearLayout subStrip = new LinearLayout(this);
+        subStrip.setOrientation(LinearLayout.VERTICAL);
+        subStrip.setPadding(dp(14), dp(8), dp(14), dp(8));
+        subStrip.setBackgroundColor(mTheme.rowBg);
 
         TextView sub = new TextView(this);
         sub.setText(getString(R.string.upd_dlg_sub, getAppVersion(), res.latestTag));
         sub.setTextColor(COL_TEXT);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        sub.setPadding(0, dp(4), 0, dp(6));
-        box.addView(sub);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        sub.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        subStrip.addView(sub);
 
         TextView notesHdr = new TextView(this);
         notesHdr.setText(R.string.upd_dlg_whats_new_hdr);
-        notesHdr.setTextColor(COL_TEXT);
-        notesHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        notesHdr.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        notesHdr.setPadding(0, 0, 0, dp(4));
-        box.addView(notesHdr);
+        notesHdr.setTextColor(COL_MUTED);
+        notesHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        notesHdr.setPadding(0, dp(2), 0, 0);
+        subStrip.addView(notesHdr);
+        box.addView(subStrip);
 
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout notesWrap = new LinearLayout(this);
+        notesWrap.setOrientation(LinearLayout.VERTICAL);
+        notesWrap.setPadding(dp(14), dp(10), dp(14), dp(8));
         ScrollView sc = createReleaseNotesScrollView(res.notes);
-        box.addView(sc, new LinearLayout.LayoutParams(
+        notesWrap.addView(sc, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView hint = new TextView(this);
         hint.setText(R.string.upd_dlg_later_hint);
         hint.setTextColor(COL_MUTED);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hint.setPadding(0, dp(6), 0, dp(10));
-        box.addView(hint);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        hint.setPadding(0, dp(6), 0, 0);
+        notesWrap.addView(hint);
+        box.addView(notesWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.END);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btns.setBackgroundColor(mTheme.panel);
 
         TextView btnLater = makeActionButton(getString(R.string.upd_btn_later));
         btnLater.setSingleLine(true);
@@ -4336,8 +7017,12 @@ public class LauncherActivity extends Activity {
                 .setView(box)
                 .create();
         applyLauncherFont(box);
-        btnLater.setOnClickListener(v -> dialog.dismiss());
+        btnLater.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dialog.dismiss();
+        });
         btnInstall.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             dialog.dismiss();
             startApkDownloadAndInstall(res);
         });
@@ -4346,53 +7031,57 @@ public class LauncherActivity extends Activity {
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int dlgW = Math.min(dp(560), (int) (dm.widthPixels * 0.90f));
-            int dlgH = Math.min(dp(390), (int) (dm.heightPixels * 0.88f));
+            int dlgW = Math.min(dp(590), (int) (dm.widthPixels * 0.90f));
+            int dlgH = Math.min(dp(410), (int) (dm.heightPixels * 0.88f));
             dialog.getWindow().setLayout(dlgW, dlgH);
         }
     }
 
     private void showReleaseNotesDialog(final UpdateChecker.Result res) {
         if (res == null) return;
+        boolean es = isSpanishUi();
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(12));
-        box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
 
-        TextView title = new TextView(this);
-        title.setText(getString(R.string.upd_notes_title, res.latestTag));
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        box.addView(title);
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "QU\u00C9 HAY DE NUEVO" : "WHAT'S NEW",
+                res.latestTag));
 
+        TextView subStrip = new TextView(this);
         if (res.releaseTitle != null && !res.releaseTitle.isEmpty() && !res.releaseTitle.equals(res.latestTag)) {
-            TextView sub = new TextView(this);
-            sub.setText(res.releaseTitle);
-            sub.setTextColor(COL_MUTED);
-            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            sub.setPadding(0, dp(3), 0, dp(8));
-            box.addView(sub);
+            subStrip.setText(res.releaseTitle);
         } else {
-            TextView spacer = new TextView(this);
-            spacer.setText(R.string.upd_notes_sub_default);
-            spacer.setTextColor(COL_MUTED);
-            spacer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            spacer.setPadding(0, dp(3), 0, dp(8));
-            box.addView(spacer);
+            subStrip.setText(R.string.upd_notes_sub_default);
         }
+        subStrip.setTextColor(COL_MUTED);
+        subStrip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        subStrip.setPadding(dp(14), dp(8), dp(14), dp(8));
+        subStrip.setBackgroundColor(mTheme.rowBg);
+        box.addView(subStrip);
 
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout notesWrap = new LinearLayout(this);
+        notesWrap.setOrientation(LinearLayout.VERTICAL);
+        notesWrap.setPadding(dp(14), dp(10), dp(14), dp(10));
         ScrollView sc = createReleaseNotesScrollView(res.notes);
-        box.addView(sc, new LinearLayout.LayoutParams(
+        notesWrap.addView(sc, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        box.addView(notesWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.END);
-        LinearLayout.LayoutParams btnBarLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnBarLp.topMargin = dp(10);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btns.setBackgroundColor(mTheme.panel);
 
         TextView btnClose = makeActionButton(getString(R.string.btn_close));
         btnClose.setSingleLine(true);
@@ -4401,8 +7090,10 @@ public class LauncherActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(box)
                 .create();
-        applyLauncherFont(box);
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dialog.dismiss();
+        });
 
         if (res.updateAvailable) {
             ((LinearLayout.LayoutParams) btnClose.getLayoutParams()).rightMargin = dp(8);
@@ -4410,19 +7101,21 @@ public class LauncherActivity extends Activity {
                     res.hasApkAsset ? R.string.upd_btn_dl_install : R.string.upd_btn_open_releases));
             btnInstall.setSingleLine(true);
             btnInstall.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
                 dialog.dismiss();
                 startApkDownloadAndInstall(res);
             });
             btns.addView(btnInstall);
         }
 
-        box.addView(btns, btnBarLp);
+        box.addView(btns);
+        applyLauncherFont(box);
         dialog.show();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int dlgW = Math.min(dp(560), (int) (dm.widthPixels * 0.90f));
-            int dlgH = Math.min(dp(390), (int) (dm.heightPixels * 0.88f));
+            int dlgW = Math.min(dp(590), (int) (dm.widthPixels * 0.90f));
+            int dlgH = Math.min(dp(410), (int) (dm.heightPixels * 0.88f));
             dialog.getWindow().setLayout(dlgW, dlgH);
         }
     }
@@ -4451,42 +7144,56 @@ public class LauncherActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), dp(12));
-        box.setBackground(makeRounded(Color.rgb(18, 18, 25), dp(12), COL_ACCENT2));
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
 
-        TextView title = new TextView(this);
-        title.setText(R.string.upd_dl_title);
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        box.addView(title);
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                getString(R.string.upd_dl_title).toUpperCase(Locale.ROOT),
+                res.latestTag));
 
-        TextView sub = new TextView(this);
-        sub.setText(res.latestTag + " · " + safeName);
-        sub.setTextColor(COL_MUTED);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        sub.setPadding(0, dp(3), 0, dp(10));
-        box.addView(sub);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        TextView fileBadge = new TextView(this);
+        fileBadge.setText(safeName);
+        fileBadge.setTextColor(COL_TEXT);
+        fileBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        fileBadge.setTypeface(Typeface.MONOSPACE, Typeface.NORMAL);
+        fileBadge.setPadding(dp(10), dp(6), dp(10), dp(6));
+        fileBadge.setBackground(ConsoleTheme.sharpRect(mTheme.rowBg, COL_BORDER, dp(1), 0));
+        LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fbLp.bottomMargin = dp(10);
+        body.addView(fileBadge, fbLp);
 
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         bar.setIndeterminate(true);
         bar.setProgressTintList(ColorStateList.valueOf(COL_ACCENT2));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(COL_ACCENT2));
         LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         barLp.bottomMargin = dp(8);
-        box.addView(bar, barLp);
+        body.addView(bar, barLp);
 
         TextView progressTv = new TextView(this);
         progressTv.setText(R.string.upd_dl_connecting);
         progressTv.setTextColor(COL_TEXT);
         progressTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        progressTv.setPadding(0, 0, 0, dp(10));
-        box.addView(progressTv);
+        progressTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        body.addView(progressTv);
+        box.addView(body);
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
 
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
-        btns.setGravity(Gravity.END);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btns.setBackgroundColor(mTheme.panel);
+
         TextView btnCancel = makeActionButton(getString(R.string.btn_cancel));
         btnCancel.setSingleLine(true);
         btns.addView(btnCancel);
@@ -4499,6 +7206,7 @@ public class LauncherActivity extends Activity {
         applyLauncherFont(box);
         dlg.setCanceledOnTouchOutside(false);
         btnCancel.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             mUpdateDownloadCancelled = true;
             btnCancel.setEnabled(false);
             progressTv.setText(R.string.upd_dl_cancelling);
@@ -4654,6 +7362,7 @@ public class LauncherActivity extends Activity {
         btnCopy.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnCopy.getLayoutParams()).rightMargin = dp(8);
         btnCopy.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("PDG3Android Error", report));
@@ -4665,17 +7374,20 @@ public class LauncherActivity extends Activity {
         TextView btnSave = makeActionButton(getString(R.string.crash_btn_save));
         btnSave.setSingleLine(true);
         ((LinearLayout.LayoutParams) btnSave.getLayoutParams()).rightMargin = dp(8);
-        btnSave.setOnClickListener(v -> mBgExec.execute(() -> {
-            File saved = CrashReporter.saveReportToTxt(this, mBaseDir, report, "crash");
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (saved != null) {
-                    Toast.makeText(this, getString(R.string.toast_saved_to, saved.getAbsolutePath()), Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(this, getString(R.string.crash_toast_save_fail), Toast.LENGTH_LONG).show();
-                }
+        btnSave.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            mBgExec.execute(() -> {
+                File saved = CrashReporter.saveReportToTxt(this, mBaseDir, report, "crash");
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (saved != null) {
+                        Toast.makeText(this, getString(R.string.toast_saved_to, saved.getAbsolutePath()), Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, getString(R.string.crash_toast_save_fail), Toast.LENGTH_LONG).show();
+                    }
+                });
             });
-        }));
+        });
         btns.addView(btnSave);
 
         TextView btnClose = makeAccentButton(getString(R.string.btn_close));
@@ -4687,7 +7399,10 @@ public class LauncherActivity extends Activity {
                 .setView(box)
                 .create();
         applyLauncherFont(box);
-        btnClose.setOnClickListener(v -> dialog.dismiss());
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dialog.dismiss();
+        });
         dialog.setOnDismissListener(d -> {
             mCrashDialogShowing = false;
             if (requireAck) CrashReporter.acknowledgeCrash(this, exitTs);
@@ -4746,6 +7461,7 @@ public class LauncherActivity extends Activity {
         }
         i.putExtra("adreno_turbo", mPrefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false));
         i.putExtra("turnip_sysmem", mPrefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false));
+        MenuBgmPlayer.stopAndRelease();
         startActivity(i);
     }
 }

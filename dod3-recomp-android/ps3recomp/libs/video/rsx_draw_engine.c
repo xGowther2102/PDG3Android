@@ -2428,7 +2428,58 @@ static struct {
     int mask_valid; u32 input_mask;
     int hash_valid; u64 hash;
     int bb_valid, bb_used;   /* rsx_vp_uses_branch_bits */
+    int rows_valid; rsx_vs_rows rows; /* the constant rows it can read (eng_vp_rows_scan) */
 } s_vpi;
+
+rsx_vs_rows g_rsx_vs_rows;
+int g_rsx_vs_cb_trim = -1;
+
+/* The constant rows a vertex program can read, as runs: every row a source
+ * of type constant names (D1 const_src; the three sources' assembly as in
+ * rsx_vp_decompiler.c). A constant source indexed with an address register
+ * (D3 index_const) can read any row: n = 0, all of them, as for more runs
+ * than RSX_VS_ROW_RUNS. Every instruction the decompiler sees (instrs,
+ * through the END) is looked at. The tail rows after them (the viewport
+ * transform, the point size) are every program's and not counted. */
+static void eng_vp_rows_scan(const u8* uc, u32 instrs, rsx_vs_rows* out)
+{
+    u32 used[RSX_DSP_NUM_CONSTANTS / 32u];
+    u32 n = 0;
+    u64 sig = 0xcbf29ce484222325ull;
+    memset(used, 0, sizeof used);
+    memset(out, 0, sizeof *out);
+    for (u32 i = 0; i < instrs; i++) {
+        const u8* w = uc + (size_t)i * 16u;
+        const u32 d1 = (u32)w[4] | ((u32)w[5] << 8) | ((u32)w[6] << 16) | ((u32)w[7] << 24);
+        const u32 d2 = (u32)w[8] | ((u32)w[9] << 8) | ((u32)w[10] << 16) | ((u32)w[11] << 24);
+        const u32 d3 = (u32)w[12] | ((u32)w[13] << 8) | ((u32)w[14] << 16) | ((u32)w[15] << 24);
+        const u32 src0 = ((d2 >> 23) & 0x1FFu) | ((d1 & 0xFFu) << 9);
+        const u32 src1 = (d2 >> 6) & 0x1FFFFu;
+        const u32 src2 = ((d3 >> 21) & 0x7FFu) | ((d2 & 0x3Fu) << 11);
+        const u32 c = ((d1 >> 12) & 0x3FFu) & (RSX_DSP_NUM_CONSTANTS - 1u);
+        if ((src0 & 3u) == 3u || (src1 & 3u) == 3u || (src2 & 3u) == 3u) {
+            if ((d3 >> 1) & 1u) return;                  /* indexed: all rows */
+            used[c >> 5] |= 1u << (c & 31u);
+        }
+    }
+    for (u32 c = 0; c < RSX_DSP_NUM_CONSTANTS;) {
+        u32 lo;
+        if (!((used[c >> 5] >> (c & 31u)) & 1u)) { c++; continue; }
+        lo = c;
+        while (c < RSX_DSP_NUM_CONSTANTS && ((used[c >> 5] >> (c & 31u)) & 1u)) c++;
+        if (n == RSX_VS_ROW_RUNS) { memset(out, 0, sizeof *out); return; }
+        out->lo[n] = (u16)lo;
+        out->cnt[n] = (u16)(c - lo);
+        sig = (sig ^ (((u64)lo << 16) | (c - lo))) * 0x100000001b3ull;
+        n++;
+    }
+    if (!n) {                                               /* reads no constant: one empty run */
+        out->lo[0] = 0; out->cnt[0] = 0; n = 1;
+        sig = (sig ^ 0xFFFFFFFFull) * 0x100000001b3ull;
+    }
+    out->n = n;
+    out->sig = sig ? sig : 1u;
+}
 
 static int eng_vp_info_current(u32 start)
 {
@@ -2437,7 +2488,7 @@ static int eng_vp_info_current(u32 start)
     if (!off && s_vpi.valid && s_vpi.gen == g.rsx.vp_gen && s_vpi.start == start)
         return 1;
     s_vpi.valid = 0;
-    s_vpi.mask_valid = s_vpi.hash_valid = s_vpi.bb_valid = 0;
+    s_vpi.mask_valid = s_vpi.hash_valid = s_vpi.bb_valid = s_vpi.rows_valid = 0;
     return 0;
 }
 
@@ -5305,6 +5356,24 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     for (u32 i = 0; i < n_targets; i++) handles[i] = g.surfaces[targets[i]].handle;
     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
     g.be->bind_pipeline(g.be->user, pipeline);
+    if (g_rsx_vs_cb_trim < 0) {
+        const char* e = getenv("RSX_VS_CB_TRIM");
+        g_rsx_vs_cb_trim = !(e && e[0] == '0');
+    }
+    g_rsx_vs_rows.n = 0;
+    g_rsx_vs_rows.sig = 0;
+    if (g_rsx_vs_cb_trim && !eng_slow()) {
+        const u8* vuc = NULL;
+        u32 vn = 0;
+        if (eng_guest_programs(&vuc, &vn, NULL, NULL) && vuc) {
+            if (s_vpi.valid && s_vpi.rows_valid) {
+                g_rsx_vs_rows = s_vpi.rows;
+            } else {
+                eng_vp_rows_scan(vuc, vn, &g_rsx_vs_rows);
+                if (s_vpi.valid) { s_vpi.rows = g_rsx_vs_rows; s_vpi.rows_valid = 1; }
+            }
+        }
+    }
     if (vs_cb_always || !g.vp_cb_bound || !g.be->reuse_vs_constants ||
         !g.be->reuse_vs_constants(g.be->user)) {
         if (has_split)
@@ -6119,7 +6188,9 @@ int rsx_draw_engine_upload_window(u32 method, u32 count)
 {
     if (!count) return 0;
     const u32 m = method & 0x1FFCu, end = m + count * 4u;
-    return (m >= 0x1F00u && end <= 0x1F80u) || (m >= 0x0B80u && end <= 0x0C00u);
+    return (m >= 0x1F00u && end <= 0x1F80u) ||
+           (m == 0x1EFCu && count >= 2u && end <= 0x1F80u) ||
+           (m >= 0x0B80u && end <= 0x0C00u);
 }
 
 void rsx_draw_engine_upload_run(u32 method, u32 count, const u8* be)

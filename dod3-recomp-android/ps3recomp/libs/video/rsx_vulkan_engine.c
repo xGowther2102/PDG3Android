@@ -2907,15 +2907,47 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count, u32 dep
     s_pending.depth = depth;
 }
 static void eng_bind_pipeline(void* user, u32 pipeline) { (void)user; s_pending.pipeline = pipeline; }
+/* The block is 512 rows and a tail, 8 KB a draw; a vertex program reads only
+ * the rows g_rsx_vs_rows names and the tail, so only those are written
+ * straight into the stage. s_vs_cb_sig is the set the last block holds
+ * (0: all of them), which another program may reuse only when it reads the
+ * same set or the block holds all. */
+static u64 s_vs_cb_sig;
 static void eng_bind_vs_constants(void* user, const void* data, u32 bytes)
 {
     (void)user;
     if (bytes > ENG_UBO_RANGE) bytes = ENG_UBO_RANGE;
-    if (!eng_stage_copy(data, bytes, &s_pending.vs_cb_off)) bytes = 0;
+    const u32 body = RSX_DSP_NUM_CONSTANTS * 16u;
+    const rsx_vs_rows* rows = &g_rsx_vs_rows;
+    u64 sig = 0;
+    if (rows->n && bytes > body) {
+        u32 off = 0;
+        if (eng_stage_reserve(bytes, &off)) {
+            EngStage* s = &s_stage[s_chain[s_chain_n - 1]];
+            u8* const dst = eng_stage_ptr(off);
+            const u8* const src = (const u8*)data;
+            if (s->cpu_copy) {
+                u8* copy = s->cpu_copy + (off - s->base);
+                memcpy(copy, src, bytes);
+                memcpy(dst, copy, bytes);
+            } else {
+                for (u32 k = 0; k < rows->n; k++)
+                    memcpy(dst + (size_t)rows->lo[k] * 16u, src + (size_t)rows->lo[k] * 16u, (size_t)rows->cnt[k] * 16u);
+                memcpy(dst + body, src + body, bytes - body);
+                sig = rows->sig;
+            }
+            s_pending.vs_cb_off = off;
+        } else {
+            bytes = 0;
+        }
+    } else if (!eng_stage_copy(data, bytes, &s_pending.vs_cb_off)) {
+        bytes = 0;
+    }
     s_pending.vs_cb_bytes = bytes;
     s_vs_cb_seq = s_submit_seq;
     s_vs_cb_off = s_pending.vs_cb_off;
     s_vs_cb_bytes = bytes;
+    s_vs_cb_sig = sig;
 }
 static void eng_bind_vs_constants_split(void* user, const void* c512, u32 c_bytes,
                                         const float xf[8], const float point_row[4])
@@ -2930,6 +2962,7 @@ static void eng_bind_vs_constants_split(void* user, const void* c512, u32 c_byte
         s_vs_cb_seq = s_submit_seq;
         s_vs_cb_off = 0;
         s_vs_cb_bytes = 0;
+        s_vs_cb_sig = 0;
         return;
     }
     EngStage* s = &s_stage[s_chain[s_chain_n - 1]];
@@ -2937,12 +2970,21 @@ static void eng_bind_vs_constants_split(void* user, const void* c512, u32 c_byte
     const u32 n0 = c_bytes <= bytes ? c_bytes : bytes;
     const u32 n1 = (n0 < bytes) ? ((bytes - n0 < 32u) ? (bytes - n0) : 32u) : 0u;
     const u32 n2 = (n0 + n1 < bytes) ? ((bytes - n0 - n1 < 16u) ? (bytes - n0 - n1) : 16u) : 0u;
+    const rsx_vs_rows* rows = &g_rsx_vs_rows;
+    u64 sig = 0;
     if (s->cpu_copy) {
         u8* copy = s->cpu_copy + (off - s->base);
         if (n0) memcpy(copy, c512, n0);
         if (n1) memcpy(copy + n0, xf, n1);
         if (n2) memcpy(copy + n0 + n1, point_row, n2);
         memcpy(dst, copy, bytes);
+    } else if (rows->n && n0 == RSX_DSP_NUM_CONSTANTS * 16u) {
+        const u8* src = (const u8*)c512;
+        for (u32 k = 0; k < rows->n; k++)
+            memcpy(dst + (size_t)rows->lo[k] * 16u, src + (size_t)rows->lo[k] * 16u, (size_t)rows->cnt[k] * 16u);
+        if (n1) memcpy(dst + n0, xf, n1);
+        if (n2) memcpy(dst + n0 + n1, point_row, n2);
+        sig = rows->sig;
     } else {
         if (n0) memcpy(dst, c512, n0);
         if (n1) memcpy(dst + n0, xf, n1);
@@ -2953,11 +2995,13 @@ static void eng_bind_vs_constants_split(void* user, const void* c512, u32 c_byte
     s_vs_cb_seq = s_submit_seq;
     s_vs_cb_off = off;
     s_vs_cb_bytes = bytes;
+    s_vs_cb_sig = sig;
 }
 static int eng_reuse_vs_constants(void* user)
 {
     (void)user;
     if (s_vs_cb_seq != s_submit_seq || !s_vs_cb_bytes) return 0;
+    if (s_vs_cb_sig && s_vs_cb_sig != g_rsx_vs_rows.sig) return 0;   /* another program's rows */
     s_pending.vs_cb_off = s_vs_cb_off;
     s_pending.vs_cb_bytes = s_vs_cb_bytes;
     return 1;

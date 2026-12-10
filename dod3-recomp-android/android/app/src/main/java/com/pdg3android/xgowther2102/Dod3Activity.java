@@ -30,6 +30,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -66,12 +67,15 @@ public class Dod3Activity extends SDLActivity {
     private VirtualPadView mPadView;
     private TextView mFpsView;
     private FrameLayout mExitOverlay;
+    private LinearLayout mBackBarCard;
     private LinearLayout mExitConfirmCard;
     private LinearLayout mQuickMenuCard;
+    private int mQmActiveTab = 0;
     private LinearLayout mTrophyToastView;
     private LinearLayout mPhotoBarView;
-    private TextView mPhotoLegendView;
+    private LinearLayout mPhotoLegendRow;
     private TextView mPhotoFreezeBtn;
+    private GamepadRemapper.RuntimeTable mGpRemap = new GamepadRemapper.RuntimeTable();
     private TextView mPhotoHudBtn;
     private TextView mPhotoSlomoBtn;
     private TextView mPhotoFovTv;
@@ -250,6 +254,7 @@ public class Dod3Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         ensureShaderOverridesExtracted();
         super.onCreate(savedInstanceState);
+        UiSfxPlayer.init(this);
         configureVulkanDriverFromPrefs();
         CrashReporter.install(this);
         CrashReporter.markGameSessionStart(this);
@@ -266,6 +271,7 @@ public class Dod3Activity extends SDLActivity {
         mUiHandler.postDelayed(mRehideRunnable, 600L);
 
         mPadView = new VirtualPadView(this);
+        mGpRemap = GamepadRemapper.loadRuntimeTable(this);
         mPadView.setOnEditRequestedListener(this::enterInGamePadEditor);
         mPadView.setOnPhotoModeRequestedListener(() -> nativeRunPhotoAction(0));
         mPhotoLegendEnabled = getSharedPreferences("dod3_android", MODE_PRIVATE)
@@ -420,7 +426,12 @@ public class Dod3Activity extends SDLActivity {
             mFpsView.setSingleLine(true);
             mFpsView.setClickable(false);
             mFpsView.setFocusable(false);
-            mFpsView.setPadding((int)(8 * d), (int)(3 * d), (int)(8 * d), (int)(3 * d));
+            mFpsView.setPadding((int)(7 * d), (int)(3 * d), (int)(8 * d), (int)(3 * d));
+            mFpsView.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+                if (left != oldL || right != oldR || bottom != oldB) {
+                    syncPadHudAvoidance();
+                }
+            });
             mLayout.addView(mFpsView);
         }
         if (mHudHandler == null) {
@@ -431,19 +442,35 @@ public class Dod3Activity extends SDLActivity {
         }
     }
 
+    private void syncPadHudAvoidance() {
+        if (mPadView == null) return;
+        boolean vis = mHudEnabled && !mCleanScreenshotHidden
+                && mFpsView != null && mFpsView.getVisibility() == View.VISIBLE;
+        int l = mFpsView != null ? mFpsView.getLeft() : 0;
+        int r = mFpsView != null ? mFpsView.getRight() : 0;
+        int b = mFpsView != null ? mFpsView.getBottom() : 0;
+        mPadView.setPerfHudBounds(vis, mPerfPos, l, r, b);
+    }
+
     private void applyPerfHudStyle() {
         if (mFpsView == null) return;
         float d = getResources().getDisplayMetrics().density;
-        float spSize = mPerfSize == 0 ? 8.5f : (mPerfSize == 2 ? 11.5f : 9.8f);
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        float spSize = mPerfSize == 0 ? 8.2f : (mPerfSize == 2 ? 10.8f : 9.2f);
         mFpsView.setTextSize(TypedValue.COMPLEX_UNIT_SP, spSize);
+        mFpsView.setPadding((int)(7 * d), (int)(3 * d), (int)(8 * d), (int)(3 * d));
 
         int bgAlpha = Math.round(255f * clampInt(mPerfBgOpacity, 0, 100) / 100f);
-        int strokeAlpha = Math.round(bgAlpha * 0.45f);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(bgAlpha, 12, 12, 18));
-        bg.setCornerRadius(8 * d);
-        bg.setStroke((int)Math.max(1, d), Color.argb(strokeAlpha, 255, 255, 255));
-        mFpsView.setBackground(bg);
+        if (bgAlpha > 0) {
+            int fill = Color.argb(bgAlpha, 10, 10, 14);
+            int topCol = Color.argb(Math.max(bgAlpha, 210),
+                    Color.red(pal.accentBright), Color.green(pal.accentBright), Color.blue(pal.accentBright));
+            int borderCol = Color.argb(Math.round(bgAlpha * 0.35f), 255, 255, 255);
+            mFpsView.setBackground(ConsoleTheme.topAccentRect(
+                    fill, topCol, borderCol, Math.max(2, Math.round(2 * d)), Math.max(1, Math.round(1 * d))));
+        } else {
+            mFpsView.setBackground(null);
+        }
         mFpsView.setShadowLayer(bgAlpha < 60 ? 3f : 0f, 0f, 1f, 0xCC000000);
 
         RelativeLayout.LayoutParams flp = new RelativeLayout.LayoutParams(
@@ -462,6 +489,8 @@ public class Dod3Activity extends SDLActivity {
         }
         mFpsView.setLayoutParams(flp);
         mFpsView.setVisibility(mHudEnabled ? View.VISIBLE : View.GONE);
+        ConsoleTheme.applyConsoleTypography(mFpsView);
+        mFpsView.post(this::syncPadHudAvoidance);
     }
 
     private void updatePerfHud() {
@@ -491,7 +520,7 @@ public class Dod3Activity extends SDLActivity {
         long fpsX10 = (packed >>> 32) & 0xFFFFFFFFL;
         long msX10  = packed & 0xFFFFFFFFL;
         double fps = fpsX10 / 10.0;
-        double ms  = msX10 / 10.0;
+        double frameMs = (fps > 0.1) ? (1000.0 / fps) : (msX10 / 10.0);
 
         SpannableStringBuilder bar = new SpannableStringBuilder();
         if (fpsX10 > 0) {
@@ -502,12 +531,12 @@ public class Dod3Activity extends SDLActivity {
         }
 
         if (mPerfStyle != PERF_STYLE_FPS_ONLY) {
-            if ((mShowFrametime || mPerfStyle == PERF_STYLE_DETAILED) && msX10 > 0) {
-                appendColored(bar, String.format(Locale.US, " · %.1fms", ms), 0xFFBFD4F2);
+            if ((mShowFrametime || mPerfStyle == PERF_STYLE_DETAILED) && (fpsX10 > 0 || msX10 > 0)) {
+                appendColored(bar, String.format(Locale.US, "  |  %.1fms", frameMs), 0xFFD6D1C9);
             }
             if (perf != null) {
                 if (mShowCpu && (perf.cpuMaxMhz > 0 || perf.cpuLoadPct >= 0)) {
-                    appendColored(bar, " · CPU ", 0xFF8FB4FF);
+                    appendColored(bar, "  |  CPU ", 0xFFF2ECE1);
                     StringBuilder cpuVal = new StringBuilder();
                     if (perf.cpuMaxMhz >= 1000) {
                         cpuVal.append(String.format(Locale.US, "%.2fG", perf.cpuMaxMhz / 1000.0));
@@ -521,7 +550,7 @@ public class Dod3Activity extends SDLActivity {
                     appendColored(bar, cpuVal.toString(), 0xFFE6EDF7);
                 }
                 if (mShowGpu && (perf.gpuMhz > 0 || perf.gpuLoadPct >= 0)) {
-                    appendColored(bar, " · GPU ", 0xFFC59BFF);
+                    appendColored(bar, "  |  GPU ", 0xFFF2ECE1);
                     StringBuilder gpuVal = new StringBuilder();
                     if (perf.gpuMhz > 0) {
                         gpuVal.append(perf.gpuMhz).append("M");
@@ -533,7 +562,7 @@ public class Dod3Activity extends SDLActivity {
                     appendColored(bar, gpuVal.toString(), 0xFFE6EDF7);
                 }
                 if (mShowRam && (perf.appRamMb > 0 || perf.sysTotalMb > 0)) {
-                    appendColored(bar, " · RAM ", 0xFF7CE8D8);
+                    appendColored(bar, "  |  RAM ", 0xFFF2ECE1);
                     String ramStr;
                     if (mPerfStyle == PERF_STYLE_DETAILED && perf.appRamMb > 0 && perf.sysTotalMb > 0) {
                         ramStr = perf.appRamMb + "M ("
@@ -552,8 +581,8 @@ public class Dod3Activity extends SDLActivity {
                     appendColored(bar, ramStr, 0xFFE6EDF7);
                 }
                 if ((mShowTemp || mPerfStyle == PERF_STYLE_DETAILED) && perf.tempC > 0f) {
-                    int tCol = perf.tempC >= 43f ? 0xFFFF6B6B : (perf.tempC >= 38f ? 0xFFFFC857 : 0xFF9BE7FF);
-                    appendColored(bar, String.format(Locale.US, " · %.0f°C", perf.tempC), tCol);
+                    int tCol = perf.tempC >= 43f ? 0xFFFF6B6B : (perf.tempC >= 38f ? 0xFFFFC857 : 0xFFE6EDF7);
+                    appendColored(bar, String.format(Locale.US, "  |  %.0f°C", perf.tempC), tCol);
                 }
             }
         }
@@ -743,6 +772,7 @@ public class Dod3Activity extends SDLActivity {
             nativeSetBackground(false);
         } catch (UnsatisfiedLinkError ignored) {}
         mPerfBusy = false;
+        mGpRemap = GamepadRemapper.loadRuntimeTable(this);
         reloadPerfPrefs();
         if (mHudEnabled) {
             ensurePerfHudCreated();
@@ -875,23 +905,35 @@ public class Dod3Activity extends SDLActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            boolean fromPad = GamepadUtils.isRealGamepadEvent(event);
+        int origCode = event.getKeyCode();
+        boolean fromPad = GamepadUtils.isRealGamepadEvent(event);
+        if (origCode == KeyEvent.KEYCODE_BACK) {
             if (fromPad) {
-                // Xbox One/Series BT View button arrives as KEYCODE_BACK on Android;
-                // translate it to SELECT so pressing View does not exit the game.
+                int target = mGpRemap != null ? mGpRemap.translate(KeyEvent.KEYCODE_BUTTON_SELECT)
+                        : KeyEvent.KEYCODE_BUTTON_SELECT;
                 int devId = event.getDeviceId();
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    SDLControllerManager.onNativePadDown(devId, KeyEvent.KEYCODE_BUTTON_SELECT);
+                    if (event.getRepeatCount() == 0) SDLControllerManager.onNativePadDown(devId, target);
                     return true;
                 } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                    SDLControllerManager.onNativePadUp(devId, KeyEvent.KEYCODE_BUTTON_SELECT);
+                    SDLControllerManager.onNativePadUp(devId, target);
                     return true;
                 }
             } else {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     toggleExitOverlay();
                 }
+                return true;
+            }
+        }
+        if (fromPad && mGpRemap != null && mGpRemap.isRemapped(origCode)) {
+            int mapped = mGpRemap.translate(origCode);
+            int devId = event.getDeviceId();
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0) SDLControllerManager.onNativePadDown(devId, mapped);
+                return true;
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                SDLControllerManager.onNativePadUp(devId, mapped);
                 return true;
             }
         }
@@ -911,9 +953,21 @@ public class Dod3Activity extends SDLActivity {
         ensureExitOverlayCreated();
         if (mExitOverlay == null) return;
         if (mExitOverlay.getVisibility() == View.VISIBLE) {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             hideExitOverlay();
         } else {
             if (mPadView != null) mPadView.resetTouches();
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            if (mBackBarCard != null) {
+                mBackBarCard.setVisibility(View.VISIBLE);
+                float d = getResources().getDisplayMetrics().density;
+                mBackBarCard.setAlpha(0f);
+                mBackBarCard.setTranslationY(36 * d);
+                mBackBarCard.animate().alpha(1f).translationY(0f)
+                        .setDuration(175L).setInterpolator(new DecelerateInterpolator()).start();
+            }
+            if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.GONE);
+            if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
             mExitOverlay.setVisibility(View.VISIBLE);
             mExitOverlay.bringToFront();
         }
@@ -921,285 +975,429 @@ public class Dod3Activity extends SDLActivity {
 
     private void hideExitOverlay() {
         if (mExitOverlay != null) mExitOverlay.setVisibility(View.GONE);
-        if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.VISIBLE);
+        if (mBackBarCard != null) mBackBarCard.setVisibility(View.VISIBLE);
+        if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.GONE);
         if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
         if (mPadView != null) mPadView.resetTouches();
         hideSystemUI();
         bringOverlaysToFront();
     }
 
+    private boolean isSpanishUi() {
+        try {
+            Locale loc = getResources().getConfiguration().getLocales().get(0);
+            return loc != null && "es".equalsIgnoreCase(loc.getLanguage());
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private TextView makeBarBtn(ConsoleTheme.Palette pal, float d, String label, boolean primary) {
+        TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextColor(primary ? pal.ink : pal.text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        b.setPadding(Math.round(13 * d), Math.round(8 * d), Math.round(13 * d), Math.round(8 * d));
+        b.setBackground(primary
+                ? ConsoleTheme.rippleTopAccentRect(pal.ivory, pal.accentBright, 0x33000000, Math.round(3 * d), Math.round(1 * d))
+                : ConsoleTheme.rippleSharp(0xCC1E1E28, pal.border, Math.round(1 * d), 0));
+        return b;
+    }
+
     private void ensureExitOverlayCreated() {
         if (mExitOverlay != null || mLayout == null) return;
-        float d = getResources().getDisplayMetrics().density;
-        int dp = (int) d;
+        final float d = getResources().getDisplayMetrics().density;
+        final ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        final boolean es = isSpanishUi();
 
         mExitOverlay = new FrameLayout(this);
-        mExitOverlay.setBackgroundColor(Color.argb(195, 8, 8, 14));
+        mExitOverlay.setBackgroundColor(0xB8060609);
         mExitOverlay.setClickable(true);
         mExitOverlay.setFocusable(true);
         mExitOverlay.setOnTouchListener((v, ev) -> true);
         mExitOverlay.setVisibility(View.GONE);
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(Math.round(20 * d), Math.round(16 * d), Math.round(20 * d), Math.round(16 * d));
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.argb(245, 20, 18, 26));
-        cardBg.setCornerRadius(14 * d);
-        cardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
-        card.setBackground(cardBg);
-        card.setElevation(12 * d);
-        mExitConfirmCard = card;
+        // 1. Bottom Horizontal "Barra de Atras"
+        mBackBarCard = new LinearLayout(this);
+        mBackBarCard.setOrientation(LinearLayout.HORIZONTAL);
+        mBackBarCard.setGravity(Gravity.CENTER_VERTICAL);
+        mBackBarCard.setPadding(Math.round(18 * d), Math.round(11 * d), Math.round(18 * d), Math.round(11 * d));
+        mBackBarCard.setBackground(ConsoleTheme.topAccentRect(
+                0xF40A0A0E, pal.accentBright, Color.TRANSPARENT, Math.round(2 * d), 0));
+        mBackBarCard.setElevation(12 * d);
 
-        TextView title = new TextView(this);
-        title.setText(R.string.exit_overlay_title);
-        title.setTextColor(Color.rgb(245, 243, 240));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        card.addView(title);
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+        TextView barTitle = new TextView(this);
+        barTitle.setText(es ? "PAUSA · DRAKENGARD 3" : "PAUSED · DRAKENGARD 3");
+        barTitle.setTextColor(pal.text);
+        barTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        barTitle.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        barTitle.setLetterSpacing(0.08f);
+        infoCol.addView(barTitle);
 
-        TextView msg = new TextView(this);
-        msg.setText(R.string.exit_overlay_message);
-        msg.setTextColor(Color.rgb(200, 198, 208));
-        msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        msg.setPadding(0, Math.round(8 * d), 0, Math.round(16 * d));
-        card.addView(msg);
+        TextView barSub = new TextView(this);
+        barSub.setText(es ? "Menú rápido, modo foto CAM o regreso al launcher"
+                          : "Quick menu, CAM photo mode, or return to launcher");
+        barSub.setTextColor(pal.muted);
+        barSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        infoCol.addView(barSub);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        icLp.rightMargin = Math.round(12 * d);
+        mBackBarCard.addView(infoCol, icLp);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        btnRow.setGravity(Gravity.END);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView btnQuick = new TextView(this);
-        btnQuick.setText(R.string.qm_btn_open);
-        btnQuick.setTextColor(Color.WHITE);
-        btnQuick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnQuick.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnQuick.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
-        GradientDrawable qBg = new GradientDrawable();
-        qBg.setColor(Color.argb(220, 44, 52, 82));
-        qBg.setCornerRadius(8 * d);
-        qBg.setStroke(Math.max(1, dp), Color.argb(120, 130, 165, 255));
-        btnQuick.setBackground(qBg);
-        btnQuick.setOnClickListener(v -> showQuickMenuPanel());
+        TextView btnQuick = makeBarBtn(pal, d, getString(R.string.qm_btn_open), false);
+        btnQuick.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TAB);
+            showQuickMenuPanel(true);
+        });
         LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        qLp.rightMargin = Math.round(8 * d);
+        qLp.rightMargin = Math.round(7 * d);
         btnRow.addView(btnQuick, qLp);
 
-        TextView btnResume = new TextView(this);
-        btnResume.setText(R.string.exit_overlay_resume);
-        btnResume.setTextColor(Color.WHITE);
-        btnResume.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnResume.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnResume.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
-        GradientDrawable resumeBg = new GradientDrawable();
-        resumeBg.setColor(Color.argb(200, 56, 56, 74));
-        resumeBg.setCornerRadius(8 * d);
-        resumeBg.setStroke(Math.max(1, dp), Color.argb(80, 255, 255, 255));
-        btnResume.setBackground(resumeBg);
-        btnResume.setOnClickListener(v -> hideExitOverlay());
+        TextView btnCam = makeBarBtn(pal, d, es ? "Modo Foto CAM" : "Photo CAM", false);
+        btnCam.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
+            try { nativeRunPhotoAction(0); } catch (Throwable ignored) {}
+            hideExitOverlay();
+        });
+        LinearLayout.LayoutParams cLp2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp2.rightMargin = Math.round(7 * d);
+        btnRow.addView(btnCam, cLp2);
+
+        TextView btnResume = makeBarBtn(pal, d, getString(R.string.exit_overlay_resume), true);
+        btnResume.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            hideExitOverlay();
+        });
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rLp.rightMargin = Math.round(8 * d);
+        rLp.rightMargin = Math.round(7 * d);
         btnRow.addView(btnResume, rLp);
 
-        TextView btnExit = new TextView(this);
-        btnExit.setText(R.string.exit_overlay_exit);
-        btnExit.setTextColor(Color.WHITE);
-        btnExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnExit.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnExit.setPadding(Math.round(12 * d), Math.round(9 * d), Math.round(12 * d), Math.round(9 * d));
-        GradientDrawable exitBg = new GradientDrawable();
-        exitBg.setColor(Color.rgb(198, 40, 48));
-        exitBg.setCornerRadius(8 * d);
-        exitBg.setStroke(Math.max(1, dp), Color.rgb(229, 57, 65));
-        btnExit.setBackground(exitBg);
-        btnExit.setOnClickListener(v -> exitToLauncher());
-        btnRow.addView(btnExit);
+        TextView btnExitBar = new TextView(this);
+        btnExitBar.setText(getString(R.string.exit_overlay_exit));
+        btnExitBar.setTextColor(Color.WHITE);
+        btnExitBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        btnExitBar.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        btnExitBar.setPadding(Math.round(13 * d), Math.round(8 * d), Math.round(13 * d), Math.round(8 * d));
+        btnExitBar.setBackground(ConsoleTheme.rippleSharp(pal.accent, pal.accentBright, Math.round(1 * d), 0));
+        btnExitBar.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+            if (mBackBarCard != null) mBackBarCard.setVisibility(View.GONE);
+            if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
+            if (mExitConfirmCard != null) {
+                mExitConfirmCard.setVisibility(View.VISIBLE);
+                mExitConfirmCard.setAlpha(0f);
+                mExitConfirmCard.animate().alpha(1f).setDuration(180L).start();
+            }
+        });
+        btnRow.addView(btnExitBar);
+        mBackBarCard.addView(btnRow);
 
-        card.addView(btnRow);
-        int cW = Math.min(Math.round(390 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
-        FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(
-                cW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        mExitOverlay.addView(card, cLp);
+        mExitOverlay.addView(mBackBarCard, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
+        // 2. Minimalist Full-Screen "ATENCION" Exit Screen
+        mExitConfirmCard = new LinearLayout(this);
+        mExitConfirmCard.setOrientation(LinearLayout.VERTICAL);
+        mExitConfirmCard.setGravity(Gravity.CENTER);
+        mExitConfirmCard.setBackgroundColor(0xF5050507);
+        mExitConfirmCard.setPadding(Math.round(48 * d), Math.round(28 * d), Math.round(48 * d), Math.round(28 * d));
+        mExitConfirmCard.setVisibility(View.GONE);
+
+        TextView alertHdr = new TextView(this);
+        alertHdr.setText(es ? "ATENCIÓN" : "ALERT");
+        alertHdr.setTextColor(0xFFFACC15);
+        alertHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        alertHdr.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        alertHdr.setLetterSpacing(0.14f);
+        alertHdr.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ahLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ahLp.bottomMargin = Math.round(12 * d);
+        mExitConfirmCard.addView(alertHdr, ahLp);
+
+        int ruleW = Math.min(Math.round(520 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.72f));
+        mExitConfirmCard.addView(ConsoleTheme.hairline(this, pal.borderStrong),
+                new LinearLayout.LayoutParams(ruleW, Math.round(1 * d)));
+
+        TextView alertMsg = new TextView(this);
+        alertMsg.setText(R.string.exit_overlay_message);
+        alertMsg.setTextColor(pal.text);
+        alertMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        alertMsg.setGravity(Gravity.CENTER);
+        alertMsg.setLineSpacing(Math.round(3 * d), 1.15f);
+        alertMsg.setPadding(Math.round(12 * d), Math.round(16 * d), Math.round(12 * d), Math.round(16 * d));
+        mExitConfirmCard.addView(alertMsg, new LinearLayout.LayoutParams(
+                ruleW, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        mExitConfirmCard.addView(ConsoleTheme.hairline(this, pal.borderStrong),
+                new LinearLayout.LayoutParams(ruleW, Math.round(1 * d)));
+
+        LinearLayout confirmBtns = new LinearLayout(this);
+        confirmBtns.setOrientation(LinearLayout.HORIZONTAL);
+        confirmBtns.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                ruleW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbLp.topMargin = Math.round(18 * d);
+
+        TextView btnCancelExit = makeBarBtn(pal, d, getString(R.string.btn_cancel), false);
+        btnCancelExit.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            mExitConfirmCard.setVisibility(View.GONE);
+            mBackBarCard.setVisibility(View.VISIBLE);
+        });
+        LinearLayout.LayoutParams ceLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ceLp.rightMargin = Math.round(12 * d);
+        confirmBtns.addView(btnCancelExit, ceLp);
+
+        TextView btnConfirmExit = new TextView(this);
+        btnConfirmExit.setText(R.string.exit_overlay_exit);
+        btnConfirmExit.setTextColor(pal.ink);
+        btnConfirmExit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btnConfirmExit.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        btnConfirmExit.setPadding(Math.round(16 * d), Math.round(9 * d), Math.round(16 * d), Math.round(9 * d));
+        btnConfirmExit.setBackground(ConsoleTheme.rippleTopAccentRect(
+                pal.ivory, pal.accentBright, 0x33000000, Math.round(3 * d), Math.round(1 * d)));
+        btnConfirmExit.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            exitToLauncher();
+        });
+        confirmBtns.addView(btnConfirmExit);
+        mExitConfirmCard.addView(confirmBtns, cbLp);
+
+        mExitOverlay.addView(mExitConfirmCard, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // 3. Left-Anchored Architectural SideMenu
         mQuickMenuCard = new LinearLayout(this);
         mQuickMenuCard.setOrientation(LinearLayout.VERTICAL);
-        mQuickMenuCard.setPadding(Math.round(16 * d), Math.round(14 * d), Math.round(16 * d), Math.round(14 * d));
-        GradientDrawable qCardBg = new GradientDrawable();
-        qCardBg.setColor(Color.argb(245, 20, 18, 26));
-        qCardBg.setCornerRadius(14 * d);
-        qCardBg.setStroke(Math.max(1, dp), Color.argb(170, 229, 57, 65));
-        mQuickMenuCard.setBackground(qCardBg);
-        mQuickMenuCard.setElevation(12 * d);
+        mQuickMenuCard.setBackground(ConsoleTheme.sharpRect(pal.panelSolid, pal.border, Math.round(1 * d), 0));
+        mQuickMenuCard.setElevation(14 * d);
         mQuickMenuCard.setVisibility(View.GONE);
-        int qW = Math.min(Math.round(520 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f));
-        int qH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.86f);
-        FrameLayout.LayoutParams qCardLp = new FrameLayout.LayoutParams(qW, qH, Gravity.CENTER);
+        int qW = Math.min(Math.round(368 * d), Math.round(getResources().getDisplayMetrics().widthPixels * 0.56f));
+        FrameLayout.LayoutParams qCardLp = new FrameLayout.LayoutParams(
+                qW, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START);
         mExitOverlay.addView(mQuickMenuCard, qCardLp);
 
         RelativeLayout.LayoutParams oLp = new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
+        ConsoleTheme.applyConsoleTypography(mExitOverlay);
         mLayout.addView(mExitOverlay, oLp);
     }
 
     private void showQuickMenuPanel() {
+        showQuickMenuPanel(false);
+    }
+
+    private void showQuickMenuPanel(boolean animateSlide) {
         if (mQuickMenuCard == null || mExitConfirmCard == null) return;
-        float d = getResources().getDisplayMetrics().density;
+        final float d = getResources().getDisplayMetrics().density;
+        final ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        final boolean es = isSpanishUi();
         IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
         mQuickMenuCard.removeAllViews();
 
-        LinearLayout hdr = new LinearLayout(this);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-        hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(0, 0, 0, Math.round(8 * d));
-
-        TextView qt = new TextView(this);
-        qt.setText(R.string.qm_title);
-        qt.setTextColor(Color.rgb(245, 243, 240));
-        qt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        qt.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        hdr.addView(qt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView btnDone = new TextView(this);
-        btnDone.setText(R.string.exit_overlay_resume);
-        btnDone.setTextColor(Color.WHITE);
-        btnDone.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        btnDone.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        btnDone.setPadding(Math.round(12 * d), Math.round(6 * d), Math.round(12 * d), Math.round(6 * d));
-        GradientDrawable dBg = new GradientDrawable();
-        dBg.setColor(Color.rgb(198, 40, 48));
-        dBg.setCornerRadius(7 * d);
-        btnDone.setBackground(dBg);
-        btnDone.setOnClickListener(v -> hideExitOverlay());
-        hdr.addView(btnDone);
-        mQuickMenuCard.addView(hdr);
+        LinearLayout hdrBar = ConsoleTheme.buildIvoryHeader(
+                this, pal, getString(R.string.qm_title).toUpperCase(Locale.ROOT), null);
+        TextView btnClose = new TextView(this);
+        btnClose.setText(getString(R.string.exit_overlay_resume));
+        btnClose.setTextColor(Color.WHITE);
+        btnClose.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        btnClose.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        btnClose.setPadding(Math.round(10 * d), Math.round(4 * d), Math.round(10 * d), Math.round(4 * d));
+        btnClose.setBackground(ConsoleTheme.rippleSharp(pal.accent, pal.accentBright, Math.round(1 * d), 0));
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            hideExitOverlay();
+        });
+        hdrBar.addView(btnClose);
+        mQuickMenuCard.addView(hdrBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         try {
             String drvInfo = nativeGetVulkanDriverInfo();
             if (drvInfo != null && !drvInfo.isEmpty()) {
                 TextView drvTv = new TextView(this);
                 drvTv.setText(drvInfo);
-                drvTv.setTextColor(Color.rgb(160, 160, 180));
-                drvTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-                drvTv.setPadding(0, 0, 0, Math.round(6 * d));
+                drvTv.setTextColor(pal.muted);
+                drvTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+                drvTv.setPadding(Math.round(12 * d), Math.round(5 * d), Math.round(12 * d), Math.round(4 * d));
                 mQuickMenuCard.addView(drvTv);
             }
         } catch (Throwable ignored) {}
 
+        // 3 sharp sub-tabs: AJUSTES | TRUCOS | EBOOT 1.01
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setBackgroundColor(0xE80A0A0E);
+        String[] tabNames = {
+            es ? "AJUSTES" : "SETTINGS",
+            es ? "TRUCOS" : "CHEATS",
+            "EBOOT 1.01"
+        };
+        if (mQmActiveTab < 0 || mQmActiveTab > 2) mQmActiveTab = 0;
+        for (int i = 0; i < 3; i++) {
+            final int ti = i;
+            boolean sel = (i == mQmActiveTab);
+            TextView tb = new TextView(this);
+            tb.setText(tabNames[i]);
+            tb.setGravity(Gravity.CENTER);
+            tb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tb.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            tb.setPadding(Math.round(6 * d), Math.round(8 * d), Math.round(6 * d), Math.round(8 * d));
+            tb.setTextColor(sel ? pal.ink : pal.muted);
+            tb.setBackground(sel
+                    ? ConsoleTheme.topAccentRect(pal.ivory, pal.accentBright, Color.TRANSPARENT, Math.round(2 * d), 0)
+                    : ConsoleTheme.rippleSharp(Color.TRANSPARENT, Color.TRANSPARENT, 0, 0));
+            tb.setOnClickListener(v -> {
+                if (mQmActiveTab != ti) {
+                    mQmActiveTab = ti;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    showQuickMenuPanel(false);
+                }
+            });
+            tabRow.addView(tb, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        mQuickMenuCard.addView(tabRow);
+        mQuickMenuCard.addView(ConsoleTheme.hairline(this, pal.border), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.round(1 * d)));
+
         ScrollView sv = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(12 * d), Math.round(14 * d));
 
-        String rawScale = ini.get("RSX_SCALE", "1").trim();
-        if (rawScale.isEmpty() || "1.0".equals(rawScale)) rawScale = "1";
-        addQmChoice(body, d, getString(R.string.gfx_res_title),
-                new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x" },
-                new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
-                rawScale, v -> applyLiveIni(ini, "RSX_SCALE", v));
+        if (mQmActiveTab == 0) {
+            String rawScale = ini.get("RSX_SCALE", "1").trim();
+            if (rawScale.isEmpty() || "1.0".equals(rawScale)) rawScale = "1";
+            addQmChoice(body, d, getString(R.string.gfx_res_title),
+                    new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x" },
+                    new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
+                    rawScale, v -> applyLiveIni(ini, "RSX_SCALE", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_fps_title),
-                new String[]{ "30", "40", "45", "60", "90", "120", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
-                new String[]{ "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
-                ini.get("DOD3_FPS", ""), v -> applyLiveIni(ini, "DOD3_FPS", v));
+            addQmChoice(body, d, getString(R.string.gfx_fps_title),
+                    new String[]{ "30", "40", "45", "60", "90", "120", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
+                    new String[]{ "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
+                    ini.get("DOD3_FPS", ""), v -> applyLiveIni(ini, "DOD3_FPS", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_aspect_title),
-                new String[]{ "16:9", "16:10", getString(R.string.opt_auto), "20:9", "21:9" },
-                new String[]{ "", "16:10", "auto", "20:9", "21:9" },
-                ini.get("DOD3_ASPECT", ""), v -> applyLiveIni(ini, "DOD3_ASPECT", v));
+            addQmChoice(body, d, getString(R.string.gfx_aspect_title),
+                    new String[]{ "16:9", "16:10", getString(R.string.opt_auto), "20:9", "21:9" },
+                    new String[]{ "", "16:10", "auto", "20:9", "21:9" },
+                    ini.get("DOD3_ASPECT", ""), v -> applyLiveIni(ini, "DOD3_ASPECT", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_fov_title),
-                new String[]{ getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
-                new String[]{ "", "5", "10", "15", "20", "25", "30" },
-                ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
+            addQmChoice(body, d, getString(R.string.gfx_fov_title),
+                    new String[]{ getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
+                    new String[]{ "", "5", "10", "15", "20", "25", "30" },
+                    ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_fsr_title),
-                new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS" },
-                new String[]{ "", "1", "2" },
-                ini.get("RSX_FSR", "").toLowerCase(), v -> applyLiveIni(ini, "RSX_FSR", v));
+            addQmChoice(body, d, getString(R.string.gfx_fsr_title),
+                    new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS" },
+                    new String[]{ "", "1", "2" },
+                    ini.get("RSX_FSR", "").toLowerCase(), v -> applyLiveIni(ini, "RSX_FSR", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
-                new String[]{ "0.3", "0.5", "0.7", "0.9" },
-                new String[]{ "0.3", "0.5", "0.7", "0.9" },
-                ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
+            addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
+                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                    ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_af_title),
-                new String[]{ "1x", "4x", "8x", "16x" },
-                new String[]{ "1", "4", "8", "16" },
-                ini.get("RSX_ANISO", "4"), v -> applyLiveIni(ini, "RSX_ANISO", v));
+            addQmChoice(body, d, getString(R.string.gfx_af_title),
+                    new String[]{ "1x", "4x", "8x", "16x" },
+                    new String[]{ "1", "4", "8", "16" },
+                    ini.get("RSX_ANISO", "4"), v -> applyLiveIni(ini, "RSX_ANISO", v));
 
-        addQmChoice(body, d, getString(R.string.gfx_blood_title),
-                new String[]{ getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },
-                new String[]{ "", "border", "0" },
-                ini.get("DOD3_SCREEN_BLOOD", ""), v -> applyLiveIni(ini, "DOD3_SCREEN_BLOOD", v));
+            addQmChoice(body, d, getString(R.string.gfx_blood_title),
+                    new String[]{ getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },
+                    new String[]{ "", "border", "0" },
+                    ini.get("DOD3_SCREEN_BLOOD", ""), v -> applyLiveIni(ini, "DOD3_SCREEN_BLOOD", v));
 
-        addQmSwitch(body, d, getString(R.string.gfx_aa_title), "fxaa".equalsIgnoreCase(ini.get("RSX_AA", "")),
-                on -> applyLiveIni(ini, "RSX_AA", on ? "fxaa" : ""));
-        addQmSwitch(body, d, getString(R.string.gfx_postfx_title), ini.getBool("DOD3_POSTFX", true),
-                on -> applyLiveIni(ini, "DOD3_POSTFX", on ? "" : "0"));
-        addQmSwitch(body, d, getString(R.string.gfx_dof_title), ini.getBool("DOD3_DOF", true),
-                on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
-        addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
-                on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
-        addQmSwitch(body, d, getString(R.string.gfx_low_latency_title), ini.getBool("DOD3_LOW_LATENCY", false),
-                on -> applyLiveIni(ini, "DOD3_LOW_LATENCY", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.gfx_aa_title), "fxaa".equalsIgnoreCase(ini.get("RSX_AA", "")),
+                    on -> applyLiveIni(ini, "RSX_AA", on ? "fxaa" : ""));
+            addQmSwitch(body, d, getString(R.string.gfx_postfx_title), ini.getBool("DOD3_POSTFX", true),
+                    on -> applyLiveIni(ini, "DOD3_POSTFX", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_dof_title), ini.getBool("DOD3_DOF", true),
+                    on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
+                    on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_low_latency_title), ini.getBool("DOD3_LOW_LATENCY", false),
+                    on -> applyLiveIni(ini, "DOD3_LOW_LATENCY", on ? "1" : ""));
 
-        SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
-        addQmSwitch(body, d, getString(R.string.perf_show_title), mHudEnabled, on -> {
-            mHudEnabled = on;
-            prefs.edit().putBoolean("fps_hud", on).apply();
-            if (on) {
-                ensurePerfHudCreated();
-                applyPerfHudStyle();
-                if (mHudHandler != null) {
-                    mHudHandler.removeCallbacks(mHudTick);
-                    mHudHandler.postDelayed(mHudTick, 200);
+            SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+            addQmSwitch(body, d, getString(R.string.perf_show_title), mHudEnabled, on -> {
+                mHudEnabled = on;
+                prefs.edit().putBoolean("fps_hud", on).apply();
+                if (on) {
+                    ensurePerfHudCreated();
+                    applyPerfHudStyle();
+                    if (mHudHandler != null) {
+                        mHudHandler.removeCallbacks(mHudTick);
+                        mHudHandler.postDelayed(mHudTick, 200);
+                    }
+                } else if (mFpsView != null) {
+                    mFpsView.setVisibility(View.GONE);
                 }
-            } else if (mFpsView != null) {
-                mFpsView.setVisibility(View.GONE);
-            }
-        });
-        addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
-            prefs.edit().putBoolean("pad_visible", on).apply();
-            applyPadVisibility(on, prefs.getInt("pad_opacity", 75));
-        });
+                syncPadHudAvoidance();
+            });
+            addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
+                prefs.edit().putBoolean("pad_visible", on).apply();
+                applyPadVisibility(on, prefs.getInt("pad_opacity", 75));
+            });
+        } else if (mQmActiveTab == 1) {
+            addQmLabel(body, d, getString(R.string.cheats_sec_title));
+            addQmSwitch(body, d, getString(R.string.cheat_health_title), ini.getBool("DOD3_CHEAT_HEALTH", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_HEALTH", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_intoner_title), ini.getBool("DOD3_CHEAT_INTONER", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_INTONER", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_items_title), ini.getBool("DOD3_CHEAT_ITEMS", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_ITEMS", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_time_title), ini.getBool("DOD3_CHEAT_TIME", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_TIME", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_song_title), ini.getBool("DOD3_SONG_AUTOPLAY", false),
+                    on -> applyLiveIni(ini, "DOD3_SONG_AUTOPLAY", on ? "1" : ""));
 
-        addQmLabel(body, d, getString(R.string.cheats_sec_title));
-        addQmSwitch(body, d, getString(R.string.cheat_health_title), ini.getBool("DOD3_CHEAT_HEALTH", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_HEALTH", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_intoner_title), ini.getBool("DOD3_CHEAT_INTONER", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_INTONER", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_items_title), ini.getBool("DOD3_CHEAT_ITEMS", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_ITEMS", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_time_title), ini.getBool("DOD3_CHEAT_TIME", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_TIME", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_song_title), ini.getBool("DOD3_SONG_AUTOPLAY", false),
-                on -> applyLiveIni(ini, "DOD3_SONG_AUTOPLAY", on ? "1" : ""));
-
-        addQmLabel(body, d, getString(R.string.cheats_exp_title));
-        addQmSwitch(body, d, getString(R.string.cheat_stamina_title), ini.getBool("DOD3_CHEAT_STAMINA", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_STAMINA", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_air_title), ini.getBool("DOD3_CHEAT_AIR_STEP", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_AIR_STEP", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_ohk_title), ini.getBool("DOD3_CHEAT_OHK", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_OHK", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_allies_title), ini.getBool("DOD3_CHEAT_ALLIES", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_ALLIES", on ? "1" : ""));
-        addQmChoice(body, d, getString(R.string.cheat_exp_title),
-                new String[]{ "1x", "2x", "5x" }, new String[]{ "", "2", "5" },
-                ini.get("DOD3_CHEAT_EXP", ""), v -> applyLiveIni(ini, "DOD3_CHEAT_EXP", v));
-        addQmSwitch(body, d, getString(R.string.cheat_materials_title), ini.getBool("DOD3_CHEAT_MATERIALS", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_MATERIALS", on ? "1" : ""));
-        addQmSwitch(body, d, getString(R.string.cheat_gold_title), ini.getBool("DOD3_CHEAT_GOLD", false),
-                on -> applyLiveIni(ini, "DOD3_CHEAT_GOLD", on ? "1" : ""));
-
-        addEbootToolsSection(body, d);
+            addQmLabel(body, d, getString(R.string.cheats_exp_title));
+            addQmSwitch(body, d, getString(R.string.cheat_stamina_title), ini.getBool("DOD3_CHEAT_STAMINA", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_STAMINA", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_air_title), ini.getBool("DOD3_CHEAT_AIR_STEP", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_AIR_STEP", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_ohk_title), ini.getBool("DOD3_CHEAT_OHK", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_OHK", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_allies_title), ini.getBool("DOD3_CHEAT_ALLIES", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_ALLIES", on ? "1" : ""));
+            addQmChoice(body, d, getString(R.string.cheat_exp_title),
+                    new String[]{ "1x", "2x", "5x" }, new String[]{ "", "2", "5" },
+                    ini.get("DOD3_CHEAT_EXP", ""), v -> applyLiveIni(ini, "DOD3_CHEAT_EXP", v));
+            addQmSwitch(body, d, getString(R.string.cheat_materials_title), ini.getBool("DOD3_CHEAT_MATERIALS", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_MATERIALS", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.cheat_gold_title), ini.getBool("DOD3_CHEAT_GOLD", false),
+                    on -> applyLiveIni(ini, "DOD3_CHEAT_GOLD", on ? "1" : ""));
+        } else {
+            addEbootToolsSection(body, d);
+        }
 
         sv.addView(body);
         mQuickMenuCard.addView(sv, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (mBackBarCard != null) mBackBarCard.setVisibility(View.GONE);
         mExitConfirmCard.setVisibility(View.GONE);
+        ConsoleTheme.applyConsoleTypography(mQuickMenuCard);
         mQuickMenuCard.setVisibility(View.VISIBLE);
+
+        if (animateSlide) {
+            mQuickMenuCard.setAlpha(0f);
+            mQuickMenuCard.setTranslationX(-48 * d);
+            mQuickMenuCard.animate().alpha(1f).translationX(0f)
+                    .setDuration(185L).setInterpolator(new DecelerateInterpolator()).start();
+        }
     }
 
     private void applyLiveIni(IniStore ini, String key, String val) {
@@ -1269,30 +1467,35 @@ public class Dod3Activity extends SDLActivity {
                 freeCamNow ? getString(R.string.qm_eboot_exit_freecam) : "FreeCam", freeCamNow);
         freeCamBtnRef[0] = btnFreeCam;
         btnFreeCam.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
             nativeRunPhotoAction(0);
             syncFreeCamBtn.run();
         });
 
         TextView btnPhotoCombo = makeQmToolPill(d, "Photo Mode", freeCamNow && frozenNow && hudHiddenNow);
         btnPhotoCombo.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
             nativeRunPhotoAction(8);
             hideExitOverlay();
         });
 
         TextView btnHud = makeQmToolPill(d, "HUD", hudHiddenNow);
         btnHud.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             nativeRunPhotoAction(2);
             styleQmPill(btnHud, d, (safeGetPhotoModeState() & 4) != 0);
         });
 
         TextView btnFreeze = makeQmToolPill(d, getString(R.string.photo_btn_freeze), frozenNow);
         btnFreeze.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             nativeRunPhotoAction(1);
             styleQmPill(btnFreeze, d, (safeGetPhotoModeState() & 2) != 0);
         });
 
         TextView btnPause = makeQmToolPill(d, "Pause", mQmPaused);
         btnPause.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             mQmPaused = !mQmPaused;
             styleQmPill(btnPause, d, mQmPaused);
             runCmd.onPick("Pause");
@@ -1300,6 +1503,7 @@ public class Dod3Activity extends SDLActivity {
 
         TextView btnStatUnit = makeQmToolPill(d, "Stat Unit", mQmStatUnit);
         btnStatUnit.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             mQmStatUnit = !mQmStatUnit;
             styleQmPill(btnStatUnit, d, mQmStatUnit);
             runCmd.onPick("Stat Unit");
@@ -1307,6 +1511,7 @@ public class Dod3Activity extends SDLActivity {
 
         TextView btnStatFps = makeQmToolPill(d, "Stat FPS", mQmStatFps);
         btnStatFps.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             mQmStatFps = !mQmStatFps;
             styleQmPill(btnStatFps, d, mQmStatFps);
             runCmd.onPick("Stat FPS");
@@ -1334,21 +1539,24 @@ public class Dod3Activity extends SDLActivity {
         TextView btnHelp = makeQmToolPill(d, getString(R.string.qm_eboot_help_btn), false);
 
         btnSlomo.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             nativeRunPhotoAction(3);
             int idx = (safeGetPhotoModeState() >>> 3) & 0xF;
             btnSlomo.setText(slomoLabels[idx % 3]);
             styleQmPill(btnSlomo, d, idx != 0);
         });
-        btnFovMinus.setOnClickListener(v -> nativeRunPhotoAction(4));
-        btnFovReset.setOnClickListener(v -> nativeRunPhotoAction(6));
-        btnFovPlus.setOnClickListener(v -> nativeRunPhotoAction(5));
-        btnTeleport.setOnClickListener(v -> nativeRunPhotoAction(7));
+        btnFovMinus.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(4); });
+        btnFovReset.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(6); });
+        btnFovPlus.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(5); });
+        btnTeleport.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM); nativeRunPhotoAction(7); });
         btnWire.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             mQmWireframe = !mQmWireframe;
             styleQmPill(btnWire, d, mQmWireframe);
             runCmd.onPick(mQmWireframe ? "Viewmode Wireframe" : "Viewmode Lit");
         });
         btnReset.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             nativeRunPhotoAction(9);
             styleQmPill(btnFreeCam, d, false);
             styleQmPill(btnPhotoCombo, d, false);
@@ -1363,6 +1571,7 @@ public class Dod3Activity extends SDLActivity {
             mQmWireframe = false; styleQmPill(btnWire, d, false); runCmd.onPick("Viewmode Lit");
         });
         btnHelp.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
             new AlertDialog.Builder(this, R.style.PDG3DialogTheme)
                     .setTitle(R.string.qm_eboot_help_title)
                     .setMessage(R.string.qm_eboot_help_body)
@@ -1399,9 +1608,9 @@ public class Dod3Activity extends SDLActivity {
         cmdInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
         cmdInput.setPadding(Math.round(9 * d), Math.round(6 * d), Math.round(9 * d), Math.round(6 * d));
         GradientDrawable inBg = new GradientDrawable();
-        inBg.setColor(Color.rgb(30, 30, 42));
-        inBg.setCornerRadius(6 * d);
-        inBg.setStroke(Math.max(1, (int) d), Color.argb(90, 255, 255, 255));
+        inBg.setColor(0xE014141C);
+        inBg.setCornerRadius(0);
+        inBg.setStroke(Math.max(1, (int) d), 0x44FFFFFF);
         cmdInput.setBackground(inBg);
         cmdInput.setOnEditorActionListener((v, actionId, ev) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
@@ -1420,7 +1629,10 @@ public class Dod3Activity extends SDLActivity {
         btnRun.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         btnRun.setPadding(Math.round(12 * d), Math.round(6 * d), Math.round(12 * d), Math.round(6 * d));
         styleQmPill(btnRun, d, true);
-        btnRun.setOnClickListener(v -> runCmd.onPick(cmdInput.getText().toString()));
+        btnRun.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            runCmd.onPick(cmdInput.getText().toString());
+        });
         inputRow.addView(btnRun);
         parent.addView(inputRow);
         parent.addView(statusTv);
@@ -1445,25 +1657,30 @@ public class Dod3Activity extends SDLActivity {
     }
 
     private void addQmLabel(LinearLayout parent, float d, String text) {
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(Color.rgb(229, 90, 96));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setText(text.toUpperCase(Locale.ROOT));
+        tv.setTextColor(pal.accentBright);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        tv.setLetterSpacing(0.08f);
         tv.setPadding(0, Math.round(10 * d), 0, Math.round(4 * d));
         parent.addView(tv);
+        parent.addView(ConsoleTheme.hairline(this, pal.border), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(1 * d))));
     }
 
     private interface QmStrCb { void onPick(String v); }
     private interface QmBoolCb { void onToggle(boolean b); }
 
     private void addQmChoice(LinearLayout parent, float d, String label, String[] names, String[] vals, String cur, QmStrCb cb) {
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, Math.round(4 * d), 0, Math.round(4 * d));
+        row.setPadding(0, Math.round(6 * d), 0, Math.round(6 * d));
         TextView t = new TextView(this);
         t.setText(label);
-        t.setTextColor(Color.rgb(225, 224, 232));
+        t.setTextColor(pal.text);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         row.addView(t);
@@ -1482,29 +1699,33 @@ public class Dod3Activity extends SDLActivity {
             b.setPadding(Math.round(9 * d), Math.round(4 * d), Math.round(9 * d), Math.round(4 * d));
             styleQmPill(b, d, vals[i].equalsIgnoreCase(cur));
             b.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
                 for (int k = 0; k < btns.length; k++) styleQmPill(btns[k], d, k == idx);
                 cb.onPick(vals[idx]);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.rightMargin = Math.round(5 * d);
-            lp.topMargin = Math.round(3 * d);
+            lp.topMargin = Math.round(4 * d);
             pills.addView(b, lp);
             btns[i] = b;
         }
         hs.addView(pills);
         row.addView(hs);
         parent.addView(row);
+        parent.addView(ConsoleTheme.hairline(this, 0x1AFFFFFF), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(1 * d))));
     }
 
     private void addQmSwitch(LinearLayout parent, float d, String label, boolean init, QmBoolCb cb) {
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, Math.round(5 * d), 0, Math.round(5 * d));
+        row.setPadding(0, Math.round(6 * d), 0, Math.round(6 * d));
         TextView t = new TextView(this);
         t.setText(label);
-        t.setTextColor(Color.rgb(225, 224, 232));
+        t.setTextColor(pal.text);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         row.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1517,21 +1738,23 @@ public class Dod3Activity extends SDLActivity {
         styleQmPill(pill, d, init);
         row.setOnClickListener(v -> {
             st[0] = !st[0];
+            UiSfxPlayer.play(this, st[0] ? UiSfxPlayer.Sfx.TOGGLE_ON : UiSfxPlayer.Sfx.TOGGLE_OFF);
             pill.setText(st[0] ? R.string.opt_on : R.string.opt_off);
             styleQmPill(pill, d, st[0]);
             cb.onToggle(st[0]);
         });
         row.addView(pill);
         parent.addView(row);
+        parent.addView(ConsoleTheme.hairline(this, 0x1AFFFFFF), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(1 * d))));
     }
 
     private void styleQmPill(TextView b, float d, boolean active) {
-        b.setTextColor(active ? Color.WHITE : Color.rgb(175, 175, 190));
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(active ? Color.rgb(198, 40, 48) : Color.argb(180, 46, 46, 62));
-        g.setCornerRadius(6 * d);
-        g.setStroke(Math.max(1, (int) d), active ? Color.rgb(229, 90, 96) : Color.argb(90, 255, 255, 255));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.argb(64, 255, 255, 255)), g, null));
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        b.setTextColor(active ? pal.ink : pal.muted);
+        b.setBackground(active
+                ? ConsoleTheme.rippleTopAccentRect(pal.ivory, pal.accentBright, 0x33000000, Math.round(2 * d), Math.max(1, (int) d))
+                : ConsoleTheme.rippleSharp(0xB8181822, pal.border, Math.max(1, (int) d), 0));
     }
 
     private void pollTrophyToast() {
@@ -1579,11 +1802,9 @@ public class Dod3Activity extends SDLActivity {
             strokeCol = Color.rgb(210, 218, 230);
             gradeText = getString(R.string.trophy_grade_silver);
         }
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(235, 18, 18, 28));
-        bg.setCornerRadius(10 * d);
-        bg.setStroke(Math.max(1, (int) (1.5f * d)), strokeCol);
-        mTrophyToastView.setBackground(bg);
+        mTrophyToastView.setBackground(ConsoleTheme.topAccentRect(
+                0xEC0A0A0E, strokeCol, 0x33FFFFFF, Math.round(3 * d), Math.max(1, (int) d)));
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TROPHY);
 
         if (png != null && png.length > 0) {
             Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
@@ -1673,17 +1894,16 @@ public class Dod3Activity extends SDLActivity {
     private void showComboToast(String msg) {
         if (mLayout == null || isFinishing() || isDestroyed() || msg == null || msg.isEmpty()) return;
         float d = getResources().getDisplayMetrics().density;
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         if (mComboToastView == null) {
             mComboToastView = new TextView(this);
-            mComboToastView.setTextColor(Color.WHITE);
-            mComboToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-            mComboToastView.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            mComboToastView.setPadding(Math.round(14 * d), Math.round(6 * d), Math.round(14 * d), Math.round(6 * d));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.argb(225, 22, 22, 34));
-            bg.setCornerRadius(16 * d);
-            bg.setStroke(Math.max(1, (int) d), Color.argb(190, 229, 57, 65));
-            mComboToastView.setBackground(bg);
+            mComboToastView.setTextColor(pal.text);
+            mComboToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            mComboToastView.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            mComboToastView.setLetterSpacing(0.06f);
+            mComboToastView.setPadding(Math.round(14 * d), Math.round(7 * d), Math.round(14 * d), Math.round(7 * d));
+            mComboToastView.setBackground(ConsoleTheme.topAccentRect(
+                    0xEE0A0A0E, pal.accentBright, pal.border, Math.round(2 * d), Math.max(1, (int) d)));
             RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
             lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
@@ -1694,14 +1914,15 @@ public class Dod3Activity extends SDLActivity {
         RelativeLayout.LayoutParams clp = (RelativeLayout.LayoutParams) mComboToastView.getLayoutParams();
         if (clp != null) {
             boolean barUp = !mCleanScreenshotHidden && mPhotoBarView != null && mPhotoBarView.getVisibility() == View.VISIBLE;
-            clp.topMargin = Math.round((barUp ? 118 : mCleanScreenshotHidden ? 16 : 52) * d);
+            clp.topMargin = Math.round((barUp ? 122 : mCleanScreenshotHidden ? 16 : 52) * d);
             mComboToastView.setLayoutParams(clp);
         }
-        mComboToastView.setText(msg);
+        mComboToastView.setText(msg.toUpperCase(Locale.ROOT));
         mComboToastView.setAlpha(0f);
+        mComboToastView.setTranslationY(-8 * d);
         mComboToastView.setVisibility(View.VISIBLE);
         mComboToastView.bringToFront();
-        mComboToastView.animate().alpha(1f).setDuration(140L).start();
+        mComboToastView.animate().alpha(1f).translationY(0f).setDuration(150L).start();
         mUiHandler.removeCallbacks(mHideComboToast);
         mUiHandler.postDelayed(mHideComboToast, 1500L);
     }
@@ -1709,50 +1930,61 @@ public class Dod3Activity extends SDLActivity {
     private void ensurePhotoBarCreated() {
         if (mPhotoBarView != null || mLayout == null) return;
         float d = getResources().getDisplayMetrics().density;
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         mPhotoBarView = new LinearLayout(this);
         mPhotoBarView.setOrientation(LinearLayout.VERTICAL);
         mPhotoBarView.setGravity(Gravity.CENTER_HORIZONTAL);
-        mPhotoBarView.setPadding(Math.round(8 * d), Math.round(5 * d), Math.round(8 * d), Math.round(5 * d));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(215, 16, 16, 24));
-        bg.setCornerRadius(10 * d);
-        bg.setStroke(Math.max(1, (int) d), Color.argb(135, 229, 57, 65));
-        mPhotoBarView.setBackground(bg);
+        mPhotoBarView.setPadding(Math.round(10 * d), Math.round(7 * d), Math.round(10 * d), Math.round(6 * d));
+        mPhotoBarView.setBackground(ConsoleTheme.topAccentRect(
+                0xEC0A0A0E, pal.accentBright, pal.border, Math.round(2 * d), Math.max(1, (int) d)));
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
+        TextView camBadge = new TextView(this);
+        camBadge.setText("CAM");
+        camBadge.setTextColor(pal.ink);
+        camBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        camBadge.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        camBadge.setLetterSpacing(0.08f);
+        camBadge.setPadding(Math.round(8 * d), Math.round(4 * d), Math.round(8 * d), Math.round(4 * d));
+        camBadge.setBackground(ConsoleTheme.topAccentRect(pal.ivory, pal.accentBright, 0x33000000, Math.round(2 * d), 0));
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cbLp.rightMargin = Math.round(7 * d);
+        btnRow.addView(camBadge, cbLp);
+
         mPhotoFreezeBtn = makeQmToolPill(d, getString(R.string.photo_btn_freeze), false);
-        mPhotoFreezeBtn.setOnClickListener(v -> nativeRunPhotoAction(1));
+        mPhotoFreezeBtn.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(1); });
 
         mPhotoHudBtn = makeQmToolPill(d, getString(R.string.photo_btn_hud), false);
-        mPhotoHudBtn.setOnClickListener(v -> nativeRunPhotoAction(2));
+        mPhotoHudBtn.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(2); });
 
         mPhotoSlomoBtn = makeQmToolPill(d, "1.0x", false);
-        mPhotoSlomoBtn.setOnClickListener(v -> nativeRunPhotoAction(3));
+        mPhotoSlomoBtn.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(3); });
 
         TextView btnFovM = makeQmToolPill(d, "FOV-", false);
-        btnFovM.setOnClickListener(v -> nativeRunPhotoAction(4));
+        btnFovM.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(4); });
 
         mPhotoFovTv = new TextView(this);
         mPhotoFovTv.setText("70");
-        mPhotoFovTv.setTextColor(Color.rgb(225, 225, 238));
+        mPhotoFovTv.setTextColor(pal.text);
         mPhotoFovTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         mPhotoFovTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         mPhotoFovTv.setPadding(Math.round(4 * d), 0, Math.round(6 * d), 0);
 
         TextView btnFovP = makeQmToolPill(d, "FOV+", false);
-        btnFovP.setOnClickListener(v -> nativeRunPhotoAction(5));
+        btnFovP.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE); nativeRunPhotoAction(5); });
 
         TextView btnTp = makeQmToolPill(d, getString(R.string.photo_btn_tp), false);
-        btnTp.setOnClickListener(v -> nativeRunPhotoAction(7));
+        btnTp.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM); nativeRunPhotoAction(7); });
 
         TextView btnHideUi = makeQmToolPill(d, getString(R.string.photo_btn_hide_ui), false);
         btnHideUi.setOnClickListener(v -> enterCleanScreenshotMode());
 
         TextView btnExit = makeQmToolPill(d, getString(R.string.photo_btn_exit), true);
-        btnExit.setOnClickListener(v -> nativeRunPhotoAction(0));
+        btnExit.setOnClickListener(v -> { UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK); nativeRunPhotoAction(0); });
 
         addQmToolPillToRow(btnRow, mPhotoFreezeBtn, d);
         addQmToolPillToRow(btnRow, mPhotoHudBtn, d);
@@ -1764,22 +1996,64 @@ public class Dod3Activity extends SDLActivity {
         addQmToolPillToRow(btnRow, btnHideUi, d);
         btnRow.addView(btnExit);
 
-        mPhotoLegendView = new TextView(this);
-        mPhotoLegendView.setText(R.string.photo_legend_controls);
-        mPhotoLegendView.setTextColor(Color.rgb(190, 195, 212));
-        mPhotoLegendView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        mPhotoLegendView.setPadding(Math.round(2 * d), Math.round(4 * d), Math.round(2 * d), 0);
+        mPhotoLegendRow = new LinearLayout(this);
+        mPhotoLegendRow.setOrientation(LinearLayout.HORIZONTAL);
+        mPhotoLegendRow.setGravity(Gravity.CENTER_VERTICAL);
+        mPhotoLegendRow.setPadding(0, Math.round(4 * d), 0, 0);
+        rebuildPhotoLegendChips();
 
         mPhotoBarView.addView(btnRow);
-        mPhotoBarView.addView(mPhotoLegendView);
+        mPhotoBarView.addView(mPhotoLegendRow);
         mPhotoBarView.setVisibility(View.GONE);
 
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                 RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
         lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
         lp.addRule(RelativeLayout.CENTER_HORIZONTAL);
-        lp.topMargin = Math.round(48 * d);
+        lp.topMargin = Math.round(44 * d);
         mLayout.addView(mPhotoBarView, lp);
+    }
+
+    private void rebuildPhotoLegendChips() {
+        if (mPhotoLegendRow == null) return;
+        float d = getResources().getDisplayMetrics().density;
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
+        String effStyle = ConsoleTheme.resolveEffectiveStyle(
+                this, ini, !GamepadUtils.listConnectedControllers(this).isEmpty());
+        String[][] pairs = ConsoleTheme.formatFreeCamLegendPairs(effStyle, isSpanishUi());
+        mPhotoLegendRow.removeAllViews();
+        for (int i = 0; i < pairs.length; i++) {
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(Math.round(5 * d), Math.round(2 * d), Math.round(5 * d), Math.round(2 * d));
+            chip.setBackground(ConsoleTheme.sharpRect(0xC016161D, pal.border, Math.max(1, Math.round(1 * d)), 0));
+
+            TextView kTv = new TextView(this);
+            kTv.setText(pairs[i][0]);
+            kTv.setTextColor(pal.ink);
+            kTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+            kTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            kTv.setPadding(Math.round(3 * d), Math.round(1 * d), Math.round(3 * d), Math.round(1 * d));
+            kTv.setBackgroundColor(pal.ivory);
+            LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            kLp.rightMargin = Math.round(4 * d);
+            chip.addView(kTv, kLp);
+
+            TextView vTv = new TextView(this);
+            vTv.setText(pairs[i][1]);
+            vTv.setTextColor(pal.text);
+            vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+            vTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            chip.addView(vTv);
+
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i < pairs.length - 1) cLp.rightMargin = Math.round(4 * d);
+            mPhotoLegendRow.addView(chip, cLp);
+        }
     }
 
     private void updatePhotoBarVisibility(int st) {
@@ -1804,13 +2078,18 @@ public class Dod3Activity extends SDLActivity {
         styleQmPill(mPhotoSlomoBtn, d, slomoIdx != 0);
         if (mPhotoFovTv != null) mPhotoFovTv.setText(fov > 0 ? (fov + "°") : "70°");
         if (mPhotoBarView.getVisibility() != View.VISIBLE) {
+            rebuildPhotoLegendChips();
             mPhotoBarView.setVisibility(View.VISIBLE);
+            mPhotoBarView.setAlpha(0f);
+            mPhotoBarView.setTranslationY(-8 * d);
+            mPhotoBarView.animate().alpha(1f).translationY(0f).setDuration(160L).start();
             bringOverlaysToFront();
         }
     }
 
     private void enterCleanScreenshotMode() {
         if (mLayout == null || mCleanScreenshotHidden) return;
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
         mCleanScreenshotHidden = true;
         if (mPadView != null) {
             mPreHidePadVis = mPadView.getVisibility();
@@ -1822,7 +2101,10 @@ public class Dod3Activity extends SDLActivity {
         if (mScreenshotCatcher == null) {
             mScreenshotCatcher = new View(this);
             mScreenshotCatcher.setBackgroundColor(Color.TRANSPARENT);
-            mScreenshotCatcher.setOnClickListener(v -> restoreFromCleanScreenshot());
+            mScreenshotCatcher.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
+                restoreFromCleanScreenshot();
+            });
             RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
             mLayout.addView(mScreenshotCatcher, lp);
@@ -1840,6 +2122,7 @@ public class Dod3Activity extends SDLActivity {
         if (mFpsView != null && mHudEnabled) mFpsView.setVisibility(View.VISIBLE);
         updatePhotoBarVisibility(safeGetPhotoModeState());
         bringOverlaysToFront();
+        syncPadHudAvoidance();
     }
 
     private void exitToLauncher() {

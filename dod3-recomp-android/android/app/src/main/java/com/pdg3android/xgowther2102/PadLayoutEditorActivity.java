@@ -57,8 +57,9 @@ public class PadLayoutEditorActivity extends Activity {
         int op = (src != null && src.hasExtra("pad_opacity"))
                 ? src.getIntExtra("pad_opacity", 85) : 85;
 
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(13, 15, 22));
+        root.setBackgroundColor(pal.bg);
 
         root.addView(new HudGuideBackdrop(this), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -120,17 +121,18 @@ public class PadLayoutEditorActivity extends Activity {
 
         HudGuideBackdrop(Context ctx) {
             super(ctx);
+            ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(ctx);
             mZoneFill.setStyle(Paint.Style.FILL);
-            mZoneFill.setColor(Color.argb(38, 229, 72, 92));
+            mZoneFill.setColor(0x28BE123C);
 
             mZoneStroke.setStyle(Paint.Style.STROKE);
-            mZoneStroke.setColor(Color.argb(115, 229, 108, 128));
+            mZoneStroke.setColor(pal.accentBright);
             mZoneStroke.setStrokeWidth(2.2f);
-            mZoneStroke.setPathEffect(new DashPathEffect(new float[] { 14f, 10f }, 0f));
+            mZoneStroke.setPathEffect(new DashPathEffect(new float[] { 12f, 8f }, 0f));
 
             mZoneText.setTextAlign(Paint.Align.CENTER);
-            mZoneText.setColor(Color.argb(165, 240, 200, 210));
-            mZoneText.setFakeBoldText(true);
+            mZoneText.setColor(pal.ivory);
+            mZoneText.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD));
         }
 
         @Override
@@ -141,8 +143,8 @@ public class PadLayoutEditorActivity extends Activity {
             mZoneText.setTextSize(u * 2.5f);
 
             mRect.set(w * 0.14f, h * 0.08f, w * 0.48f, h * 0.21f);
-            c.drawRoundRect(mRect, u * 2f, u * 2f, mZoneFill);
-            c.drawRoundRect(mRect, u * 2f, u * 2f, mZoneStroke);
+            c.drawRect(mRect, mZoneFill);
+            c.drawRect(mRect, mZoneStroke);
             c.drawText(getContext().getString(R.string.pad_edit_hud_hp),
                     mRect.centerX(), mRect.centerY() + mZoneText.getTextSize() * 0.35f, mZoneText);
 
@@ -153,8 +155,8 @@ public class PadLayoutEditorActivity extends Activity {
                     mapCx, mapCy + mZoneText.getTextSize() * 0.35f, mZoneText);
 
             mRect.set(w * 0.62f, h * 0.80f, w * 0.80f, h * 0.91f);
-            c.drawRoundRect(mRect, u * 2f, u * 2f, mZoneFill);
-            c.drawRoundRect(mRect, u * 2f, u * 2f, mZoneStroke);
+            c.drawRect(mRect, mZoneFill);
+            c.drawRect(mRect, mZoneStroke);
             c.drawText(getContext().getString(R.string.pad_edit_hud_enemy),
                     mRect.centerX(), mRect.centerY() + mZoneText.getTextSize() * 0.35f, mZoneText);
         }

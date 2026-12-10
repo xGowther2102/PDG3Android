@@ -21,7 +21,7 @@ import java.util.Locale;
  */
 public final class ApkFileProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.pdg3android.xgowther2102.apkprovider";
+    public static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".apkprovider";
     private static final String APK_MIME = "application/vnd.android.package-archive";
 
     public static File getUpdatesDir(Context ctx) {

@@ -216,12 +216,15 @@ if(PORT_ENABLE_SPU)
     if(SPU_LIFTED)
         list(LENGTH SPU_LIFTED SPU_IMAGE_COUNT)
         message(STATUS "Lifted SPU:      ${SPU_IMAGE_COUNT} image(s)")
+        # The images compiled by whole functions (spu_regions.py), for the
+        # hooks their lifted code has for it.
+        file(GLOB SPU_REGIONS CONFIGURE_DEPENDS "${SPU_DIR}/*/spu_regions.c")
         # The musttail indirect-branch fast path. Excluded from the runtime
         # library on purpose (see the SDK root CMakeLists): it must be built
         # here, by clang, or the tail call degrades to a plain call and a guest
         # loop that branches indirectly walks the thread stack off its guard
         # page a few thousand iterations in.
-        list(APPEND SPU_SOURCES ${SPU_LIFTED}
+        list(APPEND SPU_SOURCES ${SPU_LIFTED} ${SPU_REGIONS}
              "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c"
              "${CMAKE_CURRENT_SOURCE_DIR}/src/patches/spu_hooks.c"     # --native-hook targets
              "${CMAKE_CURRENT_SOURCE_DIR}/src/apu/msdsp_hooks.c"
@@ -525,9 +528,18 @@ if(SPU_SOURCES)
         elseif(ANDROID)
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS
                 "-O3;-g0;-fno-stack-protector;-fno-unwind-tables;-fno-asynchronous-unwind-tables")
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/apu/msdsp_hooks.c"
+                APPEND PROPERTY COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
         else()
             set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
         endif()
+    endif()
+    # Compiled SPU region files: -frounding-math and -ffp-contract=off keep NEON ops
+    # on the right side of each FPCR change (SPU_REGIONS_NEON via spu_region_neon.h).
+    if(SPU_REGIONS AND ANDROID AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set_source_files_properties(${SPU_REGIONS} PROPERTIES COMPILE_OPTIONS
+            "-O2;-g0;-fno-stack-protector;-frounding-math;-ffp-contract=off")
+        set_property(SOURCE ${SPU_REGIONS} APPEND PROPERTY COMPILE_DEFINITIONS SPU_REGIONS_NEON)
     endif()
 endif()
 
@@ -690,7 +702,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
             -fvisibility=hidden
             -fvisibility-inlines-hidden
             -fno-semantic-interposition
-            -march=armv8-a+lse+crc
+            -march=armv8-a
+            -moutline-atomics
             -fno-math-errno
         )
         target_link_options(${PROJECT_NAME} PRIVATE

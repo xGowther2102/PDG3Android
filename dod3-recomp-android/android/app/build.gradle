@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-def appVersionCode = 16
-def appVersionName = '0.6.9'
+def appVersionCode = 17
+def appVersionName = '0.7.0'
 
 def keystorePropsFile = rootProject.file('keystore.properties')
 def keystoreProps = new Properties()
@@ -33,6 +33,23 @@ android {
         }
 
         buildConfigField 'String', 'VERSION_TAG', '"' + appVersionName + '"'
+    }
+
+    flavorDimensions 'channel'
+    productFlavors {
+        stable {
+            dimension 'channel'
+            manifestPlaceholders = [appLabel: '@string/app_name']
+            buildConfigField 'boolean', 'IS_UI_PREVIEW', 'false'
+        }
+        uipreview {
+            dimension 'channel'
+            applicationIdSuffix '.uipreview'
+            versionName '0.7.0-uipreview3'
+            manifestPlaceholders = [appLabel: 'PDG3 UI Preview']
+            buildConfigField 'boolean', 'IS_UI_PREVIEW', 'true'
+            buildConfigField 'String', 'VERSION_TAG', '"0.7.0-uipreview3"'
+        }
     }
 
     signingConfigs {

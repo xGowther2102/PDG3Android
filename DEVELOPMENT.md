@@ -1,6 +1,15 @@
 # Guía de Desarrollo y Compilación — PDG3Android
 
-Documentación técnica sobre la estructura del repositorio, compilación del motor nativo ARM64 (`libdod3.so`), firma de variantes **Debug** / **Release** y organización para GitHub.
+Documentación técnica principal sobre la arquitectura del proyecto, funcionamiento del launcher Android, compilación del motor nativo ARM64 (`libdod3.so`) y empaquetado de `.apk`.
+
+---
+
+## Documentación Detallada
+
+| Guía | Español (Principal) | English |
+| :--- | :--- | :--- |
+| **Cómo funciona el Launcher** | [docs/es/ARQUITECTURA_LAUNCHER.md](docs/es/ARQUITECTURA_LAUNCHER.md) | [docs/en/LAUNCHER_ARCHITECTURE.md](docs/en/LAUNCHER_ARCHITECTURE.md) |
+| **Compilación de `.so` y `.apk`** | [docs/es/COMPILACION_SO_Y_APK.md](docs/es/COMPILACION_SO_Y_APK.md) | [docs/en/BUILD_SO_AND_APK.md](docs/en/BUILD_SO_AND_APK.md) |
 
 ---
 
@@ -10,101 +19,75 @@ Documentación técnica sobre la estructura del repositorio, compilación del mo
 PDG3Android/
 ├── README.md                          ← Documentación principal en español
 ├── README.en.md                       ← Documentación en inglés
-├── DEVELOPMENT.md                     ← Guía técnica de compilación
+├── DEVELOPMENT.md                     ← Índice técnico de desarrollo y compilación
 ├── .gitignore                         ← Excluye datos locales, APKs, llaves de firma y compilaciones
-├── assets/                            ← Recursos visuales del proyecto (ícono, banners y logotipo)
-├── docs/screenshots/                  ← Capturas verificadas del launcher y partida
+├── assets/                            ← Logotipos, badges y recursos gráficos del repositorio
+├── docs/
+│   ├── es/                            ← Guías técnicas en español (principal)
+│   ├── en/                            ← Guías técnicas en inglés
+│   └── screenshots/                   ← Capturas del launcher y partida
 ├── releases/                          ← Carpeta local para APKs compilados (ignorada por Git)
-├── _local_data/                       ← Archivos locales pesados del usuario (ISO, DLCs, Update, mods; ignorado)
+├── _local_data/                       ← Archivos locales del usuario (ignorado)
 └── dod3-recomp-android/               ← Código fuente del port y proyecto Android
-    ├── CMakeLists.txt                 ← Configuración CMake del núcleo recompilado ARM64 / Vulkan
-    ├── src/                           ← Parches UE3, VFS Android, loader Vulkan (`android_vk_driver`), audio MP3, cheats y runner SDL2
+    ├── CMakeLists.txt                 ← Configuración CMake del núcleo nativo ARM64 / Vulkan
+    ├── src/                           ← Parches de runtime, VFS Android, cargador Vulkan (`android_vk_driver`), audio y runner SDL2
     ├── ps3recomp/                     ← Runtime HLE LV2, SPURS, RSX Vulkan y utilidades
-    ├── recompiled_101/                ← Funciones PPU recompiladas estáticamente (generadas localmente; ignoradas por Git)
-    ├── spu/                           ← Código SPU generado localmente a partir del binario legítimo (ignorado por Git)
+    ├── recompiled_101/                ← Unidades C++ generadas localmente (ignoradas por Git)
+    ├── spu/                           ← Código SPU generado localmente (ignorado por Git)
     ├── shaders/                       ← Shaders SPIR-V/HLSL del backend gráfico
-    ├── branding/                      ← Activos de marca del port Android
     └── android/                       ← Proyecto Gradle Android
         ├── build.gradle
-        ├── keystore.properties        ← Configuración local de firma Release (ignorada por Git)
+        ├── local.properties           ← Ruta del Android SDK local (ignorada por Git)
+        ├── keystore.properties        ← Credenciales locales de firma Release (ignorada por Git)
         └── app/
-            ├── build.gradle           ← Configuración de versión, SDK (`useLegacyPackaging = true`) y firma Debug/Release
+            ├── build.gradle           ← Versiones, sabores (`stable` / `uipreview`), `useLegacyPackaging = true` y firma
             └── src/main/
+                ├── AndroidManifest.xml
                 ├── jniLibs/arm64-v8a/
                 │   ├── libdod3.so                  ← Motor nativo compilado localmente (ignorado por Git)
+                │   ├── libSDL2.so                  ← Capa multimedia SDL2 ARM64
                 │   └── lib*_hook.so                ← Hooks nativos de `libadrenotools` (`hook_impl`, `main`, `file_redirect`, `gsl_alloc`)
                 └── java/com/pdg3android/xgowther2102/
-                    ├── LauncherActivity.java       ← Launcher, asistente en 4 pasos, perfiles, mods, trofeos, trucos base/exp., Drivers GPU (Exp.) y visor de errores
-                    ├── Dod3Activity.java           ← Actividad SDL2 en `:game`, HUD, Menú Rápido en vivo, toast de trofeos y salida segura con espera de guardado
-                    ├── DriverManager.java          ← Gestión de drivers GPU Vulkan experimentales vía `libadrenotools` y reversión automática a Stock
-                    ├── DriverRepoClient.java       ← Catálogo online e instalador automático de drivers (Adreno / Mali PanVK)
+                    ├── LauncherActivity.java       ← Launcher horizontal, asistente en 4 pasos, ajustes, mods, trofeos, drivers GPU y novedades
+                    ├── ConsoleTheme.java           ← Paletas visuales (`Carmesí Zero`, `Libro de Ramas`, `Monocromo`) y prompts por mando
+                    ├── MenuBgmPlayer.java          ← Música de fondo del launcher (loop continuo, fade in/out, volumen)
+                    ├── UiSfxPlayer.java            ← Efectos de sonido de interfaz vía `SoundPool`
+                    ├── Dod3Activity.java           ← Actividad SDL2 en `:game`, HUD de métricas, Menú Rápido y salida segura
+                    ├── DriverManager.java          ← Gestión de drivers GPU Vulkan vía `libadrenotools` y reversión automática a Stock
+                    ├── DriverRepoClient.java       ← Catálogo e instalador de drivers Adreno / Turnip / Mali
                     ├── SaveBackupHelper.java       ← Exportación/importación portátil `.zip` de partidas y trofeos
-                    ├── TrophyPackReader.java       ← Lectura de `TROPHY.TRP` y estado de trofeos `NPWR04682`
-                    ├── PadLayoutEditorActivity.java← Editor visual en vivo del layout táctil (`Zero`, etc.)
-                    ├── PadEditorToolbar.java       ← Barra de controles del editor de layout en partida
-                    ├── VirtualPadView.java         ← Controles táctiles por plantilla
-                    ├── ControllerPreviewView.java  ← Vista previa de plantilla táctil / mando
-                    ├── GamepadUtils.java           ← Detección, mapeo y glifos de mandos Bluetooth/USB
-                    ├── UpdateChecker.java          ← Verificación e instalación de actualizaciones vía GitHub Releases
-                    ├── ApkFileProvider.java        ← FileProvider interno para instalación directa del APK
-                    ├── MarkdownRenderer.java       ← Renderizado de notas de versión en el actualizador
-                    ├── CrashReporter.java          ← Captura de fallos Java/nativos y exportación a `.txt`
-                    ├── LocaleHelper.java           ← Cambio de idioma ES/EN del launcher
-                    └── IniStore.java               ← Lectura/escritura atómica de `dod3.ini`
+                    ├── TrophyPackReader.java       ← Lectura de `TROPHY.TRP` y progreso local de trofeos
+                    ├── PadLayoutEditorActivity.java← Editor visual del layout táctil sobre guías HUD
+                    ├── PadEditorToolbar.java       ← Controles flotantes del editor de layout en partida
+                    ├── VirtualPadView.java         ← Botones y palancas táctiles superpuestas
+                    ├── ControllerPreviewView.java  ← Diagrama en vivo de controles y mando
+                    ├── GamepadUtils.java           ← Detección de mandos Bluetooth/USB y glifos
+                    ├── GamepadRemapper.java        ← Personalización de mapeo de botones/gatillos
+                    ├── UpdateChecker.java          ← Comprobación y descarga de actualizaciones en GitHub Releases
+                    ├── ApkFileProvider.java        ← FileProvider dinámico para instalación directa de APK
+                    ├── MarkdownRenderer.java       ← Renderizado de notas de release
+                    ├── CrashReporter.java          ← Captura de errores Java/nativos a `/sdcard/Drakengard3/logs/`
+                    ├── LocaleHelper.java           ← Selector de idioma ES/EN en el launcher
+                    └── IniStore.java               ← Lectura y escritura atómica de `dod3.ini`
 ```
 
 ---
 
-## Requisitos de compilación
+## Resumen rápido de compilación
 
-* **JDK 17** o superior
-* **Android SDK** (`compileSdk 34`, `minSdk 26`, `targetSdk 34`, `CMake 3.22.1`)
-* **Android NDK** (`27.x` / `28.x` para `arm64-v8a`) y **Ninja**
-* **Python 3**
-
-La ruta del SDK local se define en `dod3-recomp-android/android/local.properties` (por ejemplo: `sdk.dir=C:\\Android`).
-
----
-
-## Compilación de `libdod3.so` y del APK
-
-### 1. Biblioteca nativa (`libdod3.so`)
-Se compila en `dod3-recomp-android/build-android/` con el toolchain CMake de Android para `arm64-v8a` y se copia en `dod3-recomp-android/android/app/src/main/jniLibs/arm64-v8a/libdod3.so` tras aplicar `llvm-strip --strip-unneeded` (eliminando la copia temporal sin strip para mantener ligero el disco). `app/build.gradle` mantiene `useLegacyPackaging = true` para extraer correctamente `libdod3.so` y los hooks nativos de `libadrenotools` en tiempo de ejecución.
-
-### 2. Variante **Debug**
-```powershell
-cd dod3-recomp-android\android
-.\gradlew.bat assembleDebug
-# Salida: app/build/outputs/apk/debug/app-debug.apk
-```
-
-### 3. Variante **Release** firmada
-Para que `assembleRelease` genere un APK firmado listo para distribución, configurar `dod3-recomp-android/android/keystore.properties` (ignorado por Git):
-
-```properties
-storeFile=../../../_keys/pdg3android-release.jks
-storePassword=PASSWORD_KEYSTORE
-keyAlias=pdg3android
-keyPassword=PASSWORD_KEY
-```
-
-También es posible suministrar las credenciales mediante variables de entorno (`PDG3_STORE_FILE`, `PDG3_STORE_PASSWORD`, `PDG3_KEY_ALIAS` y `PDG3_KEY_PASSWORD`):
+* **Requisitos:** JDK 17+, Android SDK (`compileSdk 34`, `minSdk 29`, `targetSdk 34`), Android NDK `27.x` / `28.x` (`arm64-v8a`), CMake `3.20+`, Ninja y Python 3.
+* **Nativo (`libdod3.so`):** Configurar `dod3-recomp-android/build-android` con `android.toolchain.cmake` (`ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-29`, `ANDROID_STL=c++_static`, `-G Ninja`), compilar con Ninja y copiar con `llvm-strip --strip-unneeded` a `android/app/src/main/jniLibs/arm64-v8a/libdod3.so`. Ver detalles en [docs/es/COMPILACION_SO_Y_APK.md](docs/es/COMPILACION_SO_Y_APK.md).
+* **APK con Gradle:**
 
 ```powershell
 cd dod3-recomp-android\android
-.\gradlew.bat assembleRelease
-# Salida: app/build/outputs/apk/release/app-release.apk
+.\gradlew.bat :app:assembleStableDebug      # Debug
+.\gradlew.bat :app:assembleStableRelease    # Release estable firmado
+.\gradlew.bat :app:assembleUipreviewRelease # Preview paralelo firmado
 ```
 
-Para validar la firma criptográfica del binario generado:
+Verificación con `apksigner`:
 
 ```powershell
-apksigner verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
+apksigner verify --verbose --print-certs app\build\outputs\apk\stable\release\app-stable-release.apk
 ```
-
----
-
-## Convenciones para GitHub
-
-* Nunca incluir archivos `.iso`, `.pkg`, `.rap`, `.edat`, salidas generadas del recompilador (`recompiled_101/`, `spu/`, `elf/`, `out/`), `libdod3.so` compilado, configuraciones locales (`local.properties`) ni llaves `.jks` / `keystore.properties` dentro de commits.
-* Publicar los `.apk` firmados (como `PDG3Android-vX.Y.Z-release.apk`, p. ej. `PDG3Android-v0.6.5.1-release.apk`) como adjuntos en la sección **GitHub Releases** de cada versión etiquetada.

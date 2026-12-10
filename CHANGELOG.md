@@ -1,0 +1,39 @@
+<p align="right">
+  <b>Español</b> | <a href="CHANGELOG.en.md">English</a>
+</p>
+
+# Historial de versiones — PDG3Android
+
+Registro de versiones anteriores del port Android de *Drakengard 3* (para la versión actual y detalles del proyecto, consulta **[README.md](README.md)**).
+
+---
+
+* **`v0.6.9`:**
+  * **Núcleo ARM64, TLS nativo y SPU/SIMD acelerado:** visibilidad oculta (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) y TLS ELF nativo en Android 10+ (`API 29+`), optimización `-O3` con instrucciones LSE/CRC en runtime/SPU, rutas vectorizadas ARM64 NEON para `spu_fc*` / `spu_shufb` y bucles de matemáticas y partículas, hooks nativos `msdsp` para audio y mayor aceleración de rutinas nativas en ARM64.
+  * **Motor Vulkan móvil y optimización de shaders:** compilación paralela sin bloqueo de PSO en 4 hilos con deduplicación *single-flight* de SPIR-V, optimización completa `RegisterPerformancePasses()` activa por defecto para evitar *spilling* en drivers Qualcomm Stock, caché persistente de *descriptor sets* por cuadro, copia directa de constantes VS a staging, estrechamiento de barreras TBDR + *hoisting* de subidas, `16 MiB` en buffers staging / `8,192` ranuras de descriptores y fusión FSR 1.0 `RCAS` + `preTransform` tanto en `16:9` como en pantallas panorámicas.
+  * **Cargas más rápidas y combate/cinemáticas más estables:** consulta *virtual-first* y búfer ampliado en el VFS Android, contador O(1) `vm_watch_write_gen()` con omisión de planos de vídeo Bink para eliminar picos de fallos de página al iniciar cinemáticas, presupuesto suave de partículas en Android (`DOD3_PARTICLE_CAP`) para combos largos, escalado configurable de escombros en cajas fracturables manteniendo la limpieza de fragmentos, LOD dinámico de NPCs, búsqueda O(1) de Cámara Libre y filtrado de luces en vegetación SpeedTree.
+
+* **`v0.6.8`:**
+  * **Mayor rendimiento en ARM64 y estabilidad en combate:** optimización del código nativo y de la compilación para Android orientada a elevar los FPS y estabilizar el frametime en combate, junto con ajustes de precisión por encima de 30/60+ FPS (consumo de la barra Intoner y expiración de proyectiles del dragón).
+  * **Escalado AMD FSR 1.0 y optimizaciones Vulkan móviles:** soporte de **AMD FSR 1.0 (`EASU + RCAS`)** y modo **Solo nitidez (`RCAS`)** con enfoque configurable (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, barreras acotadas de *snapshot* (`RSX_SNAPSHOT_SCOPED_BARRIERS`), compilación de shaders fuera del bloqueo de pipelines y guardado no bloqueante del caché PSO.
+  * **Nuevo perfil `6 GB / Gama baja` y control de física/partículas:** perfil rápido dedicado (`0.5x · 30 FPS`, cachés GPU/RAM reducidas y sugerencia automática en equipos de 6 GB / Mali / gama baja), límite dinámico de `MaxPhysicsSubsteps`, ajuste de LOD de partículas y omisión de viento de follaje (`UpdateWind`) en perfiles bajos.
+  * **Modo Foto (`CAM`) y Combos de mando:** botón táctil `CAM` con barra flotante plegable (*Congelar*, *HUD*, *Slomo*, *FOV*, *TP*, *Ocultar UI* y *Salir*), leyenda contextual, combos desde mando (`SELECT + R3/L3/Cruceta/Start`) y atajos directos dentro de Cámara Libre.
+  * **Mods de scripts (`SQEX03GAME.XXX`), JP DLC Undub, HUD panorámico y estabilidad Android:** parcheo en memoria compatible con mods y traducciones que reemplazan `SQEX03GAME.XXX` conservando el menú de Ajustes, soporte y detección de **JP DLC Undub**, mejora de proyección de marcadores del HUD en pantallas panorámicas (`20:9` / `21:9`) y protección en `AndroidManifest` contra reinicios innecesarios ante cambios de configuración.
+
+* **`v0.6.6`:**
+  * **Menos tirones de shaders y caché persistente:** optimización SPIR-V en paralelo sin cuellos de botella, reducción de variantes duplicadas de pipelines y conservación de la caché de shaders al actualizar el APK, además de guardado automático de pipelines Vulkan al pasar a segundo plano.
+  * **Mayor fluidez de CPU, audio y SPU:** mejoras en el despacho rápido SPU ARM64, ajuste de hilos en limpieza de memoria para Android y priorización de audio para evitar cortes en combates exigentes.
+  * **Respuesta más rápida en controles y cámara:** nueva opción **Modo Baja Latencia** (`OneFrameThreadLag=0`), menor intervalo de lectura de mandos en Android, eliminación de zona muerta forzada en los sticks táctiles, redibujo ligero del pad en pantalla y arreglo de la velocidad de cámara en dragón a 60+ FPS.
+  * **[NUEVO - EXPERIMENTAL] Herramientas EBOOT 1.01 en Menú Rápido:** consola de comandos UE3 integrada con accesos directos para **FreeCam** (activar y salir), ocultar **HUD**, **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat FPS / Stat Unit**, listado de **Comandos** y **Restaurar todo**.
+  * **Mejoras de diseño, Trofeos y estabilidad Vulkan:** acabado visual Material Dark en botones, deslizadores y diálogos, corrección de desplazamiento en trofeos desbloqueados y correcciones de memoria, fugas de render targets y compatibilidad de samplers/formatos en Vulkan (Adreno, Mali y PowerVR).
+
+* **`v0.6.5.1`:**
+  * **Correcciones gráficas Vulkan (Stock y Turnip):** arreglo del parpadeo de la barra de vida del HUD por encima de 35 FPS, expansión `R8_UNORM → RGBA8` para fuentes/textos y sombras nítidas en Qualcomm Adreno Stock, corrección de `preTransform`, dependencias estrictas de *render pass* y barreras de subida para Mesa Turnip, y opción `Sync Shader Compile` en *Sistema*.
+  * **[NUEVO - EXPERIMENTAL] Pestaña `Drivers GPU (Exp.)` e instalador automático:** soporte experimental de drivers Vulkan personalizados mediante `libadrenotools` (`.zip` local + catálogo online para **Adreno 6xx/7xx/8xx** y **Mali/Immortalis PanVK**), **Modo Turbo Adreno**, **Modo Turnip Sysmem (`TU_DEBUG=sysmem`)**, caché de shaders independiente por driver y protección de arranque con reversión automática a Stock.
+  * **Menú Rápido en vivo y salida segura:** controles en tiempo real desde el menú **Atrás** (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, trucos, HUD y pad táctil) con espera automática si el juego está guardando partida.
+  * **Trofeos PS3 (`NPWR04682`) y respaldo `.zip` de partidas:** visor `TROPHY.TRP` en el launcher, notificaciones *toast* con ícono PNG en partida y exportación/importación portátil `.zip` (Android ↔ PC) desde *Archivos* con respaldo automático previo en `backups/`.
+  * **[NUEVO - EXPERIMENTAL] Trucos reorganizados (Base + Experimentales):** separación clara entre trucos base estables y la nueva sección **Trucos Experimentales**.
+
+---
+
+*Para versiones anteriores (`v0.6.5` e inferiores), consulta el historial completo en **[Releases](../../releases)**.*

@@ -504,7 +504,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
             -fvisibility=hidden
             -fvisibility-inlines-hidden
             -fno-semantic-interposition
-            -march=armv8-a+lse+crc
+            -march=armv8-a
+            -moutline-atomics
             -fno-math-errno
         )
     endif()

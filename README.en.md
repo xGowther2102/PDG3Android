@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.6.9` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.0` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -50,7 +50,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.6.9` — **Active Development (Playable)**
+**Current Version:** `v0.7.0` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -88,23 +88,27 @@
 
 ---
 
-## Screenshots
+## Sample Screenshots
 
-| Launcher (`v0.6.4`) | In-Game (HUD & Touch Controls) |
+| Launcher (`v0.7.0`) | Setup guide |
 | :---: | :---: |
-| ![PDG3Android Launcher](docs/screenshots/launcher.png) | ![Drakengard 3 In-Game](docs/screenshots/in_game.jpg) |
+| ![PDG3Android Launcher](docs/screenshots/launcher_v070.jpg) | ![Setup guide](docs/screenshots/setup_guide_v070.jpg) |
 
-| Step-by-Step Setup Wizard | Project & Protagonist Info |
+| Info | In-game quick settings |
 | :---: | :---: |
-| ![Setup Wizard](docs/screenshots/setup_wizard.png) | ![Info Tab](docs/screenshots/info.png) |
+| ![Project info](docs/screenshots/info_v070.jpg) | ![Quick settings and cheats](docs/screenshots/quick_settings_v070.jpg) |
 
-| Photo Mode / FreeCam | Panoramic Exploration (HUD Off) |
+| Pause / Exit to launcher (`Back`) | Photo Mode / FreeCam (`CAM`) |
 | :---: | :---: |
-| ![FreeCam Photo Mode](docs/screenshots/freecam.jpg) | ![Panoramic Exploration HUD Off](docs/screenshots/exploration_scenic.jpg) |
+| ![Pause menu](docs/screenshots/pause_menu_v070.jpg) | ![CAM bar](docs/screenshots/cam_bar_v070.jpg) |
 
-| Quick Menu / Return to Launcher (`Back`) | In-Game Trophy Notification |
+| In game (HUD & touch controls) | Scenic exploration (no HUD) |
 | :---: | :---: |
-| ![Quick Menu and Exit Overlay](docs/screenshots/exit_overlay.jpg) | ![In-Game Trophy Unlock Toast](docs/screenshots/trophy_unlock.jpg) |
+| ![Drakengard 3 in game](docs/screenshots/in_game.jpg) | ![Scenic exploration without HUD](docs/screenshots/exploration_scenic.jpg) |
+
+| In-game trophy unlock | FreeCam |
+| :---: | :---: |
+| ![In-game trophy notification](docs/screenshots/trophy_unlock.jpg) | ![FreeCam](docs/screenshots/freecam.jpg) |
 
 ---
 
@@ -202,30 +206,26 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.6.9` (Current):**
-  * **ARM64 Core, Native TLS & SPU/SIMD Acceleration:** hidden symbol visibility (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) with native ELF TLS on Android 10+ (`API 29+`), `-O3` + LSE/CRC tuning for SPU/runtime, ARM64 NEON vector paths for `spu_fc*` / `spu_shufb` and math/particle loops, native `msdsp` audio hooks, and expanded native ARM64 routine acceleration.
-  * **Mobile Vulkan & Shader Pipeline Upgrades:** lock-free parallel PSO builds across 4 worker threads with single-flight SPIR-V deduplication, full `RegisterPerformancePasses()` optimization by default for Qualcomm Stock QGL compatibility, per-slot persistent descriptor-set cache, direct split VS constant staging, TBDR barrier narrowing + upload hoisting, `16 MiB` staging chunks / `8,192` descriptor slots, and fused FSR 1.0 `RCAS` + `preTransform` across both `16:9` and ultrawide screens.
-  * **Faster Loading & Smoother Cutscenes/Combat:** virtual-first Android VFS lookups with buffered streams, O(1) `vm_watch_write_gen()` plus streaming Bink plane bypass to eliminate page-fault spikes on cutscene start, Android soft particle budget (`DOD3_PARTICLE_CAP`) for long combos, breakable crate/chest debris scaling while keeping cleanup intact, dynamic NPC LOD, O(1) FreeCam actor lookup, and SpeedTree light-relevance filtering.
-* **`v0.6.8`:**
-  * **Higher ARM64 Performance & Combat Stability:** native ARM64 execution and Android build optimizations for higher combat FPS and steadier frame times, alongside high-framerate gameplay accuracy above 30/60+ FPS (Intoner gauge drain and dragon homing projectile expiry).
-  * **AMD FSR 1.0 Upscaling & Mobile Vulkan Optimizations:** added **AMD FSR 1.0 (`EASU + RCAS`)** and **Sharpen-Only (`RCAS`)** modes with tunable sharpness (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, scoped snapshot barriers (`RSX_SNAPSHOT_SCOPED_BARRIERS`), lock-free shader compilation outside pipeline locks, and non-blocking PSO cache saves.
-  * **New `6 GB / Low-End` Preset & Physics/Particle Scaling:** dedicated quick profile (`0.5x · 30 FPS`, reduced RAM/GPU caches with launcher auto-hint for 6 GB / Mali / low-end devices), dynamic `MaxPhysicsSubsteps` clamping, particle LOD scaling, and `UpdateWind` skip on low profiles.
-  * **Photo Mode (`CAM`) & Gamepad Combos:** on-screen `CAM` button with a collapsible floating Photo Mode bar (*Freeze*, *HUD*, *Slomo*, *FOV*, *TP*, *Hide UI*, *Exit*), contextual controls legend, gamepad chords (`SELECT + R3/L3/D-Pad/Start`), and direct FreeCam shortcuts.
-  * **Script Package Mods (`SQEX03GAME.XXX`), JP DLC Undub, Ultrawide HUD & Android Stability:** in-memory script patching compatible with mods and fan translations replacing `SQEX03GAME.XXX` while keeping in-game Settings pages, **JP DLC Undub** support/detection, improved ultrawide (`20:9` / `21:9`) HUD marker projection, and manifest config-change hardening to prevent unnecessary Activity restarts.
-* **`v0.6.6`:**
-  * **Less Shader Stutter & Persistent Cache:** lock-free parallel SPIR-V shader optimization, deduplicated pipeline render states, on-disk shader cache preserved across APK updates, and automatic Vulkan pipeline cache saving when moving the app to background.
-  * **Faster CPU/SPU & Smoother Audio:** ARM64 SPU fast-path optimizations, Android-tuned garbage-collection threads, and audio thread QoS + clock pacing to prevent audio dropouts during heavy battles.
-  * **Lower Input Lag & Dragon Camera Fix:** new **Low Latency Mode** (`OneFrameThreadLag=0`), faster controller polling on Android, zero forced deadzone on virtual touch sticks, lighter touch stick redraws, and 60+ FPS camera speed fix while riding the dragon.
-  * **[NEW - EXPERIMENTAL] EBOOT 1.01 Tools in Quick Menu:** built-in UE3 console bridge with one-tap shortcuts for **FreeCam** (enter & exit cleanly), hide **HUD**, **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat FPS / Stat Unit**, a built-in **Commands** reference list, and **Reset All**.
-  * **UI Refresh, Trophies Fix & Vulkan Stability:** refreshed Material Dark buttons, sliders, and dialogs, fixed scrolling in the unlocked trophies dialog, and fixed Vulkan memory/framebuffer leaks plus extended sampler/format checks for Adreno, Mali, and PowerVR GPUs.
-* **`v0.6.5.1`:**
-  * **Vulkan Visual & Stability Fixes (Stock & Turnip):** fixed HUD health-bar flickering above 35 FPS, added `R8_UNORM → RGBA8` expansion for crisp fonts/text and shadows on Qualcomm Adreno Stock drivers, fixed `preTransform` rotation, added strict render-pass dependencies and upload barriers for Mesa Turnip, and added a `Sync Shader Compile` toggle in *System*.
-  * **[NEW - EXPERIMENTAL] `Drivers GPU (Exp.)` Tab & Online Auto-Installer:** experimental custom Vulkan driver support via `libadrenotools` (local `.zip` + online catalog for **Adreno 6xx/7xx/8xx** and **Mali/Immortalis PanVK**), **Adreno Turbo Mode**, **Turnip Sysmem Mode (`TU_DEBUG=sysmem`)**, per-driver shader/pipeline cache, and boot crash guard with automatic Stock fallback.
-  * **In-Game Quick Menu & Safe Exit:** live settings overlay from the **Back** menu (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, cheats, Perf HUD, and touch controls) plus save-busy wait before terminating `:game`.
-  * **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** built-in `TROPHY.TRP` viewer, in-game PNG trophy unlock toast notifications, and Android ↔ PC `.zip` backup/restore in *Files* with automatic pre-import backups in `backups/`.
-  * **[NEW - EXPERIMENTAL] Reorganized Cheats (Core + Experimental):** clearly separates stable **Core Cheats** from the new **Experimental Cheats** section.
+* **`v0.7.0` (Current):**
+  * **ARMv8.0-A Stability & Native ARM64 Performance:**
+    * Enforced strict **ARMv8.0-A** ISA compatibility, eliminating `SIGILL` crashes on older ARM64 devices without LSE/ARMv8.1+ instructions.
+    * Expanded native ARM64 recompiled coverage to **799 hooked functions** (`2048` slot capacity) while preserving Android particle and physics optimizations.
+    * Compiled **7 SPU tasks as NEON-vectorized regions** and enabled all **7 MultiStream DSP audio hooks** with ARM64 FPCR rounding mode.
+    * **RSX FIFO Fast-Path:** added support for `0x1EFC`–`0x1F7C` incrementing transform-constant bursts, contiguous `1 MiB` IO page dispatch, and optimized NOP skipping to cut CPU overhead in dense scenes; trimmed Vulkan VS constant buffer sizing.
+    * Reduced CPU overhead (futex-backed `lwmutex`, SPU `GETLLAR` backoff, idle load polling, tuned timer slack, and transposed MP3 tables) alongside smoother **60 FPS** vertical camera pitch.
+  * **Horizontal Launcher Redesign, Audio & Customization:**
+    * New horizontal launcher layout with top navigation (*Play*, *Settings*, *Controller*, *Trophies*, *Files*, *Info*), HD artwork cards, and clear non-technical descriptions.
+    * **3 color palettes** (*Zero Crimson*, *Sepia Tome*, *Monochrome*), selectable **launcher typography** (preventing system font overrides), and a switchable **app icon** (*PDG3Android Logo* / *Zero & Mikhail*) with automatic launcher restart.
+    * **Original dark choral menu music** (*Seamless Loop*, *Fade In/Out*, and volume slider) plus **UI feedback sound effects** (`SoundPool`), keeping continuous playback across theme/font/language/icon changes and cleanly releasing when launching the game.
+    * First-run **What's New & Quick Setup** overlay + interactive **Info** summary modal, and refreshed **Info** hub (architecture, credits, legal notice, *Recompa.app* / *Android Ports* portals, and voluntary *Ko-fi* & *PayPal* support links).
+  * **Controllers, HUD & In-Game QoL:**
+    * Custom **physical gamepad button remapping**, on-screen/in-game glyph styles (*Xbox*, *PlayStation*, *Switch*, *Auto*, and *Zero*), and per-trophy progress display.
+    * Smart placement of top utility buttons (**`PAD` / `✎` / `CAM`**) to avoid overlapping the performance HUD in left, center, or right alignments, plus real **frametime (`ms`)** readout on the HUD.
 
-*For `v0.6.5` and earlier releases, see the full changelog in **[Releases](../../releases)**.*
+> [!NOTE]
+> **Upgrading from `v0.6.9`:** because of dynamic app icon switching, some Android launchers may remove the old home-screen shortcut after updating in place; the app remains available in your app drawer and **all saves and settings are preserved**.
+
+*For `v0.6.9` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
 ---
 

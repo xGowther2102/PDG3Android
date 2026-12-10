@@ -12,6 +12,9 @@
 #include <windows.h>
 #else
 #include <time.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #endif
 
 static volatile int s_host_on = 0;          /* what the host asked for */
@@ -85,16 +88,31 @@ static void doze(double seconds)
 }
 
 /* Until t, or until the frame is asked for: 1 when it was. Sleeps in slices
- * while there is more than a millisecond and a half to go and spins through
- * the rest: a timer alone comes back up to a millisecond late, which is the
- * unevenness this is here to remove. */
+ * while there is more than PACE_SPIN_BELOW to go and spins through the rest.
+ * On Linux/Android with timer slack at 1 us, nanosleep wakes tightly, so sleep
+ * to 70 us before and spin at most 120 us (override with RSX_PACE_SPIN_US). */
+#ifdef __linux__
+#define PACE_SPIN_BELOW 0.00012
+#define PACE_WAKE_EARLY 0.00007
+#else
+#define PACE_SPIN_BELOW 0.0015
+#define PACE_WAKE_EARLY 0.0008
+#endif
 static int wait_until(double t)
 {
+    double spin_below = PACE_SPIN_BELOW, wake_early = PACE_WAKE_EARLY;
+#ifdef __linux__
+    static __thread int slack;
+    if (!slack) { slack = 1; prctl(PR_SET_TIMERSLACK, 1000UL, 0, 0, 0); }   /* 1 us, from 50 */
+    static int spin_us = -2;
+    if (spin_us == -2) { const char* e = getenv("RSX_PACE_SPIN_US"); spin_us = e && *e ? atoi(e) : -1; }
+    if (spin_us >= 0) { spin_below = spin_us * 1e-6; wake_early = spin_us > 50 ? (spin_us - 50) * 1e-6 : 0.0; }
+#endif
     for (;;) {
         if (s_hurry) return 1;
         const double left = t - now_s();
         if (left <= 0.0) return 0;
-        if (left > 0.0015) doze(left - 0.0008 < 0.001 ? left - 0.0008 : 0.001);
+        if (left > spin_below) doze(left - wake_early < 0.001 ? left - wake_early : 0.001);
 #ifdef _WIN32
         else YieldProcessor();
 #elif defined(__aarch64__)

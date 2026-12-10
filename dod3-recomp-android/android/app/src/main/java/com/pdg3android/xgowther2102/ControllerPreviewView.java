@@ -199,6 +199,18 @@ public class ControllerPreviewView extends View {
                 break;
         }
 
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(getContext());
+        if (!actionIcons && !mStyle.equals("xbox") && !mStyle.equals("switch")
+                && !mStyle.equals("ps4") && !mStyle.equals("ps5")) {
+            accentColor = pal.accentBright;
+        }
+        if ("ps3".equals(mStyle)) {
+            mBodyPaint.setColor(0xFF14141A);
+            mBodyStroke.setColor(pal.accentBright);
+        } else if ("actions".equals(mStyle)) {
+            mBodyStroke.setColor(pal.accentBright);
+        }
+
         float cx = w * 0.5f;
         float topY = h * 0.04f;
         float bodyH = h * 0.56f;
@@ -330,6 +342,9 @@ public class ControllerPreviewView extends View {
         } else {
             line1 = getContext().getString(R.string.ctrl_legend_ps_1);
             line2 = getContext().getString(R.string.ctrl_legend_ps_2);
+        }
+        if (GamepadRemapper.hasCustomBindings(getContext())) {
+            line2 = line2 + "  [MAP CUSTOM]";
         }
         c.drawText(line1, cx, h * 0.86f, mLegendPaint);
         c.drawText(line2, cx, h * 0.96f, mLegendPaint);

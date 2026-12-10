@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.6.9` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.0` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -50,7 +50,7 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.6.9` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.7.0` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
@@ -90,21 +90,25 @@
 
 ## Capturas de muestra
 
-| Launcher (`v0.6.4`) | En juego (HUD y controles táctiles) |
+| Launcher (`v0.7.0`) | Guía de instalación |
 | :---: | :---: |
-| ![Launcher PDG3Android](docs/screenshots/launcher.png) | ![En juego Drakengard 3](docs/screenshots/in_game.jpg) |
+| ![Launcher PDG3Android](docs/screenshots/launcher_v070.jpg) | ![Guía de instalación](docs/screenshots/setup_guide_v070.jpg) |
 
-| Guía paso a paso | Información y Protagonista |
+| Información | Ajustes rápidos en partida |
 | :---: | :---: |
-| ![Guía de instalación](docs/screenshots/setup_wizard.png) | ![Información del proyecto](docs/screenshots/info.png) |
+| ![Información del proyecto](docs/screenshots/info_v070.jpg) | ![Ajustes rápidos y trucos](docs/screenshots/quick_settings_v070.jpg) |
 
-| Modo Foto / Cámara Libre (`FreeCam`) | Exploración panorámica (sin HUD) |
+| Pausa / Salir al launcher (`Atrás`) | Modo Foto / Cámara Libre (`CAM`) |
 | :---: | :---: |
-| ![Cámara Libre FreeCam](docs/screenshots/freecam.jpg) | ![Exploración panorámica sin HUD](docs/screenshots/exploration_scenic.jpg) |
+| ![Menú de pausa](docs/screenshots/pause_menu_v070.jpg) | ![Barra CAM](docs/screenshots/cam_bar_v070.jpg) |
 
-| Menú Rápido / Salir al Launcher (`Atrás`) | Trofeo desbloqueado en partida |
+| En juego (HUD y controles táctiles) | Exploración panorámica (sin HUD) |
 | :---: | :---: |
-| ![Menú Rápido y Salir al Launcher](docs/screenshots/exit_overlay.jpg) | ![Notificación de trofeo en partida](docs/screenshots/trophy_unlock.jpg) |
+| ![En juego Drakengard 3](docs/screenshots/in_game.jpg) | ![Exploración panorámica sin HUD](docs/screenshots/exploration_scenic.jpg) |
+
+| Trofeo desbloqueado en partida | Cámara Libre (`FreeCam`) |
+| :---: | :---: |
+| ![Notificación de trofeo en partida](docs/screenshots/trophy_unlock.jpg) | ![Cámara Libre FreeCam](docs/screenshots/freecam.jpg) |
 
 ---
 
@@ -218,30 +222,26 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Historial de versiones
 
-* **`v0.6.9` (Actual):**
-  * **Núcleo ARM64, TLS nativo y SPU/SIMD acelerado:** visibilidad oculta (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) y TLS ELF nativo en Android 10+ (`API 29+`), optimización `-O3` con instrucciones LSE/CRC en runtime/SPU, rutas vectorizadas ARM64 NEON para `spu_fc*` / `spu_shufb` y bucles de matemáticas y partículas, hooks nativos `msdsp` para audio y mayor aceleración de rutinas nativas en ARM64.
-  * **Motor Vulkan móvil y optimización de shaders:** compilación paralela sin bloqueo de PSO en 4 hilos con deduplicación *single-flight* de SPIR-V, optimización completa `RegisterPerformancePasses()` activa por defecto para evitar *spilling* en drivers Qualcomm Stock, caché persistente de *descriptor sets* por cuadro, copia directa de constantes VS a staging, estrechamiento de barreras TBDR + *hoisting* de subidas, `16 MiB` en buffers staging / `8,192` ranuras de descriptores y fusión FSR 1.0 `RCAS` + `preTransform` tanto en `16:9` como en pantallas panorámicas.
-  * **Cargas más rápidas y combate/cinemáticas más estables:** consulta *virtual-first* y búfer ampliado en el VFS Android, contador O(1) `vm_watch_write_gen()` con omisión de planos de vídeo Bink para eliminar picos de fallos de página al iniciar cinemáticas, presupuesto suave de partículas en Android (`DOD3_PARTICLE_CAP`) para combos largos, escalado configurable de escombros en cajas fracturables manteniendo la limpieza de fragmentos, LOD dinámico de NPCs, búsqueda O(1) de Cámara Libre y filtrado de luces en vegetación SpeedTree.
-* **`v0.6.8`:**
-  * **Mayor rendimiento en ARM64 y estabilidad en combate:** optimización del código nativo y de la compilación para Android orientada a elevar los FPS y estabilizar el frametime en combate, junto con ajustes de precisión por encima de 30/60+ FPS (consumo de la barra Intoner y expiración de proyectiles del dragón).
-  * **Escalado AMD FSR 1.0 y optimizaciones Vulkan móviles:** soporte de **AMD FSR 1.0 (`EASU + RCAS`)** y modo **Solo nitidez (`RCAS`)** con enfoque configurable (`0.3`–`0.9`), `VK_DYNAMIC_STATE_DEPTH_BOUNDS`, barreras acotadas de *snapshot* (`RSX_SNAPSHOT_SCOPED_BARRIERS`), compilación de shaders fuera del bloqueo de pipelines y guardado no bloqueante del caché PSO.
-  * **Nuevo perfil `6 GB / Gama baja` y control de física/partículas:** perfil rápido dedicado (`0.5x · 30 FPS`, cachés GPU/RAM reducidas y sugerencia automática en equipos de 6 GB / Mali / gama baja), límite dinámico de `MaxPhysicsSubsteps`, ajuste de LOD de partículas y omisión de viento de follaje (`UpdateWind`) en perfiles bajos.
-  * **Modo Foto (`CAM`) y Combos de mando:** botón táctil `CAM` con barra flotante plegable (*Congelar*, *HUD*, *Slomo*, *FOV*, *TP*, *Ocultar UI* y *Salir*), leyenda contextual, combos desde mando (`SELECT + R3/L3/Cruceta/Start`) y atajos directos dentro de Cámara Libre.
-  * **Mods de scripts (`SQEX03GAME.XXX`), JP DLC Undub, HUD panorámico y estabilidad Android:** parcheo en memoria compatible con mods y traducciones que reemplazan `SQEX03GAME.XXX` conservando el menú de Ajustes, soporte y detección de **JP DLC Undub**, mejora de proyección de marcadores del HUD en pantallas panorámicas (`20:9` / `21:9`) y protección en `AndroidManifest` contra reinicios innecesarios ante cambios de configuración.
-* **`v0.6.6`:**
-  * **Menos tirones de shaders y caché persistente:** optimización SPIR-V en paralelo sin cuellos de botella, reducción de variantes duplicadas de pipelines y conservación de la caché de shaders al actualizar el APK, además de guardado automático de pipelines Vulkan al pasar a segundo plano.
-  * **Mayor fluidez de CPU, audio y SPU:** mejoras en el despacho rápido SPU ARM64, ajuste de hilos en limpieza de memoria para Android y priorización de audio para evitar cortes en combates exigentes.
-  * **Respuesta más rápida en controles y cámara:** nueva opción **Modo Baja Latencia** (`OneFrameThreadLag=0`), menor intervalo de lectura de mandos en Android, eliminación de zona muerta forzada en los sticks táctiles, redibujo ligero del pad en pantalla y arreglo de la velocidad de cámara en dragón a 60+ FPS.
-  * **[NUEVO - EXPERIMENTAL] Herramientas EBOOT 1.01 en Menú Rápido:** consola de comandos UE3 integrada con accesos directos para **FreeCam** (activar y salir), ocultar **HUD**, **Pause**, **FreezeAll**, **Slomo 0.5x**, **Wireframe**, **Stat FPS / Stat Unit**, listado de **Comandos** y **Restaurar todo**.
-  * **Mejoras de diseño, Trofeos y estabilidad Vulkan:** acabado visual Material Dark en botones, deslizadores y diálogos, corrección de desplazamiento en trofeos desbloqueados y correcciones de memoria, fugas de render targets y compatibilidad de samplers/formatos en Vulkan (Adreno, Mali y PowerVR).
-* **`v0.6.5.1`:**
-  * **Correcciones gráficas Vulkan (Stock y Turnip):** arreglo del parpadeo de la barra de vida del HUD por encima de 35 FPS, expansión `R8_UNORM → RGBA8` para fuentes/textos y sombras nítidas en Qualcomm Adreno Stock, corrección de `preTransform`, dependencias estrictas de *render pass* y barreras de subida para Mesa Turnip, y opción `Sync Shader Compile` en *Sistema*.
-  * **[NUEVO - EXPERIMENTAL] Pestaña `Drivers GPU (Exp.)` e instalador automático:** soporte experimental de drivers Vulkan personalizados mediante `libadrenotools` (`.zip` local + catálogo online para **Adreno 6xx/7xx/8xx** y **Mali/Immortalis PanVK**), **Modo Turbo Adreno**, **Modo Turnip Sysmem (`TU_DEBUG=sysmem`)**, caché de shaders independiente por driver y protección de arranque con reversión automática a Stock.
-  * **Menú Rápido en vivo y salida segura:** controles en tiempo real desde el menú **Atrás** (FPS, FOV, AF, sangre, Post-FX/DoF/Motion Blur, trucos, HUD y pad táctil) con espera automática si el juego está guardando partida.
-  * **Trofeos PS3 (`NPWR04682`) y respaldo `.zip` de partidas:** visor `TROPHY.TRP` en el launcher, notificaciones *toast* con ícono PNG en partida y exportación/importación portátil `.zip` (Android ↔ PC) desde *Archivos* con respaldo automático previo en `backups/`.
-  * **[NUEVO - EXPERIMENTAL] Trucos reorganizados (Base + Experimentales):** separación clara entre trucos base estables y la nueva sección **Trucos Experimentales**.
+* **`v0.7.0` (Actual):**
+  * **Estabilidad ARMv8.0-A y rendimiento nativo ARM64:**
+    * Corrección de compatibilidad estricta con **ARMv8.0-A**, eliminando cierres `SIGILL` en dispositivos sin instrucciones LSE/ARMv8.1+.
+    * Ampliación de la ejecución nativa ARM64 a **799 funciones recompiladas** (límite interno ampliado a `2048`) manteniendo optimizaciones de partículas y física para Android.
+    * Compilación de **7 tareas SPU en regiones vectorizadas NEON** y activación de los **7 hooks DSP nativos de MultiStream** con modo de redondeo FPCR ARM64.
+    * **Ruta rápida FIFO del RSX:** soporte de bloques incrementales de constantes (`0x1EFC`–`0x1F7C`), procesamiento rápido por página IO de `1 MiB` y salto optimizado de NOPs, reduciendo la carga de CPU en escenas densas; recorte del búfer de constantes VS en Vulkan.
+    * Reducción de sobrecarga en CPU (`lwmutex` con futex nativo, *backoff* en `GETLLAR` SPU, sondeo de carga en reposo, *timer slack* optimizado y tablas MP3 transpuestas), además de cámara vertical más suave a **60 FPS**.
+  * **Rediseño horizontal del launcher, audio y personalización:**
+    * Nuevo launcher horizontal con navegación superior (*Jugar*, *Ajustes*, *Mando*, *Trofeos*, *Archivos*, *Info*), tarjetas con arte en alta definición y descripciones claras.
+    * **3 paletas visuales** (*Carmesí Zero*, *Libro de Ramas*, *Monocromo*), selector de **tipografía del launcher** (para evitar sobreescrituras de fuentes del sistema) e **icono de app intercambiable** (*Logo PDG3Android* / *Zero y Mikhail*) con reinicio automático al cambiarlo.
+    * **Música coral original de menú** (modos *Loop continuo*, *Fade in/out* y control de volumen) y **efectos de sonido de interfaz** (`SoundPool`), con reproducción continua al cambiar tema/fuente/idioma/icono y liberación limpia al entrar al juego.
+    * Cuadro inicial de **Novedades y Ajustes Rápidos** + resumen interactivo de **Info** en la primera apertura de la versión, y sección **Info** renovada (arquitectura, créditos, aviso legal, plataformas *Recompa.app* / *Android Ports* y apoyo voluntario en *Ko-fi* y *PayPal*).
+  * **Mandos, HUD y calidad de vida en partida:**
+    * Remapeo personalizado de **botones del mando físico** y estilos de glifos en pantalla (*Xbox*, *PlayStation*, *Switch*, *Auto* y *Zero*), además de visualización de progreso por trofeo.
+    * Reubicación inteligente de los botones superiores (**`PAD` / `✎` / `CAM`**) para no solaparse con el medidor de rendimiento en ninguna posición (izquierda, centro o derecha), y lectura de **frametime real (`ms`)** en el HUD.
 
-*Para versiones anteriores (`v0.6.5` e inferiores), consulta el historial completo en **[Releases](../../releases)**.*
+> [!NOTE]
+> **Nota al actualizar desde `v0.6.9`:** debido al soporte de icono de app seleccionable, algunos lanzadores de Android pueden quitar el acceso directo antiguo de la pantalla de inicio al instalar encima; la aplicación sigue normal en el cajón de apps y **todas tus partidas y configuraciones se conservan intactas**.
+
+*Para consultar los cambios de `v0.6.9` y versiones anteriores, revisa el **[Historial completo (CHANGELOG.md)](CHANGELOG.md)** y la sección de **[Releases](../../releases)**.*
 
 ---
 

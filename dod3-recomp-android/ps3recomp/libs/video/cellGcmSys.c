@@ -2576,6 +2576,17 @@ static int gcm_legacy_method_has_effect(u32 m)
     }
 }
 
+static inline int gcm_3d_method_has_walker_effect(u32 m)
+{
+    switch (m) {
+    case 0x0050u: case 0x0104u: case 0x0180u: case 0x01A4u: case 0x01A8u:
+    case 0x17C8u: case 0x1800u: case 0x1D6Cu: case 0x1D70u: case 0x1D74u:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* GCM_GET_EQ_PUT=1: see where get is published at the end of a pass. */
 static int gcm_get_eq_put(void)
 {
@@ -2984,6 +2995,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     static int fifo_diag = -1;
     if (fifo_diag < 0)
         fifo_diag = (getenv("GCM_SUBCH7") || getenv("GCM_OBJDBG") || getenv("GCM_SUBCH_GATE") ||
+                     getenv("GCM_WORD_STATS") ||
                      getenv("GCM_VAL_WATCH") || getenv("GCM_SUBCH_HIST") || getenv("RSX_LIVE_FEED_DBG") ||
                      getenv("TCONST_FIFO") || getenv("RSX_TRACE") || getenv("GCM_ENGINE_ALL_SUBCH") ||
                      getenv("GCM_METHOD_HIST")) ? 1 : 0;
@@ -3079,7 +3091,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
          * walker yielding at the cap (it lost 7 milestones when a whole run
          * cost one word). Nor does it pass a positioned flip (gcm_pos_flip_set):
          * that fires when `get` lands on its offset. */
-        if (!w && !wdiag) {
+        if (!w && (!wdiag || fifo_fast)) {
             const u32 page_end = (s_fifo_getoff | 0xFFFFFu) + 1u;
             u32 lim = (put > s_fifo_getoff && put < page_end) ? put : page_end;
             if (s_pos_flip_io > s_fifo_getoff && s_pos_flip_io < lim) lim = s_pos_flip_io;
@@ -3413,6 +3425,23 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 if (dea0 && (io0 & 0xFFFFFu) + count * 4u <= 0x100000u) {
                     rsx_draw_engine_upload_run((subch << 13) | method, count, vm_ptr8(dea0));
                     s_fifo_getoff += 4 + count * 4;
+                    continue;
+                }
+            }
+            if (fifo_fast && count && (subch == 0 || (subch == 1 && !sub1_2d)) &&
+                ((s_fifo_getoff + 4u) >> 20) == ((s_fifo_getoff + count * 4u) >> 20)) {
+                const u32 dea0 = gcm_io2ea(s_fifo_getoff + 4u);
+                if (dea0) {
+                    const u32 sc_bits = subch << 13;
+                    const u32 end_off = s_fifo_getoff + 4u + count * 4u;
+                    for (u32 i = 0; i < count; i++) {
+                        const u32 m = (type == 0) ? (method + i * 4u) : method;
+                        const u32 v = vm_read32(dea0 + i * 4u);
+                        rsx_draw_engine_method(sc_bits | m, v);
+                        if (gcm_3d_method_has_walker_effect(m))
+                            gcm_3d_method(&s_state, m, v, 0, end_off);
+                    }
+                    s_fifo_getoff = end_off;
                     continue;
                 }
             }

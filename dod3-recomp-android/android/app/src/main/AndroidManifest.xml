@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:appCategory="game"
@@ -28,15 +28,38 @@
 
         <activity
             android:name=".LauncherActivity"
-            android:label="@string/app_name"
+            android:label="${appLabel}"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="fontScale|fontWeightAdjustment|orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden">
+            android:configChanges="fontScale|fontWeightAdjustment|orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden" />
+
+        <activity-alias
+            android:name=".LauncherIconLogo"
+            android:label="${appLabel}"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:enabled="true"
+            android:exported="true"
+            android:targetActivity=".LauncherActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconStory"
+            android:label="${appLabel}"
+            android:icon="@mipmap/ic_launcher_story"
+            android:roundIcon="@mipmap/ic_launcher_story_round"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".LauncherActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".PadLayoutEditorActivity"
@@ -47,7 +70,7 @@
 
         <activity
             android:name=".Dod3Activity"
-            android:label="@string/app_name"
+            android:label="${appLabel}"
             android:exported="true"
             android:process=":game"
             android:screenOrientation="sensorLandscape"
@@ -60,7 +83,7 @@
 
         <provider
             android:name=".ApkFileProvider"
-            android:authorities="com.pdg3android.xgowther2102.apkprovider"
+            android:authorities="${applicationId}.apkprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

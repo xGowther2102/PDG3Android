@@ -214,6 +214,9 @@ public class VirtualPadView extends View {
     private float mToggleCx, mToggleCy, mToggleR;
     private float mEditCx, mEditCy, mEditR;
     private float mCamCx, mCamCy, mCamR;
+    private boolean mHudVisible = false;
+    private int mHudPerfPos = Dod3Activity.PERF_POS_LEFT;
+    private int mHudLeftPx = 0, mHudRightPx = 0, mHudBottomPx = 0;
     private float mLsCx, mLsCy, mLsR, mLsDx, mLsDy;
     private int mLsPtr = -1;
     private float mRsCx, mRsCy, mRsR, mRsDx, mRsDy;
@@ -617,10 +620,7 @@ public class VirtualPadView extends View {
         mSmallTextPaint.setTextSize(u * 2.9f);
         mSelectPaint.setStrokeWidth(Math.max(3f, u * 0.42f));
 
-        // Top-center quick toggles: PAD, Edit & CAM (positioned cleanly right of the Detailed Perf HUD)
-        mToggleCx = w * 0.495f; mToggleCy = u * 6.0f; mToggleR = u * 4.0f;
-        mEditCx   = w * 0.558f; mEditCy   = u * 6.0f; mEditR   = u * 3.7f;
-        mCamCx    = w * 0.621f; mCamCy    = u * 6.0f; mCamR    = u * 3.7f;
+        updateTopUtilityButtons(w, h);
 
         boolean asymmetric = mTemplate.equals("xbox") || mTemplate.equals("switch");
         boolean isActions = mTemplate.equals("actions");
@@ -696,6 +696,83 @@ public class VirtualPadView extends View {
             placePillBtn(9, w, h, w * 0.57f, h - u * 7.8f, u * 6.8f, u * 3.8f);
             placePillBtn(15, w, h, l3DefCx, l3DefCy, u * 6.0f, u * 3.7f);
             placePillBtn(16, w, h, w - u * 37.5f, h - u * 44.5f, u * 6.0f, u * 3.7f);
+        }
+    }
+
+    public void setPerfHudBounds(boolean visible, int perfPos, int leftPx, int rightPx, int bottomPx) {
+        if (mHudVisible == visible && mHudPerfPos == perfPos
+                && Math.abs(mHudLeftPx - leftPx) <= 3
+                && Math.abs(mHudRightPx - rightPx) <= 3
+                && Math.abs(mHudBottomPx - bottomPx) <= 3) {
+            return;
+        }
+        mHudVisible = visible;
+        mHudPerfPos = perfPos;
+        mHudLeftPx = leftPx;
+        mHudRightPx = rightPx;
+        mHudBottomPx = bottomPx;
+        if (getWidth() > 0 && getHeight() > 0) {
+            updateTopUtilityButtons(getWidth(), getHeight());
+            invalidate();
+        }
+    }
+
+    private void updateTopUtilityButtons(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        float u = Math.min(w, h) / 100f;
+        mToggleR = u * 3.8f;
+        mEditR   = u * 3.5f;
+        mCamR    = u * 3.5f;
+        float spacing = u * 9.5f;
+        float topY = u * 6.0f;
+        float hudBottom = mHudBottomPx > 0 ? mHudBottomPx : (u * 8.5f);
+        float belowHudY = Math.max(u * 13.0f, hudBottom + mToggleR + u * 1.6f);
+
+        if (!mHudVisible) {
+            mEditCx = w * 0.50f;
+            mToggleCx = mEditCx - spacing;
+            mCamCx = mEditCx + spacing;
+            mToggleCy = mEditCy = mCamCy = topY;
+            return;
+        }
+
+        if (mHudPerfPos == Dod3Activity.PERF_POS_CENTER) {
+            mEditCx = w * 0.50f;
+            mToggleCx = mEditCx - spacing;
+            mCamCx = mEditCx + spacing;
+            mToggleCy = mEditCy = mCamCy = belowHudY;
+            return;
+        }
+
+        if (mHudPerfPos == Dod3Activity.PERF_POS_RIGHT) {
+            float hudLeft = mHudLeftPx > 0 ? mHudLeftPx : (w * 0.50f);
+            float endX = Math.min(w * 0.44f, hudLeft - mCamR - u * 2.4f);
+            if (endX - 2f * spacing - mToggleR >= u * 18.0f) {
+                mCamCx = endX;
+                mEditCx = endX - spacing;
+                mToggleCx = endX - 2f * spacing;
+                mToggleCy = mEditCy = mCamCy = topY;
+            } else {
+                mEditCx = w * 0.50f;
+                mToggleCx = mEditCx - spacing;
+                mCamCx = mEditCx + spacing;
+                mToggleCy = mEditCy = mCamCy = belowHudY;
+            }
+            return;
+        }
+
+        // Default: PERF_POS_LEFT
+        float startX = Math.max(w * 0.56f, mHudRightPx + mToggleR + u * 2.4f);
+        if (startX + 2f * spacing + mCamR <= w - u * 18.0f) {
+            mToggleCx = startX;
+            mEditCx = startX + spacing;
+            mCamCx = startX + 2f * spacing;
+            mToggleCy = mEditCy = mCamCy = topY;
+        } else {
+            mEditCx = w * 0.50f;
+            mToggleCx = mEditCx - spacing;
+            mCamCx = mEditCx + spacing;
+            mToggleCy = mEditCy = mCamCy = belowHudY;
         }
     }
 

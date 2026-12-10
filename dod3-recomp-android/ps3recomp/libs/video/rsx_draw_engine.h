@@ -565,6 +565,23 @@ int rsx_aa_mode(void);
 int rsx_fsr_mode(void);
 float rsx_fsr_sharpness(void);
 
+/* The vertex constant rows the draw being bound can read: runs of rows its
+ * vertex program names (n of them, lo and count each), or n = 0 for all
+ * RSX_DSP_NUM_CONSTANTS (a program that indexes them with an address
+ * register, more runs than fit, or none of the title's own). sig names the
+ * set (0 for all). Set before bind_vs_constants / reuse_vs_constants; a
+ * backend may stage only those rows and the tail after them, and reuse a
+ * block for another set only when it holds all rows. g_rsx_vs_cb_trim
+ * (RSX_VS_CB_TRIM, on unless 0) off says all of them. */
+#define RSX_VS_ROW_RUNS 8u
+typedef struct rsx_vs_rows {
+    u32 n;
+    u64 sig;
+    u16 lo[RSX_VS_ROW_RUNS], cnt[RSX_VS_ROW_RUNS];
+} rsx_vs_rows;
+extern rsx_vs_rows g_rsx_vs_rows;
+extern int g_rsx_vs_cb_trim;
+
 #ifdef __cplusplus
 }
 #endif
