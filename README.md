@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.7.0` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.1` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -50,7 +50,7 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.7.0` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.7.1` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
@@ -85,6 +85,11 @@
 
 ### Mención honorífica
 * **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) y el equipo de Traducciones Vacuno:** reconocimiento especial por el proyecto de traducción al español de *Drakengard 3* (historia principal, menús, capítulos DLC y cinemáticas subtituladas), compatible como complemento opcional en `/sdcard/Drakengard3/mods/`.
+
+### Agradecimientos a la comunidad y pruebas
+Gracias a quienes reportaron fallos, compartieron logs y apoyaron en pruebas para mejorar la estabilidad del port:
+* **Reportes y seguimiento en Issues (GitHub):** `@Utzimo`, `@ecxeedmasters`, `@sussyidk`, `@yugplat`, `@Sizor90`, `@NilsSchoovaerts` y `@athinconnu-creator`.
+* **Pruebas y reportes externos:** **Esteban Recio Hernández** *(reporte y pruebas en Adreno 840)*, **Leo Mike Valtimer** *(reporte de compatibilidad con mando Razer Kishi V2)* y **Codebreaker Ps** *(testeador)*.
 
 ---
 
@@ -222,26 +227,15 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Historial de versiones
 
-* **`v0.7.0` (Actual):**
-  * **Estabilidad ARMv8.0-A y rendimiento nativo ARM64:**
-    * Corrección de compatibilidad estricta con **ARMv8.0-A**, eliminando cierres `SIGILL` en dispositivos sin instrucciones LSE/ARMv8.1+.
-    * Ampliación de la ejecución nativa ARM64 a **799 funciones recompiladas** (límite interno ampliado a `2048`) manteniendo optimizaciones de partículas y física para Android.
-    * Compilación de **7 tareas SPU en regiones vectorizadas NEON** y activación de los **7 hooks DSP nativos de MultiStream** con modo de redondeo FPCR ARM64.
-    * **Ruta rápida FIFO del RSX:** soporte de bloques incrementales de constantes (`0x1EFC`–`0x1F7C`), procesamiento rápido por página IO de `1 MiB` y salto optimizado de NOPs, reduciendo la carga de CPU en escenas densas; recorte del búfer de constantes VS en Vulkan.
-    * Reducción de sobrecarga en CPU (`lwmutex` con futex nativo, *backoff* en `GETLLAR` SPU, sondeo de carga en reposo, *timer slack* optimizado y tablas MP3 transpuestas), además de cámara vertical más suave a **60 FPS**.
-  * **Rediseño horizontal del launcher, audio y personalización:**
-    * Nuevo launcher horizontal con navegación superior (*Jugar*, *Ajustes*, *Mando*, *Trofeos*, *Archivos*, *Info*), tarjetas con arte en alta definición y descripciones claras.
-    * **3 paletas visuales** (*Carmesí Zero*, *Libro de Ramas*, *Monocromo*), selector de **tipografía del launcher** (para evitar sobreescrituras de fuentes del sistema) e **icono de app intercambiable** (*Logo PDG3Android* / *Zero y Mikhail*) con reinicio automático al cambiarlo.
-    * **Música coral original de menú** (modos *Loop continuo*, *Fade in/out* y control de volumen) y **efectos de sonido de interfaz** (`SoundPool`), con reproducción continua al cambiar tema/fuente/idioma/icono y liberación limpia al entrar al juego.
-    * Cuadro inicial de **Novedades y Ajustes Rápidos** + resumen interactivo de **Info** en la primera apertura de la versión, y sección **Info** renovada (arquitectura, créditos, aviso legal, plataformas *Recompa.app* / *Android Ports* y apoyo voluntario en *Ko-fi* y *PayPal*).
-  * **Mandos, HUD y calidad de vida en partida:**
-    * Remapeo personalizado de **botones del mando físico** y estilos de glifos en pantalla (*Xbox*, *PlayStation*, *Switch*, *Auto* y *Zero*), además de visualización de progreso por trofeo.
-    * Reubicación inteligente de los botones superiores (**`PAD` / `✎` / `CAM`**) para no solaparse con el medidor de rendimiento en ninguna posición (izquierda, centro o derecha), y lectura de **frametime real (`ms`)** en el HUD.
+* **`v0.7.1` (Actual):**
+  * **Corrección de físicas, cajas y botín:** restaurado el comportamiento correcto de gravedad, destrucción de cajas y suelta de ítems de enemigos y escenarios.
+  * **Bloqueos en puertas rojas y estabilidad general:** corregido el bloqueo en lecturas interrumpidas (`EINTR`) del VFS, liberadas correctamente las páginas vigiladas al descargar texturas/memoria y eliminadas esperas bloqueantes en recuperación de superficie Vulkan y guardado del caché de pipelines.
+  * **Controles táctiles (`L2` / `R2`) y mandos USB-C:** corregido el funcionamiento de `L2` y `R2` en todas las plantillas táctiles (cambio de arma) y desactivado HIDAPI en Android para que mandos USB-C como **Razer Kishi V2** funcionen dentro del juego igual que en el launcher.
+  * **Visibilidad de escenarios en combate (p. ej. Cerbero):** corregido el conteo de consultas de oclusión en Vulkan móvil para evitar que el suelo o las paredes desaparezcan durante el combate.
+  * **Traducción al español sin DLCs oficiales:** montaje en dos pasadas en el VFS para omitir carpetas de traducción de DLCs cuando no están instalados los DLCs oficiales correspondientes, evitando cierres al iniciar partida.
+  * **Estabilidad en Vulkan (incluyendo Adreno 840):** sincronización segura del anillo de fences, manejo protegido ante errores de envío/presentación, preservación de precisión flotante (`SignedZeroInfNanPreserve`) en shaders y registro automático de diagnóstico ante congelamientos en `dod3.log`.
 
-> [!NOTE]
-> **Nota al actualizar desde `v0.6.9`:** debido al soporte de icono de app seleccionable, algunos lanzadores de Android pueden quitar el acceso directo antiguo de la pantalla de inicio al instalar encima; la aplicación sigue normal en el cajón de apps y **todas tus partidas y configuraciones se conservan intactas**.
-
-*Para consultar los cambios de `v0.6.9` y versiones anteriores, revisa el **[Historial completo (CHANGELOG.md)](CHANGELOG.md)** y la sección de **[Releases](../../releases)**.*
+*Para consultar los cambios de `v0.7.0` y versiones anteriores, revisa el **[Historial completo (CHANGELOG.md)](CHANGELOG.md)** y la sección de **[Releases](../../releases)**.*
 
 ---
 

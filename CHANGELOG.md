@@ -8,6 +8,22 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.0`:**
+  * **Estabilidad ARMv8.0-A y rendimiento nativo ARM64:**
+    * Corrección de compatibilidad estricta con **ARMv8.0-A**, eliminando cierres `SIGILL` en dispositivos sin instrucciones LSE/ARMv8.1+.
+    * Ampliación de la ejecución nativa ARM64 a **799 funciones recompiladas** (límite interno ampliado a `2048`) manteniendo optimizaciones de partículas y física para Android.
+    * Compilación de **7 tareas SPU en regiones vectorizadas NEON** y activación de los **7 hooks DSP nativos de MultiStream** con modo de redondeo FPCR ARM64.
+    * **Ruta rápida FIFO del RSX:** soporte de bloques incrementales de constantes (`0x1EFC`–`0x1F7C`), procesamiento rápido por página IO de `1 MiB` y salto optimizado de NOPs, reduciendo la carga de CPU en escenas densas; recorte del búfer de constantes VS en Vulkan.
+    * Reducción de sobrecarga en CPU (`lwmutex` con futex nativo, *backoff* en `GETLLAR` SPU, sondeo de carga en reposo, *timer slack* optimizado y tablas MP3 transpuestas), además de cámara vertical más suave a **60 FPS**.
+  * **Rediseño horizontal del launcher, audio y personalización:**
+    * Nuevo launcher horizontal con navegación superior (*Jugar*, *Ajustes*, *Mando*, *Trofeos*, *Archivos*, *Info*), tarjetas con arte en alta definición y descripciones claras.
+    * **3 paletas visuales** (*Carmesí Zero*, *Libro de Ramas*, *Monocromo*), selector de **tipografía del launcher** (para evitar sobreescrituras de fuentes del sistema) e **icono de app intercambiable** (*Logo PDG3Android* / *Zero y Mikhail*) con reinicio automático al cambiarlo.
+    * **Música coral original de menú** (modos *Loop continuo*, *Fade in/out* y control de volumen) y **efectos de sonido de interfaz** (`SoundPool`), con reproducción continua al cambiar tema/fuente/idioma/icono y liberación limpia al entrar al juego.
+    * Cuadro inicial de **Novedades y Ajustes Rápidos** + resumen interactivo de **Info** en la primera apertura de la versión, y sección **Info** renovada (arquitectura, créditos, aviso legal, plataformas *Recompa.app* / *Android Ports* y apoyo voluntario en *Ko-fi* y *PayPal*).
+  * **Mandos, HUD y calidad de vida en partida:**
+    * Remapeo personalizado de **botones del mando físico** y estilos de glifos en pantalla (*Xbox*, *PlayStation*, *Switch*, *Auto* y *Zero*), además de visualización de progreso por trofeo.
+    * Reubicación inteligente de los botones superiores (**`PAD` / `✎` / `CAM`**) para no solaparse con el medidor de rendimiento en ninguna posición (izquierda, centro o derecha), y lectura de **frametime real (`ms`)** en el HUD.
+
 * **`v0.6.9`:**
   * **Núcleo ARM64, TLS nativo y SPU/SIMD acelerado:** visibilidad oculta (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) y TLS ELF nativo en Android 10+ (`API 29+`), optimización `-O3` con instrucciones LSE/CRC en runtime/SPU, rutas vectorizadas ARM64 NEON para `spu_fc*` / `spu_shufb` y bucles de matemáticas y partículas, hooks nativos `msdsp` para audio y mayor aceleración de rutinas nativas en ARM64.
   * **Motor Vulkan móvil y optimización de shaders:** compilación paralela sin bloqueo de PSO en 4 hilos con deduplicación *single-flight* de SPIR-V, optimización completa `RegisterPerformancePasses()` activa por defecto para evitar *spilling* en drivers Qualcomm Stock, caché persistente de *descriptor sets* por cuadro, copia directa de constantes VS a staging, estrechamiento de barreras TBDR + *hoisting* de subidas, `16 MiB` en buffers staging / `8,192` ranuras de descriptores y fusión FSR 1.0 `RCAS` + `preTransform` tanto en `16:9` como en pantallas panorámicas.

@@ -8,6 +8,22 @@ Archive of previous releases of the Android port of *Drakengard 3* (for the curr
 
 ---
 
+* **`v0.7.0`:**
+  * **ARMv8.0-A Stability & Native ARM64 Performance:**
+    * Enforced strict **ARMv8.0-A** ISA compatibility, eliminating `SIGILL` crashes on older ARM64 devices without LSE/ARMv8.1+ instructions.
+    * Expanded native ARM64 recompiled coverage to **799 hooked functions** (`2048` slot capacity) while preserving Android particle and physics optimizations.
+    * Compiled **7 SPU tasks as NEON-vectorized regions** and enabled all **7 MultiStream DSP audio hooks** with ARM64 FPCR rounding mode.
+    * **RSX FIFO Fast-Path:** added support for `0x1EFC`–`0x1F7C` incrementing transform-constant bursts, contiguous `1 MiB` IO page dispatch, and optimized NOP skipping to cut CPU overhead in dense scenes; trimmed Vulkan VS constant buffer sizing.
+    * Reduced CPU overhead (futex-backed `lwmutex`, SPU `GETLLAR` backoff, idle load polling, tuned timer slack, and transposed MP3 tables) alongside smoother **60 FPS** vertical camera pitch.
+  * **Horizontal Launcher Redesign, Audio & Customization:**
+    * New horizontal launcher layout with top navigation (*Play*, *Settings*, *Controller*, *Trophies*, *Files*, *Info*), HD artwork cards, and clear non-technical descriptions.
+    * **3 color palettes** (*Zero Crimson*, *Sepia Tome*, *Monochrome*), selectable **launcher typography** (preventing system font overrides), and a switchable **app icon** (*PDG3Android Logo* / *Zero & Mikhail*) with automatic launcher restart.
+    * **Original dark choral menu music** (*Seamless Loop*, *Fade In/Out*, and volume slider) plus **UI feedback sound effects** (`SoundPool`), keeping continuous playback across theme/font/language/icon changes and cleanly releasing when launching the game.
+    * First-run **What's New & Quick Setup** overlay + interactive **Info** summary modal, and refreshed **Info** hub (architecture, credits, legal notice, *Recompa.app* / *Android Ports* portals, and voluntary *Ko-fi* & *PayPal* support links).
+  * **Controllers, HUD & In-Game QoL:**
+    * Custom **physical gamepad button remapping**, on-screen/in-game glyph styles (*Xbox*, *PlayStation*, *Switch*, *Auto*, and *Zero*), and per-trophy progress display.
+    * Smart placement of top utility buttons (**`PAD` / `✎` / `CAM`**) to avoid overlapping the performance HUD in left, center, or right alignments, plus real **frametime (`ms`)** readout on the HUD.
+
 * **`v0.6.9`:**
   * **ARM64 Core, Native TLS & SPU/SIMD Acceleration:** hidden symbol visibility (`-fvisibility=hidden` / `-Wl,-Bsymbolic`) with native ELF TLS on Android 10+ (`API 29+`), `-O3` + LSE/CRC tuning for SPU/runtime, ARM64 NEON vector paths for `spu_fc*` / `spu_shufb` and math/particle loops, native `msdsp` audio hooks, and expanded native ARM64 routine acceleration.
   * **Mobile Vulkan & Shader Pipeline Upgrades:** lock-free parallel PSO builds across 4 worker threads with single-flight SPIR-V deduplication, full `RegisterPerformancePasses()` optimization by default for Qualcomm Stock QGL compatibility, per-slot persistent descriptor-set cache, direct split VS constant staging, TBDR barrier narrowing + upload hoisting, `16 MiB` staging chunks / `8,192` descriptor slots, and fused FSR 1.0 `RCAS` + `preTransform` across both `16:9` and ultrawide screens.

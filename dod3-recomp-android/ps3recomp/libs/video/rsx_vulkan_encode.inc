@@ -701,7 +701,11 @@ static VkPipeline eng_pso_ms(u32 pipeline, int cls)
 /* A new sample count (or off): twins and MSAA builds dropped, the device idle. */
 static void eng_ms_apply(int want)
 {
+#ifdef __ANDROID__
+    fence_wait(s_fence_value);
+#else
     vkDeviceWaitIdle(s_dev);
+#endif
     for (u32 i = 0; i < s_obj_count; i++) eng_ms_drop(&s_obj[i]);
     AcquireSRWLockExclusive(&s_pipe_lock);
     for (u32 i = 0; i < s_pipe_count; i++)
@@ -1500,10 +1504,12 @@ static void* eng_pso_save_thread(void* arg)
         size_t sz = 0;
         void* buf = NULL;
         VkResult cache_r = VK_ERROR_INITIALIZATION_FAILED;
+        AcquireSRWLockShared(&s_pso_lock);
         if (vkGetPipelineCacheData(s_dev, s_pso_cache, &sz, NULL) == VK_SUCCESS && sz > 0) {
             buf = malloc(sz);
             if (buf) cache_r = vkGetPipelineCacheData(s_dev, s_pso_cache, &sz, buf);
         }
+        ReleaseSRWLockShared(&s_pso_lock);
         if (cache_r == VK_SUCCESS && buf && sz > 0) {
             size_t plen = strlen(job->path);
             char* tmp = (char*)malloc(plen + 8);
@@ -1578,12 +1584,14 @@ static void eng_pso_cache_save(int force)
     size_t sz = 0;
     void* buf = NULL;
     VkResult cache_r = VK_ERROR_INITIALIZATION_FAILED;
+    AcquireSRWLockShared(&s_pso_lock);
     if (vkGetPipelineCacheData(s_dev, s_pso_cache, &sz, NULL) == VK_SUCCESS && sz > 0) {
         buf = malloc(sz);
         if (buf) {
             cache_r = vkGetPipelineCacheData(s_dev, s_pso_cache, &sz, buf);
         }
     }
+    ReleaseSRWLockShared(&s_pso_lock);
     if (cache_r != VK_SUCCESS || !buf || sz == 0) {
         free(buf);
         return;
@@ -1653,7 +1661,7 @@ static void eng_destroy_swap_views(void)
 static void eng_android_drop_surface(void)
 {
     if (s_dev && (s_swap || s_surface)) {
-        vkDeviceWaitIdle(s_dev);
+        fence_wait(s_fence_value);
         eng_destroy_swap_views();
         if (s_swap) { vkDestroySwapchainKHR(s_dev, s_swap, NULL); s_swap = VK_NULL_HANDLE; }
         if (s_surface) { vkDestroySurfaceKHR(s_inst, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
@@ -1828,7 +1836,11 @@ static void eng_submit(u32 present_surface, int wait)
     eng_poll_submits();
 
     s_slot = s_submit_seq % ENG_FRAMES;
-    fence_wait(s_slot_fence[s_slot]);
+    VK_STAGE_SET(1);
+    if (!fence_wait_slot(s_slot) || !s_ready) {
+        s_rec_count = 0; eng_stage_submitted(0); s_vis_npending = 0;
+        return;
+    }
     eng_poll_submits();   /* the slot's query results are read before its pool is reset */
     eng_fb_drain_slot(s_slot);
     vkResetCommandPool(s_dev, s_pool[s_slot], 0);
@@ -1854,6 +1866,7 @@ static void eng_submit(u32 present_surface, int wait)
     }
     s_q_used = 0;
 
+    VK_STAGE_SET(2);
     eng_encode_records();
     s_q_max_used[s_slot] = s_q_used;
 #ifdef __ANDROID__
@@ -1870,21 +1883,31 @@ static void eng_submit(u32 present_surface, int wait)
     u32 img_index = 0; int presenting = 0;
 #ifdef __ANDROID__
     if (present_surface && !s_headless) {
+        VK_STAGE_SET(3);
         atomic_store_explicit(&s_android_in_present, 1, memory_order_release);
         if (atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
             if (s_swap || s_surface) eng_android_drop_surface();
         } else if ((atomic_load_explicit(&s_android_surface_dirty, memory_order_acquire) || !s_surface || !s_swap)
-                   && s_hwnd && s_inst) {
+                   && s_hwnd && s_inst && GetTickCount64() >= s_android_swap_retry_ms) {
+            VK_STAGE_SET(6);
             eng_android_drop_surface();
             if (eng_android_create_surface(s_hwnd, s_inst, &s_surface) && eng_swapchain_create() == 0) {
                 atomic_store_explicit(&s_android_surface_dirty, 0, memory_order_release);
                 atomic_store_explicit(&s_android_swapchain_dirty, 0, memory_order_release);
+                s_android_swap_retry_ms = 0;
             } else {
                 eng_android_drop_surface();
+                s_android_swap_retry_ms = GetTickCount64() + 100ull;
             }
         } else if (s_swap && atomic_exchange_explicit(&s_android_swapchain_dirty, 0, memory_order_acq_rel)) {
-            vkDeviceWaitIdle(s_dev);
-            eng_swapchain_create();
+            VK_STAGE_SET(6);
+            fence_wait(s_fence_value);
+            if (eng_swapchain_create() != 0) {
+                eng_android_drop_surface();
+                s_android_swap_retry_ms = GetTickCount64() + 100ull;
+            } else {
+                s_android_swap_retry_ms = 0;
+            }
         }
     }
     if (present_surface && !s_headless && s_swap && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
@@ -1893,14 +1916,25 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
         EngObj* src = eng_owner(present_surface);
         if (src) {
+            VK_STAGE_SET(3);
             VkResult ar = vkAcquireNextImageKHR(s_dev, s_swap, 2000000000ull, s_sem_acq[s_slot], VK_NULL_HANDLE, &img_index);
             if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
-                /* Leave this frame unpresented; the chain is rebuilt below. */
+                static int ood_n = 0;
+                if (ood_n < 16 && ++ood_n)
+                    fprintf(stderr, "[rsx engine/vulkan] acquire: VK_ERROR_OUT_OF_DATE_KHR\n");
 #ifdef __ANDROID__
             } else if (ar == VK_ERROR_SURFACE_LOST_KHR) {
+                static int sl_n = 0;
+                if (sl_n < 16 && ++sl_n)
+                    fprintf(stderr, "[rsx engine/vulkan] acquire: VK_ERROR_SURFACE_LOST_KHR\n");
                 eng_android_drop_surface();
+            } else if (ar == VK_TIMEOUT) {
+                static int to_n = 0;
+                if (to_n < 16 && ++to_n)
+                    fprintf(stderr, "[rsx engine/vulkan] acquire: VK_TIMEOUT\n");
 #endif
             } else if (ar == VK_ERROR_DEVICE_LOST) {
+                fprintf(stderr, "[rsx engine/vulkan] acquire: VK_ERROR_DEVICE_LOST\n");
                 s_ready = 0;
             } else if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
                 presenting = 1;
@@ -2039,12 +2073,17 @@ static void eng_submit(u32 present_surface, int wait)
         s_vis_npending = 0;
     }
 
+    VK_STAGE_SET(4);
     const u64 f = ++s_fence_value;
     VkPipelineStageFlags wstage = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.waitSemaphoreCount = presenting ? 1 : 0; si.pWaitSemaphores = &s_sem_acq[s_slot]; si.pWaitDstStageMask = &wstage;
     si.commandBufferCount = 1; si.pCommandBuffers = &s_cmd;
     VkResult sr;
+    memset(s_slot_fence, 0, sizeof s_slot_fence);
+    memset(s_slot_fence_armed, 0, sizeof s_slot_fence_armed);
+    s_fence_value = 0;
+    s_fence_done = 0;
     if (s_has_timeline) {
         VkSemaphore sig[2] = { s_timeline, presenting ? s_sem_done[img_index] : VK_NULL_HANDLE };
         const u64 sigv[2] = { f, 0 };
@@ -2062,16 +2101,19 @@ static void eng_submit(u32 present_surface, int wait)
     }
     if (sr != VK_SUCCESS) {
         static int n = 0;
-        if (n < 8 && ++n) fprintf(stderr, "[rsx engine/vulkan] submit failed: %d\n", (int)sr);
+        if (n < 8 && ++n)
+            fprintf(stderr, "[rsx engine/vulkan] submit failed: %d (slot=%u recs=%u queries=%u dsets=%u presenting=%d)\n",
+                    (int)sr, s_slot, s_rec_count, s_q_used, s_dpool_used[s_slot], presenting);
         if (sr == VK_ERROR_DEVICE_LOST) s_ready = 0;
     }
     s_slot_fence[s_slot] = f;
+    s_slot_fence_armed[s_slot] = (!s_has_timeline && sr == VK_SUCCESS) ? 1 : 0;
     sub->fence = f; sub->live = 1;
     eng_stage_submitted(f);
     s_rec_count = 0;
     s_submit_seq++;
 
-    if (presenting) {
+    if (presenting && sr == VK_SUCCESS) {
 #ifdef __ANDROID__
         clock_gettime(CLOCK_MONOTONIC, &_pt2);
         struct timespec _pt_pace0, _pt_pace1;
@@ -2080,10 +2122,12 @@ static void eng_submit(u32 present_surface, int wait)
         pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_sem_done[img_index];
         pi.swapchainCount = 1; pi.pSwapchains = &s_swap; pi.pImageIndices = &img_index;
 #ifdef __ANDROID__
+        VK_STAGE_SET(5);
         clock_gettime(CLOCK_MONOTONIC, &_pt_pace0);
         rsx_present_pace();   /* shown when its turn comes (rsx_present_pace.h) */
         clock_gettime(CLOCK_MONOTONIC, &_pt_pace1);
 #else
+        VK_STAGE_SET(5);
         rsx_present_pace();   /* shown when its turn comes (rsx_present_pace.h) */
 #endif
         const VkResult pr = vkQueuePresentKHR(s_queue, &pi);
@@ -2093,10 +2137,24 @@ static void eng_submit(u32 present_surface, int wait)
             if (dod3_vk_clear_probe_lock) dod3_vk_clear_probe_lock();
         }
         if (pr == VK_ERROR_SURFACE_LOST_KHR) {
+            static int psl_n = 0;
+            if (psl_n < 16 && ++psl_n)
+                fprintf(stderr, "[rsx engine/vulkan] present: VK_ERROR_SURFACE_LOST_KHR\n");
             eng_android_drop_surface();
+        } else if (pr == VK_ERROR_DEVICE_LOST) {
+            fprintf(stderr, "[rsx engine/vulkan] present: VK_ERROR_DEVICE_LOST\n");
+            s_ready = 0;
         } else if (pr == VK_ERROR_OUT_OF_DATE_KHR || (s_pretransform_on && pr == VK_SUBOPTIMAL_KHR)) {
-            vkDeviceWaitIdle(s_dev);
-            eng_swapchain_create();
+            static int poo_n = 0;
+            if (poo_n < 16 && ++poo_n)
+                fprintf(stderr, "[rsx engine/vulkan] present: %s -> rebuilding swapchain\n",
+                        pr == VK_ERROR_OUT_OF_DATE_KHR ? "OUT_OF_DATE" : "SUBOPTIMAL");
+            VK_STAGE_SET(6);
+            fence_wait(s_fence_value);
+            if (eng_swapchain_create() != 0) {
+                eng_android_drop_surface();
+                s_android_swap_retry_ms = GetTickCount64() + 100ull;
+            }
         }
 #else
         if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
@@ -2104,6 +2162,7 @@ static void eng_submit(u32 present_surface, int wait)
             eng_swapchain_create();
         }
 #endif
+        VK_STAGE_SET(7);
         if (f > ENG_INFLIGHT) fence_wait(f - ENG_INFLIGHT);
 #ifdef __ANDROID__
         {
@@ -2131,19 +2190,30 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
         if (s_pso_built_since_save > 0) eng_pso_cache_save(0);
 #ifdef __ANDROID__
-    } else if (present_surface && !s_headless && s_swap && s_ready && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+    } else if (present_surface && !s_headless && s_swap && s_ready &&
+               !atomic_load_explicit(&s_android_bg, memory_order_acquire) &&
+               GetTickCount64() >= s_android_swap_retry_ms) {
+        VK_STAGE_SET(6);
+        fence_wait(s_fence_value);
+        if (eng_swapchain_create() != 0) {
+            eng_android_drop_surface();
+            s_android_swap_retry_ms = GetTickCount64() + 100ull;
+        }
+    }
 #else
     } else if (present_surface && !s_headless && s_swap && s_ready) {
-#endif
         vkDeviceWaitIdle(s_dev);
         eng_swapchain_create();
     }
+#endif
 #ifdef __ANDROID__
     if (present_surface && !s_headless) {
         atomic_store_explicit(&s_android_in_present, 0, memory_order_release);
     }
 #endif
+    VK_STAGE_SET(7);
     if (wait || (present_surface && s_headless)) fence_wait(f);
+    VK_STAGE_SET(0);
     if (s_dropped) {
         fprintf(stderr, "[rsx engine/vulkan] dropped %u record(s) (cap %d)\n", s_dropped, ENG_MAX_RECORDS);
         s_dropped = 0;
@@ -2225,9 +2295,14 @@ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h, vo
     s_bar_global = 1; bar_flush();
     s_cmd = saved;
     vkEndCommandBuffer(s_aux_cmd);
+    VK_STAGE_SET(4);
     const u64 f = ++s_fence_value;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1; si.pCommandBuffers = &s_aux_cmd;
+    memset(s_slot_fence, 0, sizeof s_slot_fence);
+    memset(s_slot_fence_armed, 0, sizeof s_slot_fence_armed);
+    s_fence_value = 0;
+    s_fence_done = 0;
     if (s_has_timeline) {
         VkTimelineSemaphoreSubmitInfo ts = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
         ts.signalSemaphoreValueCount = 1; ts.pSignalSemaphoreValues = &f;
@@ -2444,7 +2519,11 @@ static VkPipeline eng_hdr_pso(VkFormat fmt)
 {
     static VkFormat built;
     if (s_present_hdr_pso && built == fmt) return s_present_hdr_pso;
+#ifdef __ANDROID__
+    if (s_present_hdr_pso) { fence_wait(s_fence_value); vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL); s_present_hdr_pso = VK_NULL_HANDLE; }
+#else
     if (s_present_hdr_pso) { vkDeviceWaitIdle(s_dev); vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL); s_present_hdr_pso = VK_NULL_HANDLE; }
+#endif
     s_present_hdr_pso = eng_helper_pso(s_present_hdr_ps, fmt, VK_SAMPLE_COUNT_1_BIT);
     built = fmt;
     return s_present_hdr_pso;
@@ -2901,6 +2980,22 @@ static int eng_init_device_once(int try_custom)
         const char* db = getenv("RSX_VK_DEPTH_BOUNDS");
         s_has_depth_bounds = (f2.features.depthBounds && !(db && db[0] == '0')) ? 1 : 0;
     }
+    {
+        s_zin_preserve = 0;
+        int dev_zin = 0;
+        if (is_v12 && vkGetPhysicalDeviceProperties2) {
+            VkPhysicalDeviceVulkan12Properties p12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+            VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+            p2.pNext = &p12;
+            vkGetPhysicalDeviceProperties2(s_phys, &p2);
+            dev_zin = p12.shaderSignedZeroInfNanPreserveFloat32 ? 1 : 0;
+            s_zin_preserve = dev_zin;
+        }
+        const char* zn = getenv("RSX_VK_PRESERVE_NAN");
+        if (zn && (zn[0] == '0' || zn[0] == '1')) s_zin_preserve = (zn[0] == '1');
+        fprintf(stderr, "[rsx engine/vulkan] shaders keep NaN and infinity (SignedZeroInfNanPreserve): %s%s\n",
+                s_zin_preserve ? "yes" : "no", dev_zin ? "" : " (the device does not offer it)");
+    }
     fprintf(stderr, "[rsx engine/vulkan] caps: bc=%d dyn_render=%d timeline=%d dyn_topo=%d mirror_clamp=%d depth_bounds=%d depth=%d\n",
             s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds,
             s_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? 24 : 32);
@@ -2963,6 +3058,10 @@ static int eng_init_device_once(int try_custom)
     eng_pso_cache_init();
 
     /* The timeline (Vulkan 1.2+) or VkFence ring (Vulkan 1.1), per-slot pools, query pools and semaphores. */
+    memset(s_slot_fence, 0, sizeof s_slot_fence);
+    memset(s_slot_fence_armed, 0, sizeof s_slot_fence_armed);
+    s_fence_value = 0;
+    s_fence_done = 0;
     if (s_has_timeline) {
         VkSemaphoreTypeCreateInfo st = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
         st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
@@ -3088,10 +3187,15 @@ static int eng_init_device_once(int try_custom)
         }
         bar_flush();
         vkEndCommandBuffer(s_aux_cmd);
-        const u64 f = ++s_fence_value;
+        VK_STAGE_SET(4);
+    const u64 f = ++s_fence_value;
         VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
         si.commandBufferCount = 1; si.pCommandBuffers = &s_aux_cmd;
-        if (s_has_timeline) {
+        memset(s_slot_fence, 0, sizeof s_slot_fence);
+    memset(s_slot_fence_armed, 0, sizeof s_slot_fence_armed);
+    s_fence_value = 0;
+    s_fence_done = 0;
+    if (s_has_timeline) {
             VkTimelineSemaphoreSubmitInfo ts = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
             ts.signalSemaphoreValueCount = 1; ts.pSignalSemaphoreValues = &f;
             si.pNext = &ts;
@@ -3285,7 +3389,13 @@ static void eng_release_device_inner(int destroy_window)
             for (int i = 0; i < 8; i++) if (s_sem_done[i]) { vkDestroySemaphore(s_dev, s_sem_done[i], NULL); s_sem_done[i] = VK_NULL_HANDLE; }
             if (s_aux_pool) { vkDestroyCommandPool(s_dev, s_aux_pool, NULL); s_aux_pool = VK_NULL_HANDLE; s_aux_cmd = VK_NULL_HANDLE; }
             if (s_timeline) { vkDestroySemaphore(s_dev, s_timeline, NULL); s_timeline = VK_NULL_HANDLE; }
-            for (int i = 0; i < ENG_FRAMES; i++) { if (s_vk_fence[i]) vkDestroyFence(s_dev, s_vk_fence[i], NULL); s_vk_fence[i] = VK_NULL_HANDLE; }
+            for (int i = 0; i < ENG_FRAMES; i++) {
+                if (s_vk_fence[i]) vkDestroyFence(s_dev, s_vk_fence[i], NULL);
+                s_vk_fence[i] = VK_NULL_HANDLE;
+                s_slot_fence[i] = 0;
+                s_slot_fence_armed[i] = 0;
+            }
+            s_fence_value = 0; s_fence_done = 0;
             if (s_aux_fence) { vkDestroyFence(s_dev, s_aux_fence, NULL); s_aux_fence = VK_NULL_HANDLE; }
             eng_fb_drain_all();
             for (u32 i = 0; i < s_fb_count; i++) if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
@@ -3300,7 +3410,9 @@ static void eng_release_device_inner(int destroy_window)
             for (u32 b = 0; b < s_nblk; b++) if (s_blk[b].mem) { vkFreeMemory(s_dev, s_blk[b].mem, NULL); free(s_blk[b].fr); }
             memset(s_blk, 0, sizeof s_blk); s_nblk = 0;
             eng_pso_cache_save(1);
+            AcquireSRWLockExclusive(&s_pso_lock);
             if (s_pso_cache) { vkDestroyPipelineCache(s_dev, s_pso_cache, NULL); s_pso_cache = VK_NULL_HANDLE; }
+            ReleaseSRWLockExclusive(&s_pso_lock);
             vkDestroyDevice(s_dev, NULL);
             s_dev = VK_NULL_HANDLE;
         }
@@ -3526,7 +3638,11 @@ static void eng_display_reload(void)
     if (s_scale != os) eng_rescale();
     if ((u32)eng_ms_want() != s_ms_n) eng_ms_apply(eng_ms_want());
     if (s_display == od && s_win_w == ow && s_win_h == oh && s_vsync == ov && !hdr_new) return;
+#ifdef __ANDROID__
+    fence_wait(s_fence_value);
+#else
     vkDeviceWaitIdle(s_dev);
+#endif
     if (s_display != od || s_win_w != ow || s_win_h != oh) {
 #ifndef _WIN32
         if (s_display == DISP_WINDOWED) {
@@ -3622,3 +3738,14 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetB
     }
 }
 #endif
+
+int rsx_vulkan_debug_stage(void) { return VK_STAGE_GET(); }
+int rsx_vulkan_debug_ready(void) { return s_ready; }
+int rsx_vulkan_is_background(void)
+{
+#ifdef __ANDROID__
+    return atomic_load_explicit(&s_android_bg, memory_order_acquire);
+#else
+    return 0;
+#endif
+}

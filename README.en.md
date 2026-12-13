@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.0` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.1` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -50,7 +50,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.7.0` — **Active Development (Playable)**
+**Current Version:** `v0.7.1` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -85,6 +85,11 @@
 
 ### Honorable Mention
 * **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) & Traducciones Vacuno:** special credit for their Spanish fan translation of *Drakengard 3* (main story, menus, DLC chapters, and subtitled cinematics), supported optionally through `/sdcard/Drakengard3/mods/`.
+
+### Community Acknowledgments & Testing
+Thanks to everyone who reported bugs, shared logs, and helped test fixes to improve port stability:
+* **GitHub Issues reporters & feedback:** `@Utzimo`, `@ecxeedmasters`, `@sussyidk`, `@yugplat`, `@Sizor90`, `@NilsSchoovaerts`, and `@athinconnu-creator`.
+* **External testing & reports:** **Esteban Recio Hernández** *(Adreno 840 bug reports & testing)*, **Leo Mike Valtimer** *(Razer Kishi V2 USB-C gamepad report)*, and **Codebreaker Ps** *(tester)*.
 
 ---
 
@@ -206,26 +211,15 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.7.0` (Current):**
-  * **ARMv8.0-A Stability & Native ARM64 Performance:**
-    * Enforced strict **ARMv8.0-A** ISA compatibility, eliminating `SIGILL` crashes on older ARM64 devices without LSE/ARMv8.1+ instructions.
-    * Expanded native ARM64 recompiled coverage to **799 hooked functions** (`2048` slot capacity) while preserving Android particle and physics optimizations.
-    * Compiled **7 SPU tasks as NEON-vectorized regions** and enabled all **7 MultiStream DSP audio hooks** with ARM64 FPCR rounding mode.
-    * **RSX FIFO Fast-Path:** added support for `0x1EFC`–`0x1F7C` incrementing transform-constant bursts, contiguous `1 MiB` IO page dispatch, and optimized NOP skipping to cut CPU overhead in dense scenes; trimmed Vulkan VS constant buffer sizing.
-    * Reduced CPU overhead (futex-backed `lwmutex`, SPU `GETLLAR` backoff, idle load polling, tuned timer slack, and transposed MP3 tables) alongside smoother **60 FPS** vertical camera pitch.
-  * **Horizontal Launcher Redesign, Audio & Customization:**
-    * New horizontal launcher layout with top navigation (*Play*, *Settings*, *Controller*, *Trophies*, *Files*, *Info*), HD artwork cards, and clear non-technical descriptions.
-    * **3 color palettes** (*Zero Crimson*, *Sepia Tome*, *Monochrome*), selectable **launcher typography** (preventing system font overrides), and a switchable **app icon** (*PDG3Android Logo* / *Zero & Mikhail*) with automatic launcher restart.
-    * **Original dark choral menu music** (*Seamless Loop*, *Fade In/Out*, and volume slider) plus **UI feedback sound effects** (`SoundPool`), keeping continuous playback across theme/font/language/icon changes and cleanly releasing when launching the game.
-    * First-run **What's New & Quick Setup** overlay + interactive **Info** summary modal, and refreshed **Info** hub (architecture, credits, legal notice, *Recompa.app* / *Android Ports* portals, and voluntary *Ko-fi* & *PayPal* support links).
-  * **Controllers, HUD & In-Game QoL:**
-    * Custom **physical gamepad button remapping**, on-screen/in-game glyph styles (*Xbox*, *PlayStation*, *Switch*, *Auto*, and *Zero*), and per-trophy progress display.
-    * Smart placement of top utility buttons (**`PAD` / `✎` / `CAM`**) to avoid overlapping the performance HUD in left, center, or right alignments, plus real **frametime (`ms`)** readout on the HUD.
+* **`v0.7.1` (Current):**
+  * **Physics, Crates & Enemy Drops Fix:** restored proper gravity, breakable crate destruction, and item/material drops from enemies and props.
+  * **Red-Door Freezes & General Stability:** fixed VFS interrupted-read (`EINTR`) stalls, properly unarmed memory write-watch pages on evicted textures and freed memory, and removed blocking waits during Vulkan surface recovery and pipeline cache saving.
+  * **Touch Triggers (`L2` / `R2`) & USB-C Controllers:** fixed on-screen `L2` and `R2` triggers across all touch templates (weapon switching) and disabled Android HIDAPI override so USB-C controllers like **Razer Kishi V2** work in-game just like in the launcher.
+  * **Arena Floor/Wall Visibility in Combat (e.g. Cerberus):** fixed mobile Vulkan non-precise occlusion query handling so ground and wall geometry no longer gets falsely hidden mid-fight.
+  * **Spanish Translation Without Official DLCs:** added two-pass VFS mounting to skip DLC translation folders when the matching official DLCs are not installed, preventing startup/level crashes.
+  * **Vulkan Stability (Including Adreno 840):** added monotonic fence-ring tracking, safe handling on failed submits/presents, shader `SignedZeroInfNanPreserve` support, and automatic freeze watchdog diagnostics in `dod3.log`.
 
-> [!NOTE]
-> **Upgrading from `v0.6.9`:** because of dynamic app icon switching, some Android launchers may remove the old home-screen shortcut after updating in place; the app remains available in your app drawer and **all saves and settings are preserved**.
-
-*For `v0.6.9` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
+*For `v0.7.0` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
 ---
 

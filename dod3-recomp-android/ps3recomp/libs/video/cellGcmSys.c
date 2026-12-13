@@ -3990,6 +3990,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
      * consumes the tail, follows the jump, and idles at begin; then it's safe
      * for the guest to write from begin (that region was consumed long ago). */
     u32 io_begin = gcm_ea2io(begin);
+    const u32 io_current = gcm_ea2io(current);
     const u32 back_jumps0 = s_fifo_back_jumps;
     s_recycle_in_progress = 1;
     atomic_thread_fence(memory_order_seq_cst);
@@ -4000,6 +4001,28 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
          * may observe the new `put`, find `get` != `put`, and read the old
          * word at `current` before the jump lands there. */
         atomic_thread_fence(memory_order_release);
+        /* If the walker is caught up at begin (get == io_begin), publishing
+         * put = io_begin directly leaves get == put and the walker stops with
+         * "caught-up" without draining [begin..current) or taking the JUMP.
+         * Expose put = io_current first until the walker advances past io_begin,
+         * then move put to io_begin. */
+        if (io_current != 0xFFFFFFFFu && io_current != io_begin &&
+            __atomic_load_n(&s_fifo_getoff, __ATOMIC_ACQUIRE) == io_begin) {
+            vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_current);
+            if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
+            const unsigned long long t0 = ps3_ms_now();
+            unsigned long long t_progress = t0;
+            u32 seen_cur = g_gcm_fifo_drained_ea;
+            while (__atomic_load_n(&s_fifo_getoff, __ATOMIC_ACQUIRE) == io_begin &&
+                   __atomic_load_n(&s_fifo_back_jumps, __ATOMIC_ACQUIRE) == back_jumps0) {
+                const unsigned long long now = ps3_ms_now();
+                if (now - t_progress >= 20000ull) break;
+                const u32 cur_d = g_gcm_fifo_drained_ea;
+                if (cur_d != seen_cur) { seen_cur = cur_d; t_progress = now; }
+                if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
+                Sleep(1);
+            }
+        }
         vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);        /* put = begin */
     }
     if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();       /* the tail is waiting: drain it now */
@@ -4053,6 +4076,7 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
     while (io_begin != 0xFFFFFFFFu &&
            (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin) &&
            spins < 20000 && total < 120000) {
+        if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
         Sleep(1); spins++; total++;
         if (g_gcm_fifo_drained_ea != seen) { seen = g_gcm_fifo_drained_ea; spins = 0; }
         if (s_recdbg && total % 1000 == 0)
@@ -5633,4 +5657,15 @@ void cellGcm_syscall_set_fifo(u32 put, u32 get)
     vm_write32(GCM_CONTROL_GUEST_ADDR + 4, get);
     s_fifo_getoff  = get;
     s_fifo_calloff = 0;
+}
+
+void cellGcm_debug_state(u32* get_out, u32* put_out, u32* ref_out, const char** why_out)
+{
+    if (get_out) *get_out = __atomic_load_n(&s_fifo_getoff, __ATOMIC_RELAXED);
+    if (put_out) *put_out = (s_gcm_context_ea || s_gcm_syscall_mode) ? vm_read32(GCM_CONTROL_GUEST_ADDR + 0) : 0u;
+    if (ref_out) *ref_out = (s_gcm_context_ea || s_gcm_syscall_mode) ? vm_read32(GCM_CONTROL_GUEST_ADDR + 8) : 0u;
+    if (why_out) {
+        const char* w = s_last_why;
+        *why_out = w ? w : "";
+    }
 }

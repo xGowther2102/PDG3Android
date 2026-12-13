@@ -137,7 +137,7 @@ static unsigned int s_present_frames = 0;
 #define ENG_MAX_OBJECTS   4096
 #define ENG_MAX_PIPES     4096
 #ifdef __ANDROID__
-#define ENG_MAX_RECORDS   16384
+#define ENG_MAX_RECORDS   32768
 #else
 #define ENG_MAX_RECORDS   8192
 #endif
@@ -197,7 +197,7 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
 #define VK_INSTANCE_FNS(X) \
     X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) \
     X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) \
-    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) \
+    X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties2) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) \
     X(vkGetDeviceProcAddr) X(vkEnumerateDeviceExtensionProperties) \
     VK_PLATFORM_SURFACE_FN(X) X(vkDestroySurfaceKHR) X(vkGetPhysicalDeviceSurfaceSupportKHR) \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
@@ -408,8 +408,12 @@ static _Atomic int s_android_bg = 0;
 static _Atomic int s_android_in_present = 0;
 static _Atomic int s_android_surface_dirty = 0;
 static _Atomic int s_android_swapchain_dirty = 0;
+static ULONGLONG s_android_swap_retry_ms = 0;
 #endif
 #endif
+static volatile int s_vk_stage = 0;
+#define VK_STAGE_SET(x) __atomic_store_n(&s_vk_stage, (x), __ATOMIC_RELAXED)
+#define VK_STAGE_GET()  __atomic_load_n(&s_vk_stage, __ATOMIC_RELAXED)
 static u32 s_width, s_height, s_win_w, s_win_h;
 
 static VkInstance s_inst;
@@ -429,6 +433,7 @@ static VkSemaphore s_timeline; static u64 s_fence_value;
 static VkFence s_vk_fence[ENG_FRAMES], s_aux_fence;
 static u64 s_fence_done;
 static VkCommandPool s_pool[ENG_FRAMES]; static VkCommandBuffer s_cmdbuf[ENG_FRAMES]; static u64 s_slot_fence[ENG_FRAMES];
+static int s_slot_fence_armed[ENG_FRAMES];
 static VkCommandPool s_aux_pool; static VkCommandBuffer s_aux_cmd;
 static VkDescriptorPool s_dpool[ENG_FRAMES];
 static VkQueryPool s_qpool[ENG_FRAMES]; static VkBuffer s_qbuf[ENG_FRAMES]; static MemAlloc s_qmem[ENG_FRAMES]; static u64* s_qmap[ENG_FRAMES];
@@ -441,6 +446,7 @@ static VkShaderModule s_helper_vs, s_helper_ps_depth, s_helper_ps_pack;
 static SRWLOCK s_pipe_lock = SRWLOCK_INIT;
 static SRWLOCK s_mem_lock = SRWLOCK_INIT;
 static SRWLOCK s_rp_lock = SRWLOCK_INIT;
+static SRWLOCK s_pso_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
 static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds;
 static int s_has_independent_blend = 1, s_has_r16_unorm = 1, s_has_r16g16_unorm = 1;
@@ -571,9 +577,11 @@ static u32 s_retired[ENG_MAX_OBJECTS]; static u32 s_retired_count; static u64 s_
 
 static u64 eng_q_count(u32 qv, u64 c)
 {
+    if (!c) return 0;
+    if (!s_query_precise) return c < 0xFFFFu ? 0xFFFFu : c;
     if ((qv & ENG_Q_SCALED) && s_scale != 1.0f) c = (u64)((double)c / ((double)s_scale * (double)s_scale) + 0.5);
     { const u32 ms = (qv >> ENG_Q_MS_SHIFT) & 3u; if (ms) c = (c + (1u << ms) / 2) >> ms; }
-    return c;
+    return c ? c : 1u;
 }
 
 static u64 fnv1a64(const void* data, size_t n, u64 h)
@@ -934,12 +942,23 @@ static VkBuffer make_buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, VkMemo
 extern double g_rsx_frame_gpu_wait_ms;   /* rsx_draw_engine.c */
 static void fence_poll_vk(void)
 {
+    u64 min_pending = ~0ull;
     for (int i = 0; i < ENG_FRAMES; i++) {
-        if (s_slot_fence[i] > s_fence_done && s_vk_fence[i] &&
-            vkGetFenceStatus(s_dev, s_vk_fence[i]) == VK_SUCCESS) {
-            if (s_slot_fence[i] > s_fence_done) s_fence_done = s_slot_fence[i];
+        if (s_slot_fence_armed[i] && s_vk_fence[i]) {
+            if (vkGetFenceStatus(s_dev, s_vk_fence[i]) == VK_SUCCESS) {
+                s_slot_fence_armed[i] = 0;
+            } else if (s_slot_fence[i] > s_fence_done && s_slot_fence[i] < min_pending) {
+                min_pending = s_slot_fence[i];
+            }
         }
     }
+    u64 max_done = s_fence_done;
+    for (int i = 0; i < ENG_FRAMES; i++) {
+        if (!s_slot_fence_armed[i] && s_slot_fence[i] > max_done && s_slot_fence[i] < min_pending) {
+            max_done = s_slot_fence[i];
+        }
+    }
+    s_fence_done = max_done;
 }
 static int fence_done(u64 v)
 {
@@ -959,21 +978,37 @@ static void fence_wait(u64 v)
     LARGE_INTEGER qf, q0, q1; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
     if (!s_has_timeline) {
         for (int i = 0; i < ENG_FRAMES; i++) {
-            if (s_slot_fence[i] > s_fence_done && s_slot_fence[i] <= v && s_vk_fence[i]) {
+            if (s_slot_fence_armed[i] && s_slot_fence[i] > s_fence_done && s_slot_fence[i] <= v && s_vk_fence[i]) {
                 const VkResult r = vkWaitForFences(s_dev, 1, &s_vk_fence[i], VK_TRUE, 2000000000ull);
-                if (r == VK_SUCCESS && s_slot_fence[i] > s_fence_done) s_fence_done = s_slot_fence[i];
-                else if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return; }
+                if (r == VK_SUCCESS) {
+                    s_slot_fence_armed[i] = 0;
+                } else {
+                    static int fw_n = 0;
+                    if (fw_n < 16 && ++fw_n)
+                        fprintf(stderr, "[rsx engine/vulkan] fence_wait slot=%d result=%d (v=%llu done=%llu)\n",
+                                i, (int)r, (unsigned long long)v, (unsigned long long)s_fence_done);
+                    if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return; }
+                }
             }
         }
+        fence_poll_vk();
         if (s_fence_done < v) {
             /* target fence may be on a slot with value >= v or aux submit */
             for (int i = 0; i < ENG_FRAMES; i++) {
-                if (s_slot_fence[i] >= v && s_vk_fence[i]) {
+                if (s_slot_fence_armed[i] && s_slot_fence[i] >= v && s_vk_fence[i]) {
                     const VkResult r = vkWaitForFences(s_dev, 1, &s_vk_fence[i], VK_TRUE, 2000000000ull);
-                    if (r == VK_SUCCESS && s_slot_fence[i] > s_fence_done) s_fence_done = s_slot_fence[i];
-                    else if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return; }
+                    if (r == VK_SUCCESS) {
+                        s_slot_fence_armed[i] = 0;
+                    } else {
+                        static int fw_n2 = 0;
+                        if (fw_n2 < 16 && ++fw_n2)
+                            fprintf(stderr, "[rsx engine/vulkan] fence_wait(ge) slot=%d result=%d (v=%llu done=%llu)\n",
+                                    i, (int)r, (unsigned long long)v, (unsigned long long)s_fence_done);
+                        if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return; }
+                    }
                 }
             }
+            fence_poll_vk();
         }
         QueryPerformanceCounter(&q1);
         g_rsx_frame_gpu_wait_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
@@ -991,6 +1026,33 @@ static void fence_wait(u64 v)
         fprintf(stderr, "[rsx engine/vulkan] submit %llu stuck %ds (result %d)\n", (unsigned long long)v, 2 * (tries + 1), (int)r);
         if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return; }
     }
+}
+static int fence_wait_slot(u32 slot)
+{
+    if (s_has_timeline) {
+        fence_wait(s_slot_fence[slot]);
+        return s_ready ? 1 : 0;
+    }
+    if (!s_slot_fence_armed[slot] || !s_vk_fence[slot]) return 1;
+    LARGE_INTEGER qf, q0, q1; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+    for (int tries = 0; tries < 2; tries++) {
+        const VkResult r = vkWaitForFences(s_dev, 1, &s_vk_fence[slot], VK_TRUE, 2000000000ull);
+        if (r == VK_SUCCESS) {
+            s_slot_fence_armed[slot] = 0;
+            fence_poll_vk();
+            QueryPerformanceCounter(&q1);
+            g_rsx_frame_gpu_wait_ms += (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+            return 1;
+        }
+        {
+            static int fws_n = 0;
+            if (fws_n < 16 && ++fws_n)
+                fprintf(stderr, "[rsx engine/vulkan] fence_wait_slot(slot=%u) try=%d result=%d (f=%llu done=%llu)\n",
+                        slot, tries, (int)r, (unsigned long long)s_slot_fence[slot], (unsigned long long)s_fence_done);
+        }
+        if (r == VK_ERROR_DEVICE_LOST) { s_ready = 0; return 0; }
+    }
+    return 0;
 }
 
 /* ---- Vulkan 1.1 RenderPass & Framebuffer cache (when !s_has_dyn_rendering) ---- */
@@ -1821,6 +1883,43 @@ int rsx_host_mouse_message(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp, 
 
 /* ---- shaders and pipelines ---------------------------------------------------------- */
 
+static int s_zin_preserve;
+static u32 eng_spv_preserve_nan(const u32* in, u32 n, u32** out)
+{
+    *out = NULL;
+    if (n < 5 || in[0] != 0x07230203u) return 0;
+    u32 caps_end = 5, modes_at = 0, nentry = 0, entries[8];
+    for (u32 i = 5; i < n;) {
+        const u32 wc = in[i] >> 16, op = in[i] & 0xFFFFu;
+        if (!wc || i + wc > n) return 0;
+        if (op == 17u) { if (in[i + 1] == 4466u) return 0; caps_end = i + wc; }
+        if (op == 15u && nentry < 8) entries[nentry++] = in[i + 2];
+        if (op == 15u || op == 16u || op == 331u) modes_at = i + wc;
+        else if (modes_at && op != 15u && op != 16u && op != 331u) break;
+        i += wc;
+    }
+    if (!nentry || !modes_at) return 0;
+    static const char ext[] = "SPV_KHR_float_controls";
+    const int need_ext = in[1] < 0x00010400u;
+    const u32 add = 2u + (need_ext ? 7u : 0u) + 4u * nentry;
+    u32* w = (u32*)malloc((size_t)(n + add) * 4u);
+    if (!w) return 0;
+    u32 o = 0;
+    memcpy(w, in, caps_end * 4u); o = caps_end;
+    w[o++] = (2u << 16) | 17u; w[o++] = 4466u;                                           /* OpCapability SignedZeroInfNanPreserve */
+    if (need_ext) {
+        w[o++] = (7u << 16) | 10u;                                                       /* OpExtension */
+        memset(&w[o], 0, 24); memcpy(&w[o], ext, sizeof ext); o += 6;
+    }
+    memcpy(&w[o], &in[caps_end], (modes_at - caps_end) * 4u); o += modes_at - caps_end;
+    for (u32 k = 0; k < nentry; k++) {                                                   /* OpExecutionMode %main SignedZeroInfNanPreserve 32 */
+        w[o++] = (4u << 16) | 16u; w[o++] = entries[k]; w[o++] = 4461u; w[o++] = 32u;
+    }
+    memcpy(&w[o], &in[modes_at], (n - modes_at) * 4u); o += n - modes_at;
+    *out = w;
+    return o;
+}
+
 /* A shader module for the HLSL text, translated once whatever references it. */
 static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
 {
@@ -1842,11 +1941,13 @@ static VkShaderModule eng_module(const char* hlsl, int stage, const char* what)
         if (k < 32 && ++k) fprintf(stderr, "[rsx engine/vulkan] %s: HLSL -> SPIR-V failed: %.900s\n", what, log);
         return VK_NULL_HANDLE;
     }
+    u32* pres = NULL;
+    const u32 np = s_zin_preserve ? eng_spv_preserve_nan(words, n, &pres) : 0;
     VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    mi.codeSize = (size_t)n * 4u; mi.pCode = words;
+    mi.codeSize = (size_t)(np ? np : n) * 4u; mi.pCode = np ? pres : words;
     VkShaderModule m = VK_NULL_HANDLE;
     const VkResult r = vkCreateShaderModule(s_dev, &mi, NULL, &m);
-    free(words);
+    free(words); free(pres);
     if (r != VK_SUCCESS) return VK_NULL_HANDLE;
 
     AcquireSRWLockExclusive(&s_mod_lock);
@@ -1997,7 +2098,9 @@ static VkPipeline eng_build_pso(const EngPipeline* p, int cls, VkShaderModule fs
         const char* e = getenv("RSX_VK_NO_PSO_CACHE");
         no_pso_cache = (e && e[0] == '1') ? 1 : 0;
     }
+    AcquireSRWLockShared(&s_pso_lock);
     VkResult r = vkCreateGraphicsPipelines(s_dev, no_pso_cache ? VK_NULL_HANDLE : s_pso_cache, 1, &gi, NULL, &pso);
+    ReleaseSRWLockShared(&s_pso_lock);
     if (r != VK_SUCCESS && !no_pso_cache && s_pso_cache != VK_NULL_HANDLE) {
         r = vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, &gi, NULL, &pso);
     }

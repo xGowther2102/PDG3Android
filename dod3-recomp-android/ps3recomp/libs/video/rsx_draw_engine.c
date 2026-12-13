@@ -1753,6 +1753,44 @@ static int eng_tex_watch_arm(u32 location, u32 offset, u32 span, u64* stamp)
     return unwatched == 0;
 }
 
+static int eng_tex_guest_range(const eng_texture* t, u32* ea_out, u32* span_out)
+{
+    if (!t || !t->span) return 0;
+    u32 offset = t->offset;
+    u32 span = t->span;
+    if (rsx_tiling_active())
+        rsx_tiling_footprint(t->location, offset, span, &offset, &span);
+    if (!span) return 0;
+    const u32 ea = cellGcmResolveLocated(t->location == RSX_LOCATION_LOCAL, offset);
+    if (!ea) return 0;
+    *ea_out = ea;
+    *span_out = span;
+    return 1;
+}
+
+static void eng_tex_watch_unarm(const eng_texture* t, u32 skip_index)
+{
+    if (!t || !t->watched || !eng_tex_watch_on() || s_guest_reader || !vm_watch_available()) return;
+    u32 ea = 0, span = 0;
+    if (!eng_tex_guest_range(t, &ea, &span)) return;
+    const u32 pg = vm_watch_page_size();
+    u64 lo = (u64)ea & ~((u64)pg - 1u);
+    u64 hi = ((u64)ea + span + (u64)pg - 1u) & ~((u64)pg - 1u);
+    for (u32 j = 0; j < g.n_textures && lo < hi; j++) {
+        if (j == skip_index || !g.textures[j].handle) continue;
+        u32 oea = 0, ospan = 0;
+        if (!eng_tex_guest_range(&g.textures[j], &oea, &ospan)) continue;
+        const u64 olo = (u64)oea & ~((u64)pg - 1u);
+        const u64 ohi = ((u64)oea + ospan + (u64)pg - 1u) & ~((u64)pg - 1u);
+        if (ohi <= lo || olo >= hi) continue;
+        if (olo <= lo && ohi >= hi) return;
+        if (olo <= lo) lo = ohi;
+        else if (ohi >= hi) hi = olo;
+        else return;
+    }
+    if (lo < hi) vm_watch_unarm((u32)lo, (u32)(hi - lo));
+}
+
 /* A texture of which some pages cannot be protected.
  *
  * Its memory rarely starts or ends at a page's edge, and what lies beside it
@@ -1976,6 +2014,8 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
 
     u32 index;
     u32 evicted = 0;
+    eng_texture evicted_tex;
+    memset(&evicted_tex, 0, sizeof(evicted_tex));
     if (g.n_textures < eng_max_textures()) {
         index = g.n_textures++;
     } else {
@@ -1983,7 +2023,8 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
         for (u32 i = 1; i < g.n_textures; i++)
             if (g.textures[i].last_use_serial < g.textures[index].last_use_serial)
                 index = i;
-        evicted = g.textures[index].handle;
+        evicted_tex = g.textures[index];
+        evicted = evicted_tex.handle;
     }
 
     {   /* the new entry: its own block, the hit's pointer above is NULL here */
@@ -2009,7 +2050,10 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
     e.handle = eng_texture_upload(location, offset, fmt, w, h, levels, pitch,
                                   cube, remap, depth, 0u);
     e.standin = s_upload_standin;
-    if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
+    if (e.handle && evicted) {
+        eng_tex_watch_unarm(&evicted_tex, index);
+        g.be->texture_release(g.be->user, evicted);
+    }
     if (e.handle || !evicted) {
         g.textures[index] = e;
         s_tex_open[index].n = 0;

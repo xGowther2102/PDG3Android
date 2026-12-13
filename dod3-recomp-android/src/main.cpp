@@ -56,6 +56,9 @@
 #include "ui/ini.h"                    /* dod3.ini */
 #include "ui/overlay.h"                /* the in-game layer: the trophy pop-ups */
 #include "ps3recomp/libs/network/trophy_host.h" /* ps3recomp: trophy pack folder */
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
  * VirtualAlloc, the scalar typedefs -- from one place. On Windows this is a
@@ -535,6 +538,70 @@ static int guest_usleep_hook(uint32_t lr, uint64_t usec)
 }
 extern "C" void dod3_load_log_start(void);
 extern "C" void dod3_boot_mark(const char* what);
+extern "C" void cellGcm_debug_state(uint32_t* get_out, uint32_t* put_out, uint32_t* ref_out, const char** why_out);
+extern "C" int rsx_vulkan_debug_stage(void);
+extern "C" int rsx_vulkan_debug_ready(void);
+extern "C" int rsx_vulkan_is_background(void);
+extern "C" int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name);
+static std::atomic<uint64_t> s_walker_hb{ 0 };
+static std::atomic<int> s_walker_phase{ 0 };
+#ifdef __ANDROID__
+static void freeze_watchdog_thread()
+{
+    unsigned last_fc = 0;
+    unsigned stale_ticks = 0;
+    int dumps = 0;
+    uint64_t last_dump_us = 0;
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        const int bg = rsx_vulkan_is_background();
+        const unsigned fc = cellGcm_flip_request_count();
+        if (bg || fc == 0) {
+            last_fc = fc;
+            stale_ticks = 0;
+            continue;
+        }
+        if (fc != last_fc) {
+            last_fc = fc;
+            stale_ticks = 0;
+            continue;
+        }
+        stale_ticks++;
+        if (stale_ticks >= 4 && dumps < 4) {
+            const uint64_t now_us = dod3_now_us();
+            if (!last_dump_us || (now_us - last_dump_us) >= 15000000ull) {
+                last_dump_us = now_us;
+                dumps++;
+                uint32_t get = 0, put = 0, ref = 0;
+                const char* why = "";
+                cellGcm_debug_state(&get, &put, &ref, &why);
+                const uint64_t hb = s_walker_hb.load(std::memory_order_relaxed);
+                const int phase = s_walker_phase.load(std::memory_order_relaxed);
+                const int vk_stage = rsx_vulkan_debug_stage();
+                const int vk_ready = rsx_vulkan_debug_ready();
+                const unsigned secs = stale_ticks * 2u;
+                fprintf(stderr,
+                        "[FREEZE-WATCHDOG] stalled %us: flips=%u walker_hb=%llu phase=%d vk_stage=%d vk_ready=%d gcm(get=0x%08X put=0x%08X ref=0x%08X why=%s)\n",
+                        secs, fc, (unsigned long long)hb, phase, vk_stage, vk_ready,
+                        get, put, ref, (why && *why) ? why : "none");
+                __android_log_print(ANDROID_LOG_WARN, "PDG3",
+                                    "[FREEZE-WATCHDOG] stalled %us: flips=%u walker_hb=%llu phase=%d vk_stage=%d vk_ready=%d gcm(get=0x%08X put=0x%08X ref=0x%08X why=%s)",
+                                    secs, fc, (unsigned long long)hb, phase, vk_stage, vk_ready,
+                                    get, put, ref, (why && *why) ? why : "none");
+                for (int i = 0; i < 64; i++) {
+                    unsigned tid = 0, cia = 0;
+                    const char* name = nullptr;
+                    if (ppu_prof_snapshot(i, &tid, &cia, &name)) {
+                        fprintf(stderr, "[FREEZE-WATCHDOG]   ppu tid=%u name=%s pc=0x%08X\n",
+                                tid, name ? name : "?", cia);
+                    }
+                }
+                fflush(stderr);
+            }
+        }
+    }
+}
+#endif
 #ifdef __APPLE__
 extern "C" void mac_prof_start(void);
 #endif
@@ -1527,6 +1594,47 @@ static void viewport_fexec_hook(ppu_context* ctx)
     DOD3_FN_VIEWPORT_FEXEC(ctx);
     dod3_drain_trampoline(ctx);
 }
+
+#if DOD3_EBOOT == 101
+void func_0013FF68(ppu_context* ctx);
+
+/* FOutputDevicePS3Error::Serialize(this, Msg, Event): log the formatted UTF-16BE
+ * error string before UE3 enters emergency shutdown so missing-package or OOM
+ * aborts leave an explicit message in dod3.log. */
+static void ue3_error_serialize_hook(ppu_context* ctx)
+{
+    const uint32_t msg_ea = (uint32_t)ctx->gpr[4];
+    if (msg_ea && (!ppu_vm_size || msg_ea + 2u < ppu_vm_size)) {
+        char out[512];
+        size_t pos = 0;
+        for (size_t i = 0; i < 255; ++i) {
+            const uint32_t ea = msg_ea + (uint32_t)(i * 2u);
+            if (ppu_vm_size && ea + 2u > ppu_vm_size) break;
+            const uint16_t ch = vm_read16(ea);
+            if (!ch) break;
+            if (ch == '\r' || ch == '\n') {
+                if (pos < sizeof(out) - 1) out[pos++] = ' ';
+            } else if (ch < 0x80u) {
+                if (pos < sizeof(out) - 1) out[pos++] = (char)ch;
+            } else if (ch < 0x800u) {
+                if (pos + 2 >= sizeof(out)) break;
+                out[pos++] = (char)(0xC0u | (ch >> 6));
+                out[pos++] = (char)(0x80u | (ch & 0x3Fu));
+            } else {
+                if (pos + 3 >= sizeof(out)) break;
+                out[pos++] = (char)(0xE0u | (ch >> 12));
+                out[pos++] = (char)(0x80u | ((ch >> 6) & 0x3Fu));
+                out[pos++] = (char)(0x80u | (ch & 0x3Fu));
+            }
+        }
+        out[pos] = '\0';
+        fprintf(stderr, "[UE3-ERROR] %s (lr=0x%08X)\n", out, (uint32_t)ctx->lr);
+        fflush(stderr);
+        __android_log_print(ANDROID_LOG_ERROR, "DOD3", "[UE3-ERROR] %s", out);
+    }
+    func_0013FF68(ctx);
+}
+#endif
 #endif
 #endif
 static std::atomic<bool> s_quit_asked;
@@ -2307,11 +2415,23 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (getenv("DOD3_PROF") || s_trace) g_rsx_hitch_hook = hitch_to_profiler;
     uint64_t next_tick = dod3_now_us();
     uint64_t last_pump = 0, last_boot_present = 0;
+#ifdef __ANDROID__
+    {
+        static int wd_started = 0;
+        if (!wd_started) {
+            wd_started = 1;
+            std::thread(freeze_watchdog_thread).detach();
+        }
+    }
+#endif
 
     for (;;) {
+        s_walker_hb.fetch_add(1, std::memory_order_relaxed);
         /* DOD3_UNFOCUSED=pause, out of focus: only the window is served. */
         if (unfocused_hold(dod3_now_us()) == 2) {
+            s_walker_phase.store(4, std::memory_order_relaxed);
             if (rsx_ok && rsx_backend_pump() != 0) window_closed_exit();
+            s_walker_phase.store(0, std::memory_order_relaxed);
             Sleep(10);
             next_tick = dod3_now_us();   /* no burst of vblanks on the way back */
             continue;
@@ -2337,6 +2457,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             } else
 #endif
             {
+            s_walker_phase.store(0, std::memory_order_relaxed);
             std::unique_lock<std::mutex> lk(s_kick_mu);
             s_kick_cv.wait_for(lk, std::chrono::microseconds(wait_us),
                                [] { return s_kicked.load(std::memory_order_acquire); });
@@ -2375,6 +2496,7 @@ static DWORD WINAPI frame_clock(LPVOID)
 
         int fired = 0;
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
+            s_walker_phase.store(1, std::memory_order_relaxed);
             cellGcmTickVBlank();
             cellGcmTickFlip();
             /* Present a pending flip BEFORE draining any further. The flip
@@ -2383,6 +2505,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * after the drain races the guest's next-frame writes and shows a
              * mixed one. */
             if (rsx_ok && cellGcm_take_flip_pending()) {
+                s_walker_phase.store(2, std::memory_order_relaxed);
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
@@ -2390,6 +2513,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
             if (rsx_ok) {
+                s_walker_phase.store(3, std::memory_order_relaxed);
                 cellGcm_rsx_process_fifo();
                 drain_done();
             }
@@ -2404,9 +2528,11 @@ static DWORD WINAPI frame_clock(LPVOID)
          * The real RSX writes them in microseconds. */
         if (rsx_ok) {
             if (cellGcm_take_flip_pending()) {
+                s_walker_phase.store(2, std::memory_order_relaxed);
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
+            s_walker_phase.store(3, std::memory_order_relaxed);
             cellGcm_rsx_process_fifo();
             drain_done();
 
@@ -2415,6 +2541,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             const uint64_t pump_now = dod3_now_us();
             if (pump_now - last_pump >= 2000) {
                 last_pump = pump_now;
+                s_walker_phase.store(4, std::memory_order_relaxed);
                 if (rsx_backend_pump() != 0) window_closed_exit();
                 if (s_quit_asked.load(std::memory_order_relaxed) && !ps3_savedata_busy()) window_closed_exit();
             }
@@ -2423,13 +2550,16 @@ static DWORD WINAPI frame_clock(LPVOID)
              * present freely, so the window is not blank during boot. */
             unsigned fc = cellGcm_flip_request_count();
             if (fc != last_flip) {
+                s_walker_phase.store(2, std::memory_order_relaxed);
                 present_guest_frame();
                 last_flip = fc;
             } else if (fc == 0 && pump_now - last_boot_present >= 16000) {
                 last_boot_present = pump_now;
+                s_walker_phase.store(2, std::memory_order_relaxed);
                 rsx_backend_present();
             }
         }
+        s_walker_phase.store(0, std::memory_order_relaxed);
     }
     return 0;
 }
@@ -3283,6 +3413,9 @@ int main(int argc, char** argv)
 #ifdef DOD3_A_VIEWPORT_EXEC
     ppu_register_function(DOD3_A_VIEWPORT_EXEC, viewport_exec_hook);
     ppu_register_function(DOD3_A_VIEWPORT_FEXEC, viewport_fexec_hook);
+#endif
+#if DOD3_EBOOT == 101
+    ppu_register_function(0x0013FF68u, ue3_error_serialize_hook);
 #endif
 #endif
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */

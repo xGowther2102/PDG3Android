@@ -659,6 +659,13 @@ static int pad_sdl_start(void)
      * controller. SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1 in the environment
      * still wins over this. */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
+#ifdef __ANDROID__
+  #ifdef SDL_HINT_JOYSTICK_HIDAPI
+    /* Use Android InputDevice instead of raw USB Host HIDAPI (prevents USB-C pads
+     * like Razer Kishi V2 from being ignored if USB Host permission isn't granted). */
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+  #endif
+#else
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE
     /* Extended reports over Bluetooth, which carry the rumble. */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
@@ -666,14 +673,15 @@ static int pad_sdl_start(void)
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
 #endif
-#ifdef SDL_HINT_ANDROID_TRAP_BACK_BUTTON
-    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
-#endif
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_XBOX
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
 #endif
 #ifdef SDL_HINT_JOYSTICK_HIDAPI_XBOX_ONE
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX_ONE, "1");
+#endif
+#endif
+#ifdef SDL_HINT_ANDROID_TRAP_BACK_BUTTON
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
 #ifdef _WIN32
     /* No SDL_PumpEvents runs anywhere here: SDL's own joystick thread owns

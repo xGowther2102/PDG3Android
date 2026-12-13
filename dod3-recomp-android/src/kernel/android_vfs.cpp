@@ -21,6 +21,7 @@
 #include "util.h"
 
 #include <android/log.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,7 +216,11 @@ ssize_t pread_all(int fd, uint8_t* buf, size_t n, uint64_t off)
     size_t done = 0;
     while (done < n) {
         ssize_t r = ::pread64(fd, buf + done, n - done, (off64_t)(off + done));
-        if (r <= 0) break;
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
         done += (size_t)r;
     }
     return (ssize_t)done;
@@ -617,17 +622,36 @@ bool is_mod_disabled(const fs::path& cache_dir, const fs::path& mod_path)
     return false;
 }
 
-bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_mods)
+bool has_base_jpv();
+
+static bool has_base_dlc_subdir(const std::string& eu)
+{
+    /* eu starts with "USRDIR/DLC/" (length 11); extract first subdirectory segment */
+    const size_t start = 11;
+    const size_t slash = eu.find('/', start);
+    if (slash == std::string::npos || slash == start) return false;
+    const std::string dir_key = "/GAME/NPUB31251/USRDIR/DLC/" + eu.substr(start, slash - start);
+    return g_vfs.dirs.find(dir_key) != g_vfs.dirs.end();
+}
+
+bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_mods, int pass)
 {
     dod3setup::Pkg pkg;
     std::string err;
     if (!dod3setup::pkg_open(pkg_path, &pkg, &err)) {
-        VFS_LOGW("Skipping PKG %s: %s", pkg_path.c_str(), err.c_str());
+        if (pass == 0) {
+            VFS_LOGW("Skipping PKG %s: %s", pkg_path.c_str(), err.c_str());
+            fprintf(stderr, "[vfs] skip PKG %s: %s\n", pkg_path.filename().c_str(), err.c_str());
+        }
         return false;
     }
 
+    if (pass == 0 && pkg.debug) return false;
+    if (pass == 1 && !pkg.debug) return false;
+
     if (pkg.debug && (!allow_mods || is_mod_disabled(cache_dir, pkg_path))) {
         VFS_LOGI("Skipping disabled mod PKG: %s", pkg_path.filename().c_str());
+        fprintf(stderr, "[vfs] disabled MOD/DEBUG PKG: %s\n", pkg_path.filename().c_str());
         return false;
     }
 
@@ -679,6 +703,7 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
     }
 
     size_t mounted = 0;
+    size_t skipped_no_base = 0;
     for (const dod3setup::PkgEntry& e : pkg.entries) {
         if (e.dir) continue;
         std::string eu = to_upper(e.name);
@@ -714,6 +739,9 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
             mount_entry("/game/NPUB31251/" + e.name, ve);
             mounted++;
         } else if (pkg.debug) {
+            if (eu.size() > 5 && eu.compare(eu.size() - 5, 5, ".EDAT") == 0) {
+                continue;
+            }
             ve.priority = 30;
             if (eu.rfind("USRDIR/PATCH/", 0) == 0) {
                 mount_entry("/game/BLES00000/" + e.name, ve);
@@ -721,14 +749,24 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
             } else if (eu.rfind("USRDIR/FIOS-UNREALENGINE3/", 0) == 0) {
                 mount_entry("/game/BLES00000DATA/" + e.name, ve);
                 mounted++;
-            } else if (eu.rfind("USRDIR/DLC/", 0) == 0 || eu.rfind("USRDIR/DLC_JPV/", 0) == 0) {
+            } else if (eu.rfind("USRDIR/DLC/", 0) == 0) {
+                if (!has_base_dlc_subdir(eu)) {
+                    skipped_no_base++;
+                    continue;
+                }
                 const std::string vpath = "/game/NPUB31251/" + e.name;
                 mount_entry(vpath, ve);
-                if (eu.rfind("USRDIR/DLC/", 0) == 0) {
-                    size_t sl = eu.find_last_of('/');
-                    std::string fn_u = (sl != std::string::npos) ? eu.substr(sl + 1) : eu;
-                    g_vfs.mod_dlc_files[fn_u] = normalize_slash_upper(vpath.c_str());
+                size_t sl = eu.find_last_of('/');
+                std::string fn_u = (sl != std::string::npos) ? eu.substr(sl + 1) : eu;
+                g_vfs.mod_dlc_files[fn_u] = normalize_slash_upper(vpath.c_str());
+                mounted++;
+            } else if (eu.rfind("USRDIR/DLC_JPV/", 0) == 0) {
+                if (!has_base_jpv()) {
+                    skipped_no_base++;
+                    continue;
                 }
+                const std::string vpath = "/game/NPUB31251/" + e.name;
+                mount_entry(vpath, ve);
                 mounted++;
             }
         }
@@ -743,9 +781,11 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
         }
     }
 
-    VFS_LOGI("Mounted %s PKG: %s (cid=%s, %zu files)",
-             pkg.debug ? "MOD/DEBUG" : (is_update ? "UPDATE" : (is_dlc ? "DLC" : "OTHER")),
-             pkg_path.filename().c_str(), pkg.content_id.c_str(), mounted);
+    const char* kind_str = pkg.debug ? "MOD/DEBUG" : (is_update ? "UPDATE" : (is_dlc ? "DLC" : "OTHER"));
+    VFS_LOGI("Mounted %s PKG: %s (cid=%s, %zu files, skipped_no_base=%zu)",
+             kind_str, pkg_path.filename().c_str(), pkg.content_id.c_str(), mounted, skipped_no_base);
+    fprintf(stderr, "[vfs] %s PKG: %s (mounted=%zu skipped_no_base=%zu)\n",
+            kind_str, pkg_path.filename().c_str(), mounted, skipped_no_base);
     return mounted > 0;
 }
 
@@ -1072,18 +1112,24 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
         }
     }
 
-    for (const auto& p : pkgs) {
-        mount_pkg(p, cache_dir, allow_mods);
+    /* Pass 0: retail Update 1.01 + official DLCs first; Pass 1: debug/mod PKGs after base DLC dirs exist */
+    for (int pass = 0; pass < 2; pass++) {
+        for (const auto& p : pkgs) {
+            mount_pkg(p, cache_dir, allow_mods, pass);
+        }
     }
 
     if (allow_mods) {
         for (const auto& p : zips) {
             if (is_mod_disabled(cache_dir, p)) {
                 VFS_LOGI("Skipping disabled mod ZIP: %s", p.filename().c_str());
+                fprintf(stderr, "[vfs] disabled MOD ZIP: %s\n", p.filename().c_str());
                 continue;
             }
             if (!mount_undub_zip(p)) {
                 mount_movies_zip(p);
+            } else {
+                fprintf(stderr, "[vfs] MOD ZIP: %s (undub)\n", p.filename().c_str());
             }
         }
         if (!undub_dirs.empty()) {

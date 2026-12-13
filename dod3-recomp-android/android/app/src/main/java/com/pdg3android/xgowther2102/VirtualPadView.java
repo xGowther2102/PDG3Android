@@ -466,6 +466,10 @@ public class VirtualPadView extends View {
                 changed = true;
             }
         }
+        if (mRegistered) {
+            SDLControllerManager.onNativeJoy(VDEV_ID, 4, -1.0f);
+            SDLControllerManager.onNativeJoy(VDEV_ID, 5, -1.0f);
+        }
         if (changed) invalidate();
     }
 
@@ -599,6 +603,8 @@ public class VirtualPadView extends View {
             SDLControllerManager.nativeAddJoystick(
                     VDEV_ID, "DOD3 Virtual Pad", "Virtual Pad",
                     0x054C, 0x05C4, false, 0xFFFFFFFF, 6, 0x3F, 0, 0);
+            SDLControllerManager.onNativeJoy(VDEV_ID, 4, -1.0f);
+            SDLControllerManager.onNativeJoy(VDEV_ID, 5, -1.0f);
             mRegistered = true;
         } catch (Throwable ignored) {
             // Native library may still be initializing; retry on next touch.
@@ -1211,15 +1217,23 @@ public class VirtualPadView extends View {
         }
     }
 
+    private void sendKeycode(int keycode, boolean down) {
+        if (keycode == KeyEvent.KEYCODE_BUTTON_L2) {
+            SDLControllerManager.onNativeJoy(VDEV_ID, 4, down ? 1.0f : -1.0f);
+        } else if (keycode == KeyEvent.KEYCODE_BUTTON_R2) {
+            SDLControllerManager.onNativeJoy(VDEV_ID, 5, down ? 1.0f : -1.0f);
+        }
+        if (down) {
+            SDLControllerManager.onNativePadDown(VDEV_ID, keycode);
+        } else {
+            SDLControllerManager.onNativePadUp(VDEV_ID, keycode);
+        }
+    }
+
     private void sendBtn(Btn b, boolean down) {
         if (!mRegistered) return;
-        if (down) {
-            SDLControllerManager.onNativePadDown(VDEV_ID, b.keycode);
-            if (b.keycode2 != 0) SDLControllerManager.onNativePadDown(VDEV_ID, b.keycode2);
-        } else {
-            SDLControllerManager.onNativePadUp(VDEV_ID, b.keycode);
-            if (b.keycode2 != 0) SDLControllerManager.onNativePadUp(VDEV_ID, b.keycode2);
-        }
+        sendKeycode(b.keycode, down);
+        if (b.keycode2 != 0) sendKeycode(b.keycode2, down);
     }
 
     private static float clamp(float v, float lo, float hi) {
