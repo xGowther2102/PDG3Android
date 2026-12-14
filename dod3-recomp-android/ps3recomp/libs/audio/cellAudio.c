@@ -238,12 +238,25 @@ static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
     }
 }
 
-/* SDL queues without bound: keep about four blocks ahead of the device. */
+/* SDL queues without bound: keep 4 blocks (~21ms) normally, or 2 blocks (~10.6ms)
+ * in Final D low-latency mode (DOD3_FINAL_D_MODE=1 / live toggle). */
+int g_audio_low_latency = -1;
+static int audio_low_latency_on(void)
+{
+    if (g_audio_low_latency < 0) {
+        const char* e = getenv("DOD3_FINAL_D_MODE");
+        if (!e || !*e) e = getenv("DOD3_AUDIO_LOW_LATENCY");
+        g_audio_low_latency = (e && (!strcmp(e, "1") || !strcmp(e, "on"))) ? 1 : 0;
+    }
+    return g_audio_low_latency;
+}
+
 static int audio_backend_room(void)
 {
     if (!s_sdl_audio_dev) return -1;
+    const u32 max_blocks = audio_low_latency_on() ? 2u : 4u;
     return SDL_GetQueuedAudioSize(s_sdl_audio_dev) / (2 * sizeof(float)) <
-           CELL_AUDIO_BLOCK_SAMPLES * 4 ? CELL_AUDIO_BLOCK_SAMPLES : 0;
+           CELL_AUDIO_BLOCK_SAMPLES * max_blocks ? CELL_AUDIO_BLOCK_SAMPLES : 0;
 }
 
 static void audio_backend_wait(void) { SDL_Delay(1); }

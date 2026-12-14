@@ -564,6 +564,11 @@ void rsx_draw_engine_write_topology_indices(u32 primitive, u32 source_refs,
 int rsx_aa_mode(void);
 int rsx_fsr_mode(void);
 float rsx_fsr_sharpness(void);
+int rsx_shader_wait_mode(void);
+int rsx_final_d_mode(void);
+int rsx_dyn_res_enabled(void);
+float rsx_dyn_res_min_scale(void);
+extern volatile float g_rsx_dyn_scale_req;
 
 /* The vertex constant rows the draw being bound can read: runs of rows its
  * vertex program names (n of them, lo and count each), or n = 0 for all

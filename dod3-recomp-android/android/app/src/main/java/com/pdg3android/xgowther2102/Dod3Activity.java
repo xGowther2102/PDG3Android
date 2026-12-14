@@ -2,6 +2,7 @@ package com.pdg3android.xgowther2102;
 
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -13,11 +14,16 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.hardware.input.InputManager;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -50,6 +56,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -113,7 +124,24 @@ public class Dod3Activity extends SDLActivity {
     private boolean mShowTemp = true;
     private long mPrevProcTicks = -1L;
     private long mPrevSampleNs = -1L;
+    private InputManager mInputMgr;
+    private InputManager.InputDeviceListener mInputListener;
+    private boolean mPhysicalGamepadConnected = false;
+    private boolean mThermalGuardActive = false;
+    private String mThermalSavedScale = "";
+    private String mThermalSavedFps = "";
+    private String mThermalSavedDynRes = "";
+    private int mThermalCoolCount = 0;
     private final Handler mUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mThermalRunnable = new Runnable() {
+        @Override
+        public void run() {
+            checkThermalGuardTick();
+            if (mResumed && !isFinishing() && !isDestroyed()) {
+                mUiHandler.postDelayed(this, 6000L);
+            }
+        }
+    };
     private final Runnable mRehideRunnable = () -> {
         hideSystemUI();
         bringOverlaysToFront();
@@ -143,6 +171,79 @@ public class Dod3Activity extends SDLActivity {
             String driverId, String driverLabel,
             String probeLockPath, boolean turbo, boolean turnipSysmem);
     private static native String nativeGetVulkanDriverInfo();
+    private static native int nativeGetBootStage();
+    private static native String nativeGetBootDetail();
+
+    private FrameLayout mBootOverlay;
+    private TextView mBootStageView;
+    private TextView mBootDetailView;
+    private TextView mBootPctView;
+    private View mBootBarFill;
+    private int mBootBarWidthPx = 0;
+    private boolean mBootDismissed = false;
+    private long mBootCreatedMs = 0L;
+    private int mBootDisplayPct = 5;
+
+    private final Runnable mBootPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mBootDismissed || mBootOverlay == null || isFinishing() || isDestroyed()) return;
+            int stage = mBootDisplayPct;
+            String detail = "";
+            try {
+                stage = nativeGetBootStage();
+                String d = nativeGetBootDetail();
+                if (d != null) detail = d;
+            } catch (UnsatisfiedLinkError ignored) {}
+
+            long elapsed = android.os.SystemClock.uptimeMillis() - mBootCreatedMs;
+            int target = Math.max(5, Math.min(100, stage));
+            if (target >= 90 && target < 100 && mBootDisplayPct >= 90 && mBootDisplayPct < 96) {
+                if ((elapsed / 450L) > ((elapsed - 80L) / 450L)) {
+                    mBootDisplayPct++;
+                }
+            }
+            if (target > mBootDisplayPct) {
+                int step = Math.max(1, (target - mBootDisplayPct + 2) / 3);
+                mBootDisplayPct = Math.min(target, mBootDisplayPct + step);
+            }
+
+            if (mBootStageView != null) {
+                mBootStageView.setText(bootStageLabel(stage, isSpanishUi()));
+            }
+            if (mBootDetailView != null) {
+                if (!detail.isEmpty()) {
+                    mBootDetailView.setText(detail);
+                    mBootDetailView.setVisibility(View.VISIBLE);
+                }
+            }
+            if (mBootPctView != null) {
+                mBootPctView.setText(mBootDisplayPct + "%");
+            }
+            if (mBootBarFill != null && mBootBarWidthPx > 0) {
+                android.view.ViewGroup.LayoutParams lp = mBootBarFill.getLayoutParams();
+                int w = Math.max(1, Math.round(mBootBarWidthPx * (mBootDisplayPct / 100f)));
+                if (lp.width != w) {
+                    lp.width = w;
+                    mBootBarFill.setLayoutParams(lp);
+                }
+            }
+
+            if (stage >= 100 || (elapsed > 25000L && stage >= 90)) {
+                mBootDisplayPct = 100;
+                if (mBootPctView != null) mBootPctView.setText("100%");
+                if (mBootStageView != null) mBootStageView.setText(bootStageLabel(100, isSpanishUi()));
+                if (mBootBarFill != null && mBootBarWidthPx > 0) {
+                    android.view.ViewGroup.LayoutParams lp = mBootBarFill.getLayoutParams();
+                    lp.width = mBootBarWidthPx;
+                    mBootBarFill.setLayoutParams(lp);
+                }
+                dismissBootOverlay();
+                return;
+            }
+            mUiHandler.postDelayed(this, 80L);
+        }
+    };
 
     private final Runnable mDragonModeTick = new Runnable() {
         @Override
@@ -287,6 +388,7 @@ public class Dod3Activity extends SDLActivity {
             ensurePerfHudCreated();
             applyPerfHudStyle();
         }
+        createBootOverlay();
         if (Build.VERSION.SDK_INT >= 33) {
             android.window.OnBackInvokedCallback cb = this::toggleExitOverlay;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -299,6 +401,17 @@ public class Dod3Activity extends SDLActivity {
             setAndroidGameState(true, android.app.GameState.MODE_GAMEPLAY_INTERRUPTIBLE);
             mUiHandler.postDelayed(mGameplayStateRunnable, 8000L);
         }
+        mPhysicalGamepadConnected = hasPhysicalGamepad();
+        mInputMgr = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (mInputMgr != null) {
+            mInputListener = new InputManager.InputDeviceListener() {
+                @Override public void onInputDeviceAdded(int deviceId) { syncPadGamepadAutoHide(true); }
+                @Override public void onInputDeviceRemoved(int deviceId) { syncPadGamepadAutoHide(true); }
+                @Override public void onInputDeviceChanged(int deviceId) { syncPadGamepadAutoHide(false); }
+            };
+            mInputMgr.registerInputDeviceListener(mInputListener, mUiHandler);
+        }
+        syncPadGamepadAutoHide(false);
     }
 
     private void configureVulkanDriverFromPrefs() {
@@ -381,7 +494,41 @@ public class Dod3Activity extends SDLActivity {
                 : prefs.getInt("pad_opacity", 75);
         mPadView.reloadCustomLayout();
         mPadView.setPadTemplate(tpl);
+        int camSensPct = prefs.getInt("pad_cam_sens", 100);
+        mPadView.setCameraSensitivity(camSensPct / 100f);
+        mPadView.setHapticsEnabled(prefs.getBoolean("pad_haptics", true));
         applyPadVisibility(padVis, padOp);
+    }
+
+    private boolean hasPhysicalGamepad() {
+        for (int id : InputDevice.getDeviceIds()) {
+            if (id < 0) continue;
+            if (GamepadUtils.isRealPhysicalGamepad(InputDevice.getDevice(id))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void syncPadGamepadAutoHide(boolean showToast) {
+        if (mPadView == null) return;
+        SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+        boolean autoHide = prefs.getBoolean("pad_auto_hide_gamepad", true);
+        boolean padVisPref = prefs.getBoolean("pad_visible", true);
+        int padOp = prefs.getInt("pad_opacity", 75);
+        boolean nowConnected = hasPhysicalGamepad();
+        boolean changed = (nowConnected != mPhysicalGamepadConnected);
+        mPhysicalGamepadConnected = nowConnected;
+        boolean effectiveVis = padVisPref && !(autoHide && nowConnected);
+        applyPadVisibility(effectiveVis, padOp);
+        if (showToast && changed && autoHide) {
+            boolean es = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+            Toast.makeText(this,
+                    nowConnected
+                            ? (es ? "Mando detectado: controles t\u00E1ctiles ocultos" : "Gamepad detected: touch controls hidden")
+                            : (es ? "Mando desconectado: controles t\u00E1ctiles activos" : "Gamepad disconnected: touch controls shown"),
+                    Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void applyPadVisibility(boolean visible, int opacity) {
@@ -794,6 +941,9 @@ public class Dod3Activity extends SDLActivity {
         }
         mUiHandler.removeCallbacks(mDragonModeTick);
         mUiHandler.postDelayed(mDragonModeTick, 200);
+        syncPadGamepadAutoHide(false);
+        mUiHandler.removeCallbacks(mThermalRunnable);
+        mUiHandler.postDelayed(mThermalRunnable, 6000L);
     }
 
     @Override
@@ -805,6 +955,7 @@ public class Dod3Activity extends SDLActivity {
         } catch (UnsatisfiedLinkError ignored) {}
         mUiHandler.removeCallbacks(mRehideRunnable);
         mUiHandler.removeCallbacks(mDragonModeTick);
+        mUiHandler.removeCallbacks(mThermalRunnable);
         if (mPadView != null && mPadView.isEditMode()) {
             exitInGamePadEditor(false);
         } else if (mPadView != null) {
@@ -829,6 +980,12 @@ public class Dod3Activity extends SDLActivity {
         mUiHandler.removeCallbacks(mRehideRunnable);
         mUiHandler.removeCallbacks(mDragonModeTick);
         mUiHandler.removeCallbacks(mGameplayStateRunnable);
+        mUiHandler.removeCallbacks(mBootPollRunnable);
+        mUiHandler.removeCallbacks(mThermalRunnable);
+        if (mInputMgr != null && mInputListener != null) {
+            try { mInputMgr.unregisterInputDeviceListener(mInputListener); } catch (Throwable ignored) {}
+            mInputListener = null;
+        }
         if (mHudHandler != null) mHudHandler.removeCallbacks(mHudTick);
         if (mPerfExec != null) mPerfExec.shutdownNow();
         if (Build.VERSION.SDK_INT >= 33 && mBackCallback != null) {
@@ -1278,8 +1435,132 @@ public class Dod3Activity extends SDLActivity {
         body.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(12 * d), Math.round(14 * d));
 
         if (mQmActiveTab == 0) {
+            final SocProfileDb.Profile sp = SocProfileDb.resolve(this, new File("/sdcard/Drakengard3"));
             String rawScale = ini.get("RSX_SCALE", "1").trim();
-            if (rawScale.isEmpty() || "1.0".equals(rawScale)) rawScale = "1";
+            if (rawScale.isEmpty() || "1.0".equals(rawScale) || "1.00".equals(rawScale)) rawScale = "1";
+            String spScale = ("1.0".equals(sp.scale) || "1.00".equals(sp.scale) || sp.scale.isEmpty()) ? "1" : sp.scale;
+
+            List<String> diffs = new ArrayList<>();
+            if (!rawScale.equals(spScale)) diffs.add((es ? "Mover Escala: " : "Move Scale: ") + rawScale + "x → " + spScale + "x");
+            if (!ini.getBool("RSX_DYN_RES", false)) diffs.add(es ? "Activar Res. Dinámica" : "Enable Dynamic Res");
+            if (!ini.get("DOD3_FPS", "").equalsIgnoreCase(sp.fps)) diffs.add((es ? "Mover FPS → " : "Move FPS → ") + (sp.fps.isEmpty() ? "30" : sp.fps));
+            if (!ini.get("RSX_FSR", "").toLowerCase(Locale.ROOT).equals(sp.fsr)) diffs.add(es ? "Activar SGSR2" : "Enable SGSR2");
+            if (!ini.get("DOD3_SHADER_WAIT", "").isEmpty()) diffs.add(es ? "Mover Shaders → Async" : "Move Shaders → Async");
+            if (!ini.get("RSX_ANISO", "4").equals(sp.aniso)) diffs.add("AF → " + sp.aniso + "x");
+            if (!ini.get("DOD3_SHADOWS", "").equalsIgnoreCase(sp.shadows)) diffs.add(es ? "Ajustar Sombras" : "Adjust Shadows");
+
+            LinearLayout recBox = new LinearLayout(this);
+            recBox.setOrientation(LinearLayout.VERTICAL);
+            recBox.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+            recBox.setBackground(ConsoleTheme.topAccentRect(
+                    0xCC15151E, diffs.isEmpty() ? 0xFF4ADE80 : pal.accentBright, pal.border,
+                    Math.round(2 * d), Math.max(1, Math.round(d))));
+            LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rblp.bottomMargin = Math.round(10 * d);
+
+            LinearLayout recHdr = new LinearLayout(this);
+            recHdr.setOrientation(LinearLayout.HORIZONTAL);
+            recHdr.setGravity(Gravity.CENTER_VERTICAL);
+
+            LinearLayout recLeft = new LinearLayout(this);
+            recLeft.setOrientation(LinearLayout.VERTICAL);
+            TextView recTitle = new TextView(this);
+            recTitle.setText(sp.hw.gpuName + " · " + sp.hw.formatRam(es));
+            recTitle.setTextColor(pal.text);
+            recTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            recTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            recLeft.addView(recTitle);
+
+            TextView recSub = new TextView(this);
+            if (diffs.isEmpty()) {
+                recSub.setText("✓ " + (es ? "Perfil Recomendado activo" : "Recommended profile active"));
+                recSub.setTextColor(0xFF4ADE80);
+            } else {
+                StringBuilder sb = new StringBuilder();
+                for (int di = 0; di < Math.min(3, diffs.size()); di++) {
+                    if (di > 0) sb.append(" · ");
+                    sb.append(diffs.get(di));
+                }
+                if (diffs.size() > 3) sb.append(" (+").append(diffs.size() - 3).append(")");
+                recSub.setText(sb.toString());
+                recSub.setTextColor(0xFFFBBF24);
+            }
+            recSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            recLeft.addView(recSub);
+            LinearLayout.LayoutParams rllp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            rllp.rightMargin = Math.round(8 * d);
+            recHdr.addView(recLeft, rllp);
+
+            if (!diffs.isEmpty()) {
+                TextView btnApplyRec = makeQmToolPill(d, es ? "Aplicar Recomendado" : "Apply Recommended", true);
+                btnApplyRec.setOnClickListener(v -> {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                    applyLiveIni(ini, "RSX_SCALE", sp.scale);
+                    applyLiveIni(ini, "RSX_DYN_RES", "1");
+                    applyLiveIni(ini, "RSX_DYN_RES_MIN", sp.dynMin);
+                    applyLiveIni(ini, "DOD3_FPS", sp.fps);
+                    applyLiveIni(ini, "RSX_FSR", sp.fsr);
+                    applyLiveIni(ini, "RSX_FSR_SHARP", sp.fsrSharp);
+                    applyLiveIni(ini, "DOD3_SHADER_WAIT", "");
+                    applyLiveIni(ini, "RSX_ANISO", sp.aniso);
+                    applyLiveIni(ini, "DOD3_SHADOWS", sp.shadows);
+                    applyLiveIni(ini, "DOD3_TEX_QUALITY", sp.texQuality);
+                    applyLiveIni(ini, "DOD3_LOW_RAM", sp.lowRam ? "1" : "");
+                    showQuickMenuPanel(false);
+                });
+                recHdr.addView(btnApplyRec);
+            }
+            recBox.addView(recHdr);
+            body.addView(recBox, rblp);
+
+            boolean qmEsTop = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+            LinearLayout presetBar = new LinearLayout(this);
+            presetBar.setOrientation(LinearLayout.HORIZONTAL);
+            presetBar.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            pbLp.bottomMargin = Math.round(8 * d);
+
+            LinearLayout.LayoutParams pillLp1 = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pillLp1.rightMargin = Math.round(6 * d);
+            LinearLayout.LayoutParams pillLp2 = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pillLp2.rightMargin = Math.round(6 * d);
+            LinearLayout.LayoutParams pillLp3 = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+
+            TextView pillBat = makeQmToolPill(d, qmEsTop ? "Bater\u00EDa" : "Battery", false);
+            pillBat.setGravity(Gravity.CENTER);
+            pillBat.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                applyLiveIni(ini, "RSX_SCALE", "0.75");
+                applyLiveIni(ini, "DOD3_FPS", "");
+                applyLiveIni(ini, "RSX_DYN_RES", "");
+                applyLiveIni(ini, "RSX_FSR", "1");
+                showQuickMenuPanel(false);
+            });
+            presetBar.addView(pillBat, pillLp1);
+
+            TextView pillSmooth = makeQmToolPill(d, qmEsTop ? "Fluido 60" : "Smooth 60", false);
+            pillSmooth.setGravity(Gravity.CENTER);
+            pillSmooth.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                applyLiveIni(ini, "RSX_SCALE", "1");
+                applyLiveIni(ini, "DOD3_FPS", "60");
+                applyLiveIni(ini, "RSX_DYN_RES", "1");
+                applyLiveIni(ini, "RSX_FSR", "3");
+                showQuickMenuPanel(false);
+            });
+            presetBar.addView(pillSmooth, pillLp2);
+
+            TextView pillShot = makeQmToolPill(d, qmEsTop ? "Captura PNG" : "Screenshot", false);
+            pillShot.setGravity(Gravity.CENTER);
+            pillShot.setOnClickListener(v -> captureCleanScreenshot());
+            presetBar.addView(pillShot, pillLp3);
+            body.addView(presetBar, pbLp);
+
             addQmChoice(body, d, getString(R.string.gfx_res_title),
                     new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x" },
                     new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
@@ -1301,14 +1582,28 @@ public class Dod3Activity extends SDLActivity {
                     ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
 
             addQmChoice(body, d, getString(R.string.gfx_fsr_title),
-                    new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS" },
-                    new String[]{ "", "1", "2" },
+                    new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS", "SGSR2" },
+                    new String[]{ "", "1", "2", "3" },
                     ini.get("RSX_FSR", "").toLowerCase(), v -> applyLiveIni(ini, "RSX_FSR", v));
 
             addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
                     new String[]{ "0.3", "0.5", "0.7", "0.9" },
                     new String[]{ "0.3", "0.5", "0.7", "0.9" },
                     ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
+
+            boolean qmEs = "es".equalsIgnoreCase(java.util.Locale.getDefault().getLanguage());
+            addQmSwitch(body, d, qmEs ? "Resolución Dinámica" : "Dynamic Resolution",
+                    ini.getBool("RSX_DYN_RES", false),
+                    on -> applyLiveIni(ini, "RSX_DYN_RES", on ? "1" : ""));
+
+            addQmChoice(body, d, qmEs ? "Espera Shaders" : "Shader Wait",
+                    new String[]{ "Async", qmEs ? "Opacos" : "Opaque", "Sync" },
+                    new String[]{ "", "1", "2" },
+                    ini.get("DOD3_SHADER_WAIT", ""), v -> applyLiveIni(ini, "DOD3_SHADER_WAIT", v));
+
+            addQmSwitch(body, d, qmEs ? "Modo Final D (Baja Latencia)" : "Final D Mode (Low Latency)",
+                    ini.getBool("DOD3_FINAL_D_MODE", false),
+                    on -> applyLiveIni(ini, "DOD3_FINAL_D_MODE", on ? "1" : ""));
 
             addQmChoice(body, d, getString(R.string.gfx_af_title),
                     new String[]{ "1x", "4x", "8x", "16x" },
@@ -1349,8 +1644,60 @@ public class Dod3Activity extends SDLActivity {
             });
             addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
                 prefs.edit().putBoolean("pad_visible", on).apply();
-                applyPadVisibility(on, prefs.getInt("pad_opacity", 75));
+                syncPadGamepadAutoHide(false);
             });
+            addQmSwitch(body, d, qmEs ? "Auto-ocultar con mando" : "Auto-hide on Gamepad",
+                    prefs.getBoolean("pad_auto_hide_gamepad", true), on -> {
+                        prefs.edit().putBoolean("pad_auto_hide_gamepad", on).apply();
+                        syncPadGamepadAutoHide(false);
+                    });
+            addQmChoice(body, d, qmEs ? "Sensibilidad C\u00E1mara" : "Camera Sensitivity",
+                    new String[]{ "0.6x", "0.8x", "1.0x", "1.3x", "1.6x" },
+                    new String[]{ "60", "80", "100", "130", "160" },
+                    String.valueOf(prefs.getInt("pad_cam_sens", 100)), v -> {
+                        int pct = 100;
+                        try { pct = Integer.parseInt(v); } catch (Throwable ignored) {}
+                        prefs.edit().putInt("pad_cam_sens", pct).apply();
+                        if (mPadView != null) mPadView.setCameraSensitivity(pct / 100f);
+                    });
+            addQmSwitch(body, d, qmEs ? "Vibraci\u00F3n t\u00E1ctil" : "Touch Haptics",
+                    prefs.getBoolean("pad_haptics", true), on -> {
+                        prefs.edit().putBoolean("pad_haptics", on).apply();
+                        if (mPadView != null) mPadView.setHapticsEnabled(on);
+                    });
+            addQmChoice(body, d, qmEs ? "Botones del juego" : "In-game Prompts",
+                    new String[]{ "Auto", "Zero", "PS3", "PS4", "PS5", "Xbox", "Switch" },
+                    new String[]{ "", "actions", "ps3", "ps4", "ps5", "xbox", "switch" },
+                    ini.get("DOD3_PROMPTS", "").trim().toLowerCase(Locale.ROOT), v -> {
+                        applyLiveIni(ini, "DOD3_PROMPTS", v);
+                        if (mPadView != null && "auto".equals(prefs.getString("pad_template", "actions"))) {
+                            String eff = (v != null && !v.isEmpty()) ? v : detectConnectedPadStyle();
+                            mPadView.setPadTemplate(eff);
+                        }
+                    });
+            addQmChoice(body, d, qmEs ? "Botones t\u00E1ctiles" : "Touch Pad Style",
+                    new String[]{ "Zero", "Auto", "PS3", "PS4", "PS5", "Xbox", "Switch" },
+                    new String[]{ "actions", "auto", "ps3", "ps4", "ps5", "xbox", "switch" },
+                    prefs.getString("pad_template", "actions").trim().toLowerCase(Locale.ROOT), v -> {
+                        prefs.edit().putString("pad_template", v).apply();
+                        if (mPadView != null) {
+                            String eff = v;
+                            if ("auto".equals(eff)) {
+                                String pr = ini.get("DOD3_PROMPTS", "").trim().toLowerCase(Locale.ROOT);
+                                eff = ("actions".equals(pr) || "ps3".equals(pr) || "ps4".equals(pr)
+                                        || "ps5".equals(pr) || "xbox".equals(pr) || "switch".equals(pr))
+                                        ? pr : detectConnectedPadStyle();
+                            }
+                            mPadView.setPadTemplate(eff);
+                        }
+                    });
+            addQmSwitch(body, d, qmEs ? "Thermal Guard (Auto)" : "Thermal Guard (Auto)",
+                    prefs.getBoolean("thermal_guard", true), on -> {
+                        prefs.edit().putBoolean("thermal_guard", on).apply();
+                        if (!on && mThermalGuardActive) {
+                            restoreThermalGuardSettings();
+                        }
+                    });
         } else if (mQmActiveTab == 1) {
             addQmLabel(body, d, getString(R.string.cheats_sec_title));
             addQmSwitch(body, d, getString(R.string.cheat_health_title), ini.getBool("DOD3_CHEAT_HEALTH", false),
@@ -2125,6 +2472,168 @@ public class Dod3Activity extends SDLActivity {
         syncPadHudAvoidance();
     }
 
+    private void captureCleanScreenshot() {
+        final View decor = getWindow() != null ? getWindow().getDecorView() : null;
+        if (decor == null || decor.getWidth() <= 0 || decor.getHeight() <= 0) return;
+
+        final int qmVis = mQuickMenuCard != null ? mQuickMenuCard.getVisibility() : View.GONE;
+        final int exitVis = mExitOverlay != null ? mExitOverlay.getVisibility() : View.GONE;
+        final int padVis = mPadView != null ? mPadView.getVisibility() : View.GONE;
+        final int fpsVis = mFpsView != null ? mFpsView.getVisibility() : View.GONE;
+        final int photoVis = mPhotoBarView != null ? mPhotoBarView.getVisibility() : View.GONE;
+
+        if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
+        if (mExitOverlay != null) mExitOverlay.setVisibility(View.GONE);
+        if (mPadView != null) {
+            mPadView.resetTouches();
+            mPadView.setVisibility(View.GONE);
+        }
+        if (mFpsView != null) mFpsView.setVisibility(View.GONE);
+        if (mPhotoBarView != null) mPhotoBarView.setVisibility(View.GONE);
+
+        final Runnable restoreUi = () -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (mPadView != null) mPadView.setVisibility(padVis);
+            if (mFpsView != null) mFpsView.setVisibility(fpsVis);
+            if (mPhotoBarView != null) mPhotoBarView.setVisibility(photoVis);
+            if (mExitOverlay != null) mExitOverlay.setVisibility(exitVis);
+            if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(qmVis);
+        };
+
+        mUiHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                final Bitmap bmp = Bitmap.createBitmap(decor.getWidth(), decor.getHeight(), Bitmap.Config.ARGB_8888);
+                android.view.PixelCopy.request(getWindow(), bmp, copyResult -> {
+                    restoreUi.run();
+                    boolean es = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+                    if (copyResult == android.view.PixelCopy.SUCCESS) {
+                        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.SHUTTER);
+                        String fname = saveScreenshotPng(bmp);
+                        bmp.recycle();
+                        Toast.makeText(this,
+                                fname != null
+                                        ? (es ? "Captura guardada: " + fname : "Screenshot saved: " + fname)
+                                        : (es ? "Error al guardar captura" : "Failed to save screenshot"),
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        bmp.recycle();
+                        Toast.makeText(this,
+                                es ? "Error al capturar pantalla" : "Screen capture failed",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }, mUiHandler);
+            } catch (Throwable t) {
+                restoreUi.run();
+            }
+        }, 100L);
+    }
+
+    private String saveScreenshotPng(Bitmap bmp) {
+        String name = "PDG3_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".png";
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PDG3Android");
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) return null;
+            try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                if (os == null) return null;
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
+            }
+            return name;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void checkThermalGuardTick() {
+        if (!mResumed || isFinishing() || isDestroyed()) return;
+        SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+        if (!prefs.getBoolean("thermal_guard", true)) return;
+
+        int thermalStatus = PowerManager.THERMAL_STATUS_NONE;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) thermalStatus = pm.getCurrentThermalStatus();
+        } catch (Throwable ignored) {}
+
+        float tempC = 0f;
+        try {
+            Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int raw = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+                tempC = raw / 10.0f;
+            }
+        } catch (Throwable ignored) {}
+
+        boolean hot = (thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) || (tempC >= 42.0f);
+        boolean severe = (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) || (tempC >= 45.0f);
+        boolean es = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+        IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
+        ini.load();
+
+        if (hot && !mThermalGuardActive) {
+            mThermalSavedScale = ini.get("RSX_SCALE", "");
+            mThermalSavedFps = ini.get("DOD3_FPS", "");
+            mThermalSavedDynRes = ini.get("RSX_DYN_RES", "");
+            mThermalGuardActive = true;
+            mThermalCoolCount = 0;
+
+            applyLiveIni(ini, "RSX_DYN_RES", "1");
+            double curScale = 1.0;
+            try {
+                if (!mThermalSavedScale.isEmpty()) curScale = Double.parseDouble(mThermalSavedScale);
+            } catch (Throwable ignored) {}
+            if (curScale > 0.75) {
+                applyLiveIni(ini, "RSX_SCALE", "0.75");
+            }
+            if (severe) {
+                String curFps = mThermalSavedFps.trim().toLowerCase(Locale.ROOT);
+                if ("60".equals(curFps) || "90".equals(curFps) || "120".equals(curFps)
+                        || "uncapped".equals(curFps) || "0".equals(curFps) || "adaptive".equals(curFps)) {
+                    applyLiveIni(ini, "DOD3_FPS", "45");
+                }
+            }
+            Toast.makeText(this,
+                    es ? "Thermal Guard activo (" + Math.round(tempC) + "\u00B0C)"
+                       : "Thermal Guard active (" + Math.round(tempC) + "\u00B0C)",
+                    Toast.LENGTH_SHORT).show();
+        } else if (mThermalGuardActive) {
+            if (severe) {
+                String curFps = ini.get("DOD3_FPS", "").trim().toLowerCase(Locale.ROOT);
+                if ("60".equals(curFps) || "90".equals(curFps) || "120".equals(curFps)
+                        || "uncapped".equals(curFps) || "0".equals(curFps) || "adaptive".equals(curFps)) {
+                    applyLiveIni(ini, "DOD3_FPS", "45");
+                }
+            }
+            if (thermalStatus <= PowerManager.THERMAL_STATUS_LIGHT && tempC < 39.5f) {
+                mThermalCoolCount++;
+                if (mThermalCoolCount >= 2) {
+                    restoreThermalGuardSettings();
+                    Toast.makeText(this,
+                            es ? "Thermal Guard: rendimiento restaurado"
+                               : "Thermal Guard: performance restored",
+                            Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                mThermalCoolCount = 0;
+            }
+        }
+    }
+
+    private void restoreThermalGuardSettings() {
+        if (!mThermalGuardActive) return;
+        mThermalGuardActive = false;
+        mThermalCoolCount = 0;
+        IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
+        ini.load();
+        applyLiveIni(ini, "RSX_SCALE", mThermalSavedScale);
+        applyLiveIni(ini, "DOD3_FPS", mThermalSavedFps);
+        applyLiveIni(ini, "RSX_DYN_RES", mThermalSavedDynRes);
+    }
+
     private void exitToLauncher() {
         if (mExitingToLauncher) return;
         mExitingToLauncher = true;
@@ -2208,6 +2717,138 @@ public class Dod3Activity extends SDLActivity {
         bringOverlaysToFront();
     }
 
+    private String bootStageLabel(int stage, boolean es) {
+        if (stage >= 100) return es ? "Listo" : "Ready";
+        if (stage >= 90)  return es ? "Iniciando Drakengard 3..." : "Starting Drakengard 3...";
+        if (stage >= 85)  return es ? "Cargando caché de shaders..." : "Loading shader cache...";
+        if (stage >= 75)  return es ? "Inicializando driver Vulkan..." : "Initializing Vulkan driver...";
+        if (stage >= 65)  return es ? "Registrando módulos y parches..." : "Registering modules & patches...";
+        if (stage >= 55)  return es ? "Cargando núcleo ARM64 y EBOOT..." : "Loading ARM64 core & EBOOT...";
+        if (stage >= 45)  return es ? "Finalizando sistema de archivos..." : "Finalizing virtual filesystem...";
+        if (stage >= 35)  return es ? "Descifrando EBOOT 1.01 (primera vez)..." : "Decrypting EBOOT 1.01 (first run)...";
+        if (stage >= 20)  return es ? "Montando ISO, DLCs y mods..." : "Mounting ISO, DLCs & mods...";
+        return es ? "Preparando entorno y caché..." : "Preparing environment & cache...";
+    }
+
+    private void createBootOverlay() {
+        if (mBootOverlay != null || mLayout == null) return;
+        final float d = getResources().getDisplayMetrics().density;
+        final ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        final boolean es = isSpanishUi();
+
+        mBootCreatedMs = android.os.SystemClock.uptimeMillis();
+        mBootDisplayPct = 5;
+        mBootDismissed = false;
+
+        mBootOverlay = new FrameLayout(this);
+        mBootOverlay.setBackgroundColor(pal.bg);
+        mBootOverlay.setClickable(true);
+        mBootOverlay.setFocusable(true);
+        mBootOverlay.setOnTouchListener((v, ev) -> true);
+
+        int cardW = Math.min(Math.round(460 * d),
+                Math.round(getResources().getDisplayMetrics().widthPixels * 0.84f));
+        mBootBarWidthPx = cardW - Math.round(44 * d);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(Math.round(22 * d), Math.round(18 * d), Math.round(22 * d), Math.round(18 * d));
+        card.setBackground(ConsoleTheme.topAccentRect(pal.panelSolid, pal.accentBright, pal.border,
+                Math.round(3 * d), Math.max(1, Math.round(1 * d))));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("PDG3ANDROID");
+        title.setTextColor(pal.ivory);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setLetterSpacing(0.08f);
+        hdr.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView ver = new TextView(this);
+        ver.setText("v" + BuildConfig.VERSION_TAG);
+        ver.setTextColor(pal.ivory);
+        ver.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        ver.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        ver.setPadding(Math.round(8 * d), Math.round(2 * d), Math.round(8 * d), Math.round(2 * d));
+        ver.setBackground(ConsoleTheme.sharpRect(pal.accent, pal.accentBright, Math.max(1, Math.round(1 * d)), 0));
+        hdr.addView(ver);
+        card.addView(hdr, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        card.addView(ConsoleTheme.hairline(this, pal.border), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(1 * d))) {{
+            topMargin = Math.round(10 * d);
+            bottomMargin = Math.round(12 * d);
+        }});
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        mBootStageView = new TextView(this);
+        mBootStageView.setText(bootStageLabel(5, es));
+        mBootStageView.setTextColor(pal.text);
+        mBootStageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        row.addView(mBootStageView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        mBootPctView = new TextView(this);
+        mBootPctView.setText("5%");
+        mBootPctView.setTextColor(pal.accentBright);
+        mBootPctView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mBootPctView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        row.addView(mBootPctView);
+        card.addView(row, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(ConsoleTheme.sharpRect(0xFF1A1A22, pal.border, Math.max(1, Math.round(1 * d)), 0));
+        mBootBarFill = new View(this);
+        mBootBarFill.setBackgroundColor(pal.accentBright);
+        track.addView(mBootBarFill, new FrameLayout.LayoutParams(
+                Math.max(1, Math.round(mBootBarWidthPx * 0.05f)), FrameLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
+                mBootBarWidthPx, Math.round(7 * d));
+        trackLp.topMargin = Math.round(10 * d);
+        card.addView(track, trackLp);
+
+        mBootDetailView = new TextView(this);
+        mBootDetailView.setTextColor(pal.muted);
+        mBootDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        mBootDetailView.setTypeface(Typeface.MONOSPACE);
+        mBootDetailView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        detLp.topMargin = Math.round(8 * d);
+        card.addView(mBootDetailView, detLp);
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                cardW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        mBootOverlay.addView(card, cardLp);
+        ConsoleTheme.applyConsoleTypography(mBootOverlay);
+
+        mLayout.addView(mBootOverlay, new RelativeLayout.LayoutParams(
+                RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
+        mUiHandler.removeCallbacks(mBootPollRunnable);
+        mUiHandler.post(mBootPollRunnable);
+    }
+
+    private void dismissBootOverlay() {
+        mBootDismissed = true;
+        mUiHandler.removeCallbacks(mBootPollRunnable);
+        final FrameLayout overlay = mBootOverlay;
+        if (overlay == null) return;
+        overlay.animate().alpha(0f).setDuration(280L)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    if (mLayout != null) mLayout.removeView(overlay);
+                    if (mBootOverlay == overlay) mBootOverlay = null;
+                }).start();
+    }
+
     private void bringOverlaysToFront() {
         if (mPadView != null) mPadView.bringToFront();
         if (mFpsView != null) mFpsView.bringToFront();
@@ -2225,6 +2866,9 @@ public class Dod3Activity extends SDLActivity {
         }
         if (mPadEditToolbar != null && mPadEditToolbar.getView().getVisibility() == View.VISIBLE) {
             mPadEditToolbar.getView().bringToFront();
+        }
+        if (mBootOverlay != null && mBootOverlay.getVisibility() == View.VISIBLE) {
+            mBootOverlay.bringToFront();
         }
         if (mExitOverlay != null && mExitOverlay.getVisibility() == View.VISIBLE) {
             mExitOverlay.bringToFront();

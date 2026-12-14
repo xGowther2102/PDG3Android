@@ -403,12 +403,13 @@ public final class CrashReporter {
         IniStore ini = new IniStore(iniFile);
         sb.append(ctx.getString(R.string.crash_sec_ini));
         String[] keys = {
-                "RSX_SCALE", "RSX_FSR", "RSX_FSR_SHARP",
+                "RSX_SCALE", "RSX_DYN_RES", "RSX_DYN_RES_MIN", "RSX_FSR", "RSX_FSR_SHARP",
                 "DOD3_FPS", "RSX_VSYNC", "RSX_AA", "RSX_ANISO",
                 "DOD3_SHADOWS", "DOD3_DRAW_DISTANCE", "DOD3_TREE_LOD",
                 "DOD3_PARTICLES", "DOD3_LOW_QUALITY", "DOD3_TEX_QUALITY", "DOD3_LOW_RAM",
                 "DOD3_POSTFX", "DOD3_DOF", "DOD3_MOTION_BLUR", "DOD3_DISTORTION",
-                "RSX_ASYNC_SHADERS", "DOD3_MENU_LANGUAGE", "DOD3_PROMPTS"
+                "RSX_ASYNC_SHADERS", "DOD3_SHADER_WAIT", "DOD3_SHADER_PREWARM",
+                "DOD3_FINAL_D_MODE", "DOD3_MENU_LANGUAGE", "DOD3_PROMPTS"
         };
         for (String k : keys) {
             String v = ini.get(k, "");

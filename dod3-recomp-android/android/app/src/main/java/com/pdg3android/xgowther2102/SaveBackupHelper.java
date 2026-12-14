@@ -38,6 +38,54 @@ final class SaveBackupHelper {
 
     private SaveBackupHelper() {}
 
+    static File getBackupsDir(File baseDir) {
+        return new File(baseDir, "backups");
+    }
+
+    static File quickBackup(File baseDir) {
+        if (baseDir == null) return null;
+        File dir = getBackupsDir(baseDir);
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        File out = new File(dir, "save_" + ts + ".zip");
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            Result r = exportZip(baseDir, fos);
+            if (!r.ok) {
+                out.delete();
+                return null;
+            }
+            return out;
+        } catch (Throwable ignored) {
+            out.delete();
+            return null;
+        }
+    }
+
+    static File[] listQuickBackups(File baseDir) {
+        if (baseDir == null) return new File[0];
+        File dir = getBackupsDir(baseDir);
+        if (!dir.isDirectory()) return new File[0];
+        File[] files = dir.listFiles((d, name) -> name != null && name.startsWith("save_") && name.endsWith(".zip"));
+        if (files == null || files.length == 0) return new File[0];
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return files;
+    }
+
+    static Result restoreQuickBackup(Context ctx, File baseDir, File zipFile) {
+        if (zipFile == null || !zipFile.isFile()) {
+            Result r = new Result();
+            r.errorKey = "io";
+            return r;
+        }
+        try (FileInputStream fis = new FileInputStream(zipFile)) {
+            return importZip(ctx, baseDir, fis);
+        } catch (Throwable t) {
+            Result r = new Result();
+            r.errorKey = "io";
+            return r;
+        }
+    }
+
     static boolean isGameProcessRunning(Context ctx) {
         try {
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);

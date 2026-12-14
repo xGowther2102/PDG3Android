@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.1` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.3` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -50,14 +50,15 @@
 
 ## Project Status
 
-**Current Version:** `v0.7.1` — **Active Development (Playable)**
+**Current Version:** `v0.7.3` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| ARM64 Native Core & Vulkan Renderer (Stock) | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; parallel shader optimization & persistent cache. |
-| Audio, VFS, DLCs, Mods & Fan Translations | Working | Direct reading without unpacking and per-package management in launcher. |
-| Touch Controls, Gamepads, Quick Menu, Trophies & `.zip` Backups | Working | `Zero` layout, live layout editor, in-game quick settings, and portable backups. |
+| ARM64 Native Core & Vulkan Renderer (Stock) | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; parallel shader optimization, **SGSR2**, **Dynamic Resolution**, and persistent cache. |
+| Audio, VFS, DLCs, Mods & Fan Translations | Working | Direct reading without unpacking, 2-column DLC grid with Enable/Disable (`.pkg`/`.disabled`), dump verifier, and per-mod management. |
+| Touch Controls, Gamepads, Quick Menu, Trophies & `.zip` Backups | Working | `Zero` layout, auto-hide on physical controller, 100% gamepad-navigable launcher, 42-entry Glossary, clean PNG capture, and timestamped backups. |
 | `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | SoC/Android/driver-dependent; includes automatic fallback to Stock driver. |
+| `Graphics Auto-Checker` | Experimental | SoC/RAM-based recommendations in *Device Info* and *Recommended* preset (may vary by ROM or driver). |
 | `Experimental Cheats` | Experimental | Separated from stable core cheats inside the *Cheats* tab. |
 | Ultrawide Aspect Ratios (`20:9` / `21:9`) | Partial | Minor HUD offset on some elements (`16:9` keeps original alignment). |
 
@@ -119,17 +120,16 @@ Thanks to everyone who reported bugs, shared logs, and helped test fixes to impr
 
 ## Key Features
 
-* **Quick Graphics Profiles & Vulkan Tuning:** *Recommended*, *6 GB / Low-End* (`0.5x · 30 FPS`, reduced RAM caches), *Low* (`480p`, reduced draw distance/foliage LOD + low UE3 geometry/textures), *Medium* (`540p · 30 FPS`), *High*, *Very High*, and *Custom* presets; resolution scaling (`0.5x`, `0.67x` 480p to `2.0x`), **AMD FSR 1.0** (`EASU + RCAS` & `Sharpen-Only RCAS`) with tunable sharpness (`0.3`–`0.9`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Geometry & Textures** (`DOD3_LOW_QUALITY`, HUD stays crisp), FPS cap (`30`, `60`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows (*Off*–*Ultra*), Post-FX, DoF, Motion Blur, combat distortion toggle, **`Sync Shader Compile` (`RSX_ASYNC_SHADERS=0`)** option in *System*, **Low Latency Mode (`OneFrameThreadLag=0`)**, **parallel SPIR-V shader optimization with persistent on-disk cache across APK updates, automatic background PSO cache save, mobile-tuned Vulkan render passes, Vulkan memory/render-target leak fixes, `R8_UNORM → RGBA8` expansion, Turnip barrier fixes, `preTransform` rotation fix, HUD health-bar flicker fix above 35 FPS, Mali / PowerVR sampler & depth format fallbacks**, audio QoS pacing, native PhysX `0xDF90` contact SPU lift, and 60+ FPS dragon camera/timing fixes.
-* **Configurable In-Game Performance HUD, Quick Menu, Photo Mode (`CAM`) & EBOOT 1.01 Tools:** FPS, frame time (`ms`), CPU clock/load, GPU clock/load, RAM usage, and battery temperature with customizable size, position, style, and background opacity, plus a refreshed Material Dark **In-Game Quick Menu** (via Back) for live toggles (FPS, FOV, AF, blood, Post-FX/DoF/Motion Blur, **Low Latency Mode**, core cheats, Perf HUD, and touch controls), a **save-busy exit guard**, and **Photo Mode (`CAM`) & EBOOT 1.01 Tools** (collapsible floating Photo Mode bar with **Freeze**, **HUD**, **Slomo**, **FOV**, **TP**, **Hide UI**, and **Exit**, gamepad chords `SELECT + R3/L3/D-Pad/Start`, direct FreeCam shortcuts, **Pause**, **FreezeAll**, **Wireframe**, **Stat FPS / Stat Unit**, **Commands** reference, custom input, and **Reset All**).
-* **Bilingual Launcher, Mod-Safe Patching & 4-Step Setup Wizard:** Full English / Spanish UI with refreshed Material Dark components and unified Serif typography, guiding permissions and strict placement of required `.iso` + `1.01` update `.pkg`, optional `dlc/`, and optional `mods/` (including mod-safe `SQEX03GAME.XXX` script package patching and **JP DLC Undub** detection), alerting on misplaced files.
-* **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** Launcher **Trophy Viewer** (`TROPHY.TRP`, with fixed scrolling for unlocked trophies) and in-game PNG trophy unlock toast notifications; plus **portable `.zip` save & trophy backup/restore (Android ↔ PC)** in *Files* with automatic pre-import backups (`backups/`) and `:game`-running protection.
-* **[NEW - EXPERIMENTAL] Custom Vulkan GPU Drivers (`Drivers GPU (Exp.)`):** Dedicated sidebar tab clearly marked as experimental and powered by `libadrenotools`, supporting local `.zip` driver imports and an **online auto-installer** pulling from community repositories for **Adreno (Turnip / Gen8 / Qualcomm)** and **Mali / Immortalis (PanVK)**, with ELF64/API validation, per-driver shader/pipeline cache, **Adreno Turbo Mode (Exp.)**, **Turnip Sysmem Mode (`TU_DEBUG=sysmem`)** to avoid black flickering in Turnip GMEM, and **automatic Stock driver fallback** if boot fails.
-* **[NEW - EXPERIMENTAL] Experimental Cheats:** The *Cheats* tab now cleanly separates stable **Core Cheats** from a dedicated **Experimental Cheats** section.
-* **Hybrid Controls (`Zero` Default Template + Layout Editor):** Custom **`Zero`** action-icon touch template (auto-switches between ground and Dragon flight actions + native on-screen glyphs) alongside *Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*; HUD-safe layout + live move/resize editor in launcher and in-game (`✎`); Bluetooth/USB gamepad support (`SDL2` + `gamecontrollerdb.txt`) and Xbox *View* → `SELECT` mapping.
-* **Clean Exit to Launcher & Crash Reporting:** Pressing Android Back in-game shows a *Return to Launcher* confirmation overlay that cleanly terminates the isolated `:game` process; unexpected Java or native exits are automatically captured on relaunch with options to **copy to clipboard** or **export `.txt`** into `/sdcard/Drakengard3/logs/`.
+* **Quick Graphics Profiles, Dynamic Resolution & SGSR2:** *Recommended* (SoC-matched profile), *6 GB / Low-End*, *Low*, *Medium*, *High*, *Very High*, and *Custom* presets plus 1-tap Quick Menu presets (*Battery*, *Smooth 60*); resolution scaling (`0.5x`–`2.0x`), **Dynamic Resolution** (`RSX_DYN_RES` + floor), 1-pass **SGSR2** (`RSX_FSR=3`), **AMD FSR 1.0** (`EASU + RCAS` & `Sharpen-Only RCAS`), tunable sharpness (`0.3`–`0.9`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Quality / Low RAM**, FPS cap (`30`–`120`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows, Post-FX, DoF, Motion Blur, combat distortion, **`DOD3_SHADER_WAIT`** (*Async* / *Opaque* / *Sync*), **Boot Shader Prewarm** (`DOD3_SHADER_PREWARM`), portable `.zip` shader cache export/import, **ADPF** (`APerformanceHintManager`), **Adreno Turbo keep-alive** across shade/resume, **Auto Thermal Guard**, **Final D Mode** (~10.6 ms audio queue + pacing + `OneFrameThreadLag=0`), Mali/PowerVR fallbacks, and Adreno 840 stability.
+* **In-Game Performance HUD, Quick Menu, Photo Mode (`CAM`) & Clean PNG Capture:** customizable HUD plus Material Dark **In-Game Quick Menu** (Back) with live graphics toggles, presets (**Battery / Smooth 60**), **Clean PNG Screenshot** (`PixelCopy` → `Pictures/PDG3Android`), touch camera sensitivity (`0.6x–1.6x`), soft haptics, auto-hide pad on gamepad, live **In-game Prompts** (`Auto`, `Zero`, `PS3`, `PS4`, `PS5`, `Xbox`, `Switch`) & **Touch Pad Style** switching, core cheats, save-busy exit guard, and **Photo Mode (`CAM`) & EBOOT 1.01 Tools**.
+* **100% Gamepad-Navigable Launcher, 42-Entry Glossary & 2-Column Files/DLC Grid:** full controller navigation across all tabs/dialogs, 4-tab **Technical Glossary (42 entries)** (`Info → Glossary` + `? Glossary` shortcut), **Original (BLUS31197 US) vs. Non-original** dump verifier, 2-column *Files* layout with bottom **DLC card grid** (in-place filter + `.pkg`/`.disabled` toggle), timestamped **Quick Backups**, `.ini` profile export/import, and **optional system update notifications**.
+* **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** Launcher **Trophy Viewer** and in-game PNG trophy unlock toasts, plus `.zip` save & trophy export/import (Android ↔ PC).
+* **[EXPERIMENTAL] Custom Vulkan GPU Drivers (`Drivers GPU (Exp.)`), Graphics Auto-Checker & Experimental Cheats:** `libadrenotools` **Adreno Turnip / Mali PanVK** support (`TU_DEBUG=sysmem` + Stock fallback), **Graphics Auto-Checker (Experimental)** in *Device Info*, and dedicated **Experimental Cheats** section.
+* **Hybrid Controls (`Zero` Default Template + Auto-Hide):** **`Zero`** touch template alongside *Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*; **auto-hide touch controls** when a physical USB-C/Bluetooth controller is connected (`SDL2` + `gamecontrollerdb.txt`), live move/resize editor (`✎`), and Xbox *View* → `SELECT`.
+* **Clean Exit to Launcher & Crash Reporting:** isolated `:game` process cleanup and automatic Java/native crash capture (`ApplicationExitInfo`) with clipboard copy or `.txt` export to `/sdcard/Drakengard3/logs/`.
 
 > [!WARNING]
-> **Experimental Zone (`Drivers GPU (Exp.)` & `Experimental Cheats`):** these features are experimental and depend on your SoC, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
+> **Experimental Zone (`Drivers GPU (Exp.)`, `Graphics Auto-Checker` & `Experimental Cheats`):** these features are experimental and results vary by SoC, ROM, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
 
 ---
 
@@ -211,7 +211,11 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.7.1` (Current):**
+* **`v0.7.3` (Current):**
+  * **Vulkan & Sustained Performance:** added **Dynamic Resolution** (`RSX_DYN_RES`), 1-pass mobile **SGSR2** (`RSX_FSR=3`), `DOD3_SHADER_WAIT` + boot prewarm & portable `.zip` shader cache export/import, **ADPF**, **Adreno Turbo keep-alive**, automatic **Thermal Guard**, and live **Final D Mode** (~10.6 ms audio queue + pacing).
+  * **Gamepad Launcher, 42-Entry Glossary & Auto-Checker (Exp.):** full controller navigation, 4-tab **Technical Glossary**, **Device Info**, **Graphics Auto-Checker (Experimental)**, and optional system update notifications.
+  * **Files, DLCs, Verifier & Quick Menu:** 2-column *Files* layout + bottom **DLC card grid** (in-place filter + `.pkg`/`.disabled` toggle), **Original (BLUS31197 US) vs. Non-original** verifier, timestamped **Quick Backups**, `.ini` profile sharing, 1-tap Quick Menu presets (*Battery* / *Smooth 60*), **Clean PNG Screenshot**, pad auto-hide, touch cam sensitivity & haptics, and live **In-game Prompts (`Zero`/PS/Xbox/Switch)** & **Touch Pad Style** switching.
+* **`v0.7.1`:**
   * **Physics, Crates & Enemy Drops Fix:** restored proper gravity, breakable crate destruction, and item/material drops from enemies and props.
   * **Red-Door Freezes & General Stability:** fixed VFS interrupted-read (`EINTR`) stalls, properly unarmed memory write-watch pages on evicted textures and freed memory, and removed blocking waits during Vulkan surface recovery and pipeline cache saving.
   * **Touch Triggers (`L2` / `R2`) & USB-C Controllers:** fixed on-screen `L2` and `R2` triggers across all touch templates (weapon switching) and disabled Android HIDAPI override so USB-C controllers like **Razer Kishi V2** work in-game just like in the launcher.

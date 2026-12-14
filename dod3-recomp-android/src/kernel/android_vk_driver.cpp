@@ -9,8 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -25,7 +27,29 @@ std::string s_driver_id = "system";
 std::string s_driver_label = "System";
 std::string s_probe_lock;
 std::string s_active_info = "System";
+uint32_t s_device_id = 0;
 bool s_turbo = false;
+std::atomic<bool> s_turbo_active{ false };
+std::atomic<bool> s_turbo_suspended{ false };
+std::atomic<uint64_t> s_turbo_next_reapply_us{ 0 };
+uint64_t s_turbo_burst_base_us = 0;
+int s_turbo_burst_step = 0;
+
+constexpr uint64_t kTurboBurstOffsetsUs[] = { 450000ULL, 1000000ULL, 1600000ULL };
+constexpr int kTurboBurstSteps = (int)(sizeof(kTurboBurstOffsetsUs) / sizeof(kTurboBurstOffsetsUs[0]));
+constexpr uint64_t kTurboKeepaliveIntervalUs = 2000000ULL;
+
+uint64_t monotonic_us() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
+void arm_turbo_schedule_locked(uint64_t now_us) {
+    s_turbo_burst_base_us = now_us;
+    s_turbo_burst_step = 0;
+    s_turbo_next_reapply_us.store(now_us + kTurboBurstOffsetsUs[0], std::memory_order_release);
+}
 
 void ensure_trailing_slash(std::string& s) {
     if (!s.empty() && s.back() != '/') s.push_back('/');
@@ -130,15 +154,93 @@ void dod3_vk_force_system_pipeline_cache(void) {
 }
 
 void dod3_vk_apply_turbo_if_wanted(void) {
-    bool turbo = false;
+    bool applied = false;
     {
         std::lock_guard<std::mutex> lk(s_drv_mu);
-        turbo = s_turbo;
+        if (s_turbo) {
+            s_turbo_suspended.store(false, std::memory_order_release);
+            adrenotools_set_turbo(true);
+            s_turbo_active.store(true, std::memory_order_release);
+            arm_turbo_schedule_locked(monotonic_us());
+            applied = true;
+        }
     }
-    if (turbo) {
-        adrenotools_set_turbo(true);
+    if (applied) {
         __android_log_print(ANDROID_LOG_INFO, "DOD3_VK", "Adreno Turbo KGSL power hint applied");
     }
+}
+
+void dod3_vk_boost_turbo_reapply(void) {
+    bool applied = false;
+    {
+        std::lock_guard<std::mutex> lk(s_drv_mu);
+        if (s_turbo && !s_turbo_suspended.load(std::memory_order_acquire)) {
+            adrenotools_set_turbo(true);
+            s_turbo_active.store(true, std::memory_order_release);
+            arm_turbo_schedule_locked(monotonic_us());
+            applied = true;
+        }
+    }
+    if (applied) {
+        __android_log_print(ANDROID_LOG_INFO, "DOD3_VK", "Adreno Turbo boost re-applied");
+    }
+}
+
+void dod3_vk_tick_turbo(uint64_t now_us) {
+    if (!s_turbo_active.load(std::memory_order_acquire) ||
+        s_turbo_suspended.load(std::memory_order_acquire)) {
+        return;
+    }
+    const uint64_t next_us = s_turbo_next_reapply_us.load(std::memory_order_acquire);
+    if (next_us == 0 || now_us < next_us) {
+        return;
+    }
+    const uint64_t mono_now = monotonic_us();
+    std::lock_guard<std::mutex> lk(s_drv_mu);
+    if (!s_turbo || !s_turbo_active.load(std::memory_order_acquire) ||
+        s_turbo_suspended.load(std::memory_order_acquire)) {
+        return;
+    }
+    adrenotools_set_turbo(true);
+    if (s_turbo_burst_step < kTurboBurstSteps - 1) {
+        s_turbo_burst_step++;
+        const uint64_t elapsed = (mono_now >= s_turbo_burst_base_us) ? (mono_now - s_turbo_burst_base_us) : 0;
+        const uint64_t target_off = kTurboBurstOffsetsUs[s_turbo_burst_step];
+        const uint64_t delta = (target_off > elapsed) ? (target_off - elapsed) : kTurboKeepaliveIntervalUs;
+        s_turbo_next_reapply_us.store(now_us + delta, std::memory_order_release);
+    } else {
+        s_turbo_next_reapply_us.store(now_us + kTurboKeepaliveIntervalUs, std::memory_order_release);
+    }
+}
+
+void dod3_vk_suspend_turbo(void) {
+    bool was_active = false;
+    {
+        std::lock_guard<std::mutex> lk(s_drv_mu);
+        s_turbo_suspended.store(true, std::memory_order_release);
+        s_turbo_next_reapply_us.store(0, std::memory_order_release);
+        if (s_turbo_active.exchange(false, std::memory_order_acq_rel)) {
+            adrenotools_set_turbo(false);
+            was_active = true;
+        }
+    }
+    if (was_active) {
+        __android_log_print(ANDROID_LOG_INFO, "DOD3_VK", "Adreno Turbo suspended");
+    }
+}
+
+void dod3_vk_release_turbo(void) {
+    std::lock_guard<std::mutex> lk(s_drv_mu);
+    s_turbo_suspended.store(true, std::memory_order_release);
+    s_turbo_next_reapply_us.store(0, std::memory_order_release);
+    if (s_turbo_active.exchange(false, std::memory_order_acq_rel)) {
+        adrenotools_set_turbo(false);
+    }
+}
+
+void dod3_vk_set_device_id(uint32_t device_id) {
+    std::lock_guard<std::mutex> lk(s_drv_mu);
+    s_device_id = device_id;
 }
 
 void dod3_vk_set_active_info(const char* dev_name, uint32_t vendor_id, uint32_t driver_ver,
@@ -148,15 +250,26 @@ void dod3_vk_set_active_info(const char* dev_name, uint32_t vendor_id, uint32_t 
     const uint32_t min = (driver_ver >> 12) & 0x3ffu;
     const uint32_t pat = driver_ver & 0xfffu;
     std::string label;
+    uint32_t dev_id = 0;
     {
         std::lock_guard<std::mutex> lk(s_drv_mu);
         label = is_custom ? s_driver_label : "System";
-        snprintf(buf, sizeof(buf), "%s | %s (0x%04X, drv %u.%u.%u / 0x%08X)%s%s",
-                 label.c_str(),
-                 dev_name ? dev_name : "Vulkan GPU",
-                 vendor_id, maj, min, pat, driver_ver,
-                 (fallback_reason && *fallback_reason) ? " [fallback: " : "",
-                 (fallback_reason && *fallback_reason) ? fallback_reason : "");
+        dev_id = s_device_id;
+        if (dev_id != 0) {
+            snprintf(buf, sizeof(buf), "%s | %s (0x%04X:0x%08X, drv %u.%u.%u / 0x%08X)%s%s",
+                     label.c_str(),
+                     dev_name ? dev_name : "Vulkan GPU",
+                     vendor_id, dev_id, maj, min, pat, driver_ver,
+                     (fallback_reason && *fallback_reason) ? " [fallback: " : "",
+                     (fallback_reason && *fallback_reason) ? fallback_reason : "");
+        } else {
+            snprintf(buf, sizeof(buf), "%s | %s (0x%04X, drv %u.%u.%u / 0x%08X)%s%s",
+                     label.c_str(),
+                     dev_name ? dev_name : "Vulkan GPU",
+                     vendor_id, maj, min, pat, driver_ver,
+                     (fallback_reason && *fallback_reason) ? " [fallback: " : "",
+                     (fallback_reason && *fallback_reason) ? fallback_reason : "");
+        }
         s_active_info = buf;
         if (fallback_reason && *fallback_reason) s_active_info.push_back(']');
     }

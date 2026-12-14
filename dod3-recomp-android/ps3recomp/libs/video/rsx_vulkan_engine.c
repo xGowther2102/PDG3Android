@@ -107,9 +107,15 @@ extern void dod3_vk_clear_probe_lock(void) __attribute__((weak));
 extern void* dod3_vk_open_custom_libvulkan(void) __attribute__((weak));
 extern void dod3_vk_force_system_pipeline_cache(void) __attribute__((weak));
 extern void dod3_vk_apply_turbo_if_wanted(void) __attribute__((weak));
+extern void dod3_vk_set_device_id(uint32_t device_id) __attribute__((weak));
 extern void dod3_vk_set_active_info(const char* dev_name, uint32_t vendor_id, uint32_t driver_ver,
                                     int is_custom, const char* fallback_reason) __attribute__((weak));
+extern void dod3_boot_set_stage(int stage, const char* detail) __attribute__((weak));
+extern void dod3_android_on_background(void) __attribute__((weak));
+extern void dod3_android_on_foreground(void) __attribute__((weak));
+extern void dod3_android_on_focus_gained(void) __attribute__((weak));
 static int s_probe_cleared = 0;
+static int s_boot_presented_sent = 0;
 static unsigned int s_present_frames = 0;
 #endif
 #define _stricmp strcasecmp
@@ -244,6 +250,8 @@ static PFN_vkDestroyDebugUtilsMessengerEXT vkDestroyDebugUtilsMessengerEXT;
 
 static float s_scale = 1.0f;
 extern volatile int g_rsx_display_reload;   /* rsx_draw_engine.c */
+int rsx_dyn_res_enabled(void);              /* rsx_draw_engine.c */
+extern volatile float g_rsx_dyn_scale_req;  /* rsx_draw_engine.c */
 /* Colour and depth targets made without a seed, zeroed before anything else
  * in the next list (eng_encode_records). A D3D12 committed resource arrives
  * zeroed and the title relies on it: its 322x182 bloom targets have a
@@ -267,11 +275,18 @@ static void eng_read_scale(void)
     const char* m = getenv("RSX_SCALE_MIN");
     if (m && *m) s_scale_min = (u32)atoi(m);
     const char* e = getenv("RSX_SCALE");
-    s_scale = 1.0f;
+    float base = 1.0f;
     if (e && *e) {
         const float f = (float)atof(e);
-        if (f >= 0.5f && f <= 8.0f) s_scale = f;
+        if (f >= 0.5f && f <= 8.0f) base = f;
         else fprintf(stderr, "[RSX vulkan] RSX_SCALE=%s ignored (0.5 to 8)\n", e);
+    }
+    s_scale = base;
+    if (rsx_dyn_res_enabled() && g_rsx_dyn_scale_req >= 0.5f) {
+        float dyn = g_rsx_dyn_scale_req;
+        if (dyn > base) dyn = base;
+        if (dyn < 0.5f) dyn = 0.5f;
+        s_scale = dyn;
     }
 }
 
@@ -408,6 +423,7 @@ static _Atomic int s_android_bg = 0;
 static _Atomic int s_android_in_present = 0;
 static _Atomic int s_android_surface_dirty = 0;
 static _Atomic int s_android_swapchain_dirty = 0;
+static _Atomic int s_fg_turbo_pending = 0;
 static ULONGLONG s_android_swap_retry_ms = 0;
 #endif
 #endif
@@ -479,7 +495,7 @@ static VkSampler s_point_sampler, s_linear_sampler;
 static u32 s_ms_n = 1;                      /* MSAA samples in use */
 static VkShaderModule s_helper_ps_copy;     /* a target into its MSAA twin */
 static VkPipeline s_fxaa_pso, s_area_pso;   /* rsx_present_passes.h */
-static VkPipeline s_fsr_easu_pso, s_fsr_rcas_pso;
+static VkPipeline s_fsr_easu_pso, s_fsr_rcas_pso, s_sgsr2_pso;
 static VkImageView s_swap_view[8];
 static VkExtent2D s_swap_log_ext;
 static VkSurfaceTransformFlagBitsKHR s_swap_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -1751,6 +1767,28 @@ static void eng_screen_size(u32* w, u32* h)
     }
 }
 
+#ifdef __ANDROID__
+static int SDLCALL eng_sdl_lifecycle_watch(void* userdata, SDL_Event* ev)
+{
+    (void)userdata;
+    if (!ev) return 1;
+    switch (ev->type) {
+    case SDL_APP_DIDENTERBACKGROUND:
+        atomic_store_explicit(&s_fg_turbo_pending, 0, memory_order_release);
+        if (dod3_android_on_background) dod3_android_on_background();
+        break;
+    case SDL_APP_DIDENTERFOREGROUND:
+        atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
+        atomic_store_explicit(&s_android_bg, 0, memory_order_release);
+        atomic_store_explicit(&s_fg_turbo_pending, 1, memory_order_release);
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+#endif
+
 static SDL_Window* eng_create_window(u32 width, u32 height, const char* title)
 {
     if (!eng_sdl_video()) return NULL;
@@ -1765,7 +1803,12 @@ static SDL_Window* eng_create_window(u32 width, u32 height, const char* title)
     SDL_Window* w = SDL_CreateWindow(title ? title : "ps3recomp (Vulkan)", SDL_WINDOWPOS_CENTERED,
                                      SDL_WINDOWPOS_CENTERED, (int)width, (int)height, flags);
     if (!w) fprintf(stderr, "[RSX vulkan] SDL_CreateWindow: %s\n", SDL_GetError());
-    else s_focused = (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    else {
+        s_focused = (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS) != 0;
+#ifdef __ANDROID__
+        SDL_AddEventWatch(eng_sdl_lifecycle_watch, NULL);
+#endif
+    }
     return w;
 }
 
@@ -1814,7 +1857,12 @@ static void eng_sdl_event(const SDL_Event* e)
             atomic_store_explicit(&s_android_swapchain_dirty, 1, memory_order_release);
         }
 #endif
-        else if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) s_focused = 1;
+        else if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+            s_focused = 1;
+#ifdef __ANDROID__
+            if (dod3_android_on_focus_gained) dod3_android_on_focus_gained();
+#endif
+        }
         else if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             s_focused = 0;
             memset((void*)s_key_down, 0, sizeof s_key_down);
@@ -2279,7 +2327,7 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
       if (warm < 0) { const char* e = getenv("RSX_PSO_PREWARM"); warm = !(e && e[0] == '0'); }
       if (h && warm) {
           eng_pso_for(h, 2, 0);
-          if (s_scale != 1.0f) eng_pso_for(h, 2, 1);
+          if (s_scale != 1.0f || rsx_dyn_res_enabled()) eng_pso_for(h, 2, 1);
       } }
     return h;
 }

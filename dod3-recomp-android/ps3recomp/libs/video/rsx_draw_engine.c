@@ -57,6 +57,9 @@ u32 cellGcmResolveIO(u32 offset);
 /* The guest VM's OOB guard: the size a host backed, or 0 for "the whole 32-bit
  * space is backed and no check is needed" (runtime/memory/vm.h). */
 extern u32 ppu_vm_size;
+#ifdef __ANDROID__
+extern void dod3_boot_set_stage(int stage, const char* detail) __attribute__((weak));
+#endif
 
 /* ------------------------------------------------------------------------- */
 
@@ -1685,7 +1688,8 @@ int rsx_aa_mode(void)
     return g_rsx_aa;
 }
 
-/* RSX_FSR: ""/0 (off), "1"/"fsr1"/"easu" (EASU + RCAS), "2"/"rcas"/"sharpen" (RCAS only).
+/* RSX_FSR: ""/0 (off), "1"/"fsr1"/"easu" (EASU + RCAS), "2"/"rcas"/"sharpen" (RCAS only),
+ * "3"/"sgsr2"/"sgsr" (SGSR2 1-pass mobile upscaler).
  * RSX_FSR_SHARP: 0.0..1.0 (default 0.7). Live-updated by settings_menu.cpp. */
 int g_rsx_fsr = -1;
 float g_rsx_fsr_sharp = -1.0f;
@@ -1696,6 +1700,7 @@ int rsx_fsr_mode(void)
         g_rsx_fsr = 0;
         if (e && (!strcmp(e, "1") || !strcmp(e, "fsr1") || !strcmp(e, "easu"))) g_rsx_fsr = 1;
         else if (e && (!strcmp(e, "2") || !strcmp(e, "rcas") || !strcmp(e, "sharpen"))) g_rsx_fsr = 2;
+        else if (e && (!strcmp(e, "3") || !strcmp(e, "sgsr2") || !strcmp(e, "sgsr"))) g_rsx_fsr = 3;
     }
     return g_rsx_fsr;
 }
@@ -1709,6 +1714,58 @@ float rsx_fsr_sharpness(void)
         g_rsx_fsr_sharp = v;
     }
     return g_rsx_fsr_sharp;
+}
+
+/* DOD3_FINAL_D_MODE: ""/0 (off), "1"/"on" (low-latency audio/frame-pacing for Ending D:
+ * forces async shader compilation and pauses dynamic-res rescale). */
+int g_dod3_final_d_mode = -1;
+int rsx_final_d_mode(void)
+{
+    if (g_dod3_final_d_mode < 0) {
+        const char* e = getenv("DOD3_FINAL_D_MODE");
+        g_dod3_final_d_mode = (e && (!strcmp(e, "1") || !strcmp(e, "on"))) ? 1 : 0;
+    }
+    return g_dod3_final_d_mode;
+}
+
+/* DOD3_SHADER_WAIT: ""/0/async (skip unbuilt pipelines to prevent stutter),
+ * "1"/"opaque"/"wait" (wait briefly on opaque draws), "2"/"sync"/"all" (wait all). */
+int g_dod3_shader_wait = -1;
+int rsx_shader_wait_mode(void)
+{
+    if (rsx_final_d_mode()) return 0;
+    if (g_dod3_shader_wait < 0) {
+        const char* e = getenv("DOD3_SHADER_WAIT");
+        if (!e || !*e) e = getenv("RSX_ASYNC_OPAQUE_WAIT");
+        g_dod3_shader_wait = 0;
+        if (e && (!strcmp(e, "2") || !strcmp(e, "sync") || !strcmp(e, "all"))) g_dod3_shader_wait = 2;
+        else if (e && (!strcmp(e, "1") || !strcmp(e, "opaque") || !strcmp(e, "wait"))) g_dod3_shader_wait = 1;
+    }
+    return g_dod3_shader_wait;
+}
+
+/* RSX_DYN_RES: ""/0 (off), "1"/"on"/"auto" (adaptive scale between RSX_DYN_RES_MIN and RSX_SCALE). */
+int g_rsx_dyn_res = -1;
+float g_rsx_dyn_res_min = -1.0f;
+volatile float g_rsx_dyn_scale_req = 0.0f;
+int rsx_dyn_res_enabled(void)
+{
+    if (g_rsx_dyn_res < 0) {
+        const char* e = getenv("RSX_DYN_RES");
+        g_rsx_dyn_res = (e && (!strcmp(e, "1") || !strcmp(e, "on") || !strcmp(e, "auto"))) ? 1 : 0;
+    }
+    return g_rsx_dyn_res;
+}
+float rsx_dyn_res_min_scale(void)
+{
+    if (g_rsx_dyn_res_min < 0.0f) {
+        const char* e = getenv("RSX_DYN_RES_MIN");
+        float v = (e && *e) ? (float)atof(e) : 0.60f;
+        if (v < 0.50f) v = 0.50f;
+        if (v > 0.90f) v = 0.90f;
+        g_rsx_dyn_res_min = v;
+    }
+    return g_rsx_dyn_res_min;
 }
 
 static int eng_low_ram_mode(void)
@@ -2928,7 +2985,10 @@ static eng_pipe_job* eng_pipe_submit(const char* vs, const char* ps, const rsx_b
     static u32 budget_frame;
     static long left_us;
 #ifdef __ANDROID__
-    if (wait_ms < 0) { const char* e = getenv("RSX_ASYNC_WAIT_MS"); wait_ms = e ? atol(e) : (eng_low_ram_mode() ? 1 : 3); }
+    if (wait_ms < 0) {
+        const char* e = getenv("RSX_ASYNC_WAIT_MS");
+        wait_ms = e ? atol(e) : ((rsx_shader_wait_mode() == 0 || eng_low_ram_mode()) ? 1 : 3);
+    }
 #else
     if (wait_ms < 0) { const char* e = getenv("RSX_ASYNC_WAIT_MS"); wait_ms = e ? atol(e) : 8; }
 #endif
@@ -2966,16 +3026,10 @@ static void eng_pipe_stop(void)
  * behind the depth pre-pass), bounded on Android and off in low-RAM mode. */
 static int eng_pipe_must_wait(const rsx_be_render_state* rs)
 {
-    static int on = -1;
-    if (on < 0) {
-        const char* e = getenv("RSX_ASYNC_OPAQUE_WAIT");
-#ifdef __ANDROID__
-        on = (e && e[0] == '1');
-#else
-        on = !(e && e[0] == '0');
-#endif
-    }
-    return on && rs && !rs->blend_enable && (rs->color_mask || rs->color_mask_mrt);
+    const int mode = rsx_shader_wait_mode();
+    if (mode == 2) return 1;
+    if (mode == 1) return rs && !rs->blend_enable && (rs->color_mask || rs->color_mask_mrt);
+    return 0;
 }
 static double eng_pipe_wait_done(eng_pipe_job* j)
 {
@@ -2984,7 +3038,7 @@ static double eng_pipe_wait_done(eng_pipe_job* j)
     if (max_ms < 0) {
         const char* e = getenv("RSX_ASYNC_OPAQUE_MS");
 #ifdef __ANDROID__
-        max_ms = e ? atol(e) : 150L;
+        max_ms = e ? atol(e) : 120L;
 #else
         max_ms = e ? atol(e) : 10000L;
 #endif
@@ -5879,46 +5933,129 @@ static void eng_present(u32 buffer_id)
           memset(&s_fstat, 0, sizeof s_fstat);
           { extern double g_jc_walk_ms; extern unsigned g_jc_walks; g_jc_walk_ms = 0; g_jc_walks = 0; }
       } }
-    /* Every 5 s: presents per second and frame times, worst included -- the
-     * numbers a player feels. RSX_FRAMETIME=0 turns the line off. */
+    /* Dynamic resolution hysteresis controller + 5s frametime telemetry.
+     * RSX_FRAMETIME=0 only disables logging; dyn-res still tracks frame time when enabled. */
     { static int on = -1; static double win_start, last, worst, first; static u32 n, slow;
+      static double ema_ft = 0.0, last_dyn_change = 0.0;
+      static u32 over_frames = 0, under_frames = 0;
+      static float cur_dyn_scale = 0.0f;
       if (on < 0) { const char* e = getenv("RSX_FRAMETIME"); on = !(e && e[0] == '0'); }
-      if (on) {
+      const int dyn_cfg = rsx_dyn_res_enabled();
+      const int dyn_on = dyn_cfg && !rsx_final_d_mode();
+      if (!dyn_cfg && g_rsx_dyn_scale_req > 0.0f) {
+          g_rsx_dyn_scale_req = 0.0f;
+          cur_dyn_scale = 0.0f;
+          over_frames = 0;
+          under_frames = 0;
+          g_rsx_display_reload = 1;
+      }
+      if (on || dyn_on) {
           struct timespec ts; timespec_get(&ts, TIME_UTC);
           const double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
           if (last > 0.0) {
               const double ft = (now - last) * 1000.0;
-              if (ft > worst) worst = ft;
-              if (ft > 34.0) slow++;
-              if (ft > 25.0) g_rsx_engine_hitches++;
-              /* RSX_HITCH_LOG=<ms>: each present that came later than that,
-               * with its frame number -- nothing else switched on, so the
-               * log does not make hitches of its own. */
-              { static double hl = -1.0;
-                if (hl < 0.0) { const char* e = getenv("RSX_HITCH_LOG"); hl = e ? atof(e) : 0.0; }
-                if (hl > 0.0 && ft > hl && g_rsx_hitch_hook) g_rsx_hitch_hook(ft);
-                /* With the walker's blocking GPU waits in the frame (the
-                 * D3D12 backend adds them up; 0 elsewhere). */
-                if (hl > 0.0 && ft > hl)
-                    fprintf(stderr, "[hitch] frame %u: %.1f ms (walker blocked on the GPU %.1f ms of it; "
-                            "%u textures uploaded %llu KB in %.1f ms (%.1f creating them, %.1f decoding, %.1f staging), "
-                            "%u vertex conversions %llu KB (%.1f ms into buffers), %u pipelines built %.1f ms, "
-                            "%u draws %.1f ms, pipeline states %.1f ms)\n",
-                            g.frames, ft, g_rsx_frame_gpu_wait_ms,
-                            s_fstat.tex, (unsigned long long)(s_fstat.tex_bytes >> 10), s_fstat.tex_ms, s_fstat.tex_create_ms,
-                            s_fstat.tex_decode_ms, s_fstat.tex_stage_ms,
-                            s_fstat.vc_store, (unsigned long long)(s_fstat.vc_bytes >> 10), s_fstat.vc_wrap_ms,
-                            s_fstat.pipes, s_fstat.pipe_ms, s_fstat.draws, s_fstat.draw_ms, g_rsx_frame_pso_ms);
-                g_rsx_frame_gpu_wait_ms = 0.0; g_rsx_frame_pso_ms = 0.0;
-                /* The stutter report resets these per frame; without it, here. */
-                { static int st = -1; if (st < 0) st = getenv("DOD3_STUTTER_MS") ? 1 : 0;
-                  if (!st) memset(&s_fstat, 0, sizeof s_fstat); } }
-              n++;
+              if (dyn_on && ft > 0.5 && ft <= 250.0) {
+                  static const float kLadder[] = { 0.50f, 0.60f, 0.70f, 0.75f, 0.85f, 1.00f, 1.25f, 1.50f, 2.00f };
+                  const int kN = (int)(sizeof(kLadder) / sizeof(kLadder[0]));
+                  const char* se = getenv("RSX_SCALE");
+                  float base_s = (se && *se) ? (float)atof(se) : 1.0f;
+                  if (base_s < 0.5f || base_s > 8.0f) base_s = 1.0f;
+                  const float min_s = rsx_dyn_res_min_scale();
+                  if (cur_dyn_scale < 0.5f || cur_dyn_scale > base_s) cur_dyn_scale = base_s;
+                  if (min_s < base_s - 0.01f) {
+                      const char* fe = getenv("DOD3_FPS");
+                      double target_ms = 33.33;
+                      if (fe && *fe) {
+                          if (!strcmp(fe, "uncapped") || !strcmp(fe, "0")) target_ms = 16.67;
+                          else if (strcmp(fe, "adaptive") != 0) {
+                              int fps_v = atoi(fe);
+                              if (fps_v >= 30 && fps_v <= 120) target_ms = 1000.0 / (double)fps_v;
+                          }
+                      }
+                      ema_ft = (ema_ft <= 0.0) ? ft : (ema_ft * 0.85 + ft * 0.15);
+                      if (ema_ft > target_ms * 1.15) {
+                          over_frames++;
+                          under_frames = 0;
+                          if (over_frames >= 18 && (now - last_dyn_change) >= 2.5) {
+                              float next_s = cur_dyn_scale;
+                              for (int li = kN - 1; li >= 0; li--) {
+                                  if (kLadder[li] < cur_dyn_scale - 0.01f && kLadder[li] >= min_s - 0.001f) {
+                                      next_s = kLadder[li];
+                                      break;
+                                  }
+                              }
+                              if (next_s < min_s) next_s = min_s;
+                              if (next_s < cur_dyn_scale - 0.01f) {
+                                  cur_dyn_scale = next_s;
+                                  g_rsx_dyn_scale_req = cur_dyn_scale;
+                                  g_rsx_display_reload = 1;
+                                  last_dyn_change = now;
+                                  fprintf(stderr, "[dyn-res] down -> x%.2f (ema=%.1fms target=%.1fms)\n",
+                                          cur_dyn_scale, ema_ft, target_ms);
+                              }
+                              over_frames = 0;
+                          }
+                      } else if (ema_ft < target_ms * 0.78) {
+                          under_frames++;
+                          over_frames = 0;
+                          if (under_frames >= 90 && (now - last_dyn_change) >= 4.0) {
+                              float next_s = cur_dyn_scale;
+                              for (int li = 0; li < kN; li++) {
+                                  if (kLadder[li] > cur_dyn_scale + 0.01f && kLadder[li] <= base_s + 0.001f) {
+                                      next_s = kLadder[li];
+                                      break;
+                                  }
+                              }
+                              if (next_s > base_s) next_s = base_s;
+                              if (next_s > cur_dyn_scale + 0.01f) {
+                                  cur_dyn_scale = next_s;
+                                  g_rsx_dyn_scale_req = (cur_dyn_scale >= base_s - 0.01f) ? 0.0f : cur_dyn_scale;
+                                  g_rsx_display_reload = 1;
+                                  last_dyn_change = now;
+                                  fprintf(stderr, "[dyn-res] up -> x%.2f (ema=%.1fms target=%.1fms)\n",
+                                          cur_dyn_scale, ema_ft, target_ms);
+                              }
+                              under_frames = 0;
+                          }
+                      } else {
+                          if (over_frames > 0) over_frames--;
+                          if (under_frames > 0) under_frames--;
+                      }
+                  }
+              }
+              if (on) {
+                  if (ft > worst) worst = ft;
+                  if (ft > 34.0) slow++;
+                  if (ft > 25.0) g_rsx_engine_hitches++;
+                  /* RSX_HITCH_LOG=<ms>: each present that came later than that,
+                   * with its frame number -- nothing else switched on, so the
+                   * log does not make hitches of its own. */
+                  { static double hl = -1.0;
+                    if (hl < 0.0) { const char* e = getenv("RSX_HITCH_LOG"); hl = e ? atof(e) : 0.0; }
+                    if (hl > 0.0 && ft > hl && g_rsx_hitch_hook) g_rsx_hitch_hook(ft);
+                    /* With the walker's blocking GPU waits in the frame (the
+                     * D3D12 backend adds them up; 0 elsewhere). */
+                    if (hl > 0.0 && ft > hl)
+                        fprintf(stderr, "[hitch] frame %u: %.1f ms (walker blocked on the GPU %.1f ms of it; "
+                                "%u textures uploaded %llu KB in %.1f ms (%.1f creating them, %.1f decoding, %.1f staging), "
+                                "%u vertex conversions %llu KB (%.1f ms into buffers), %u pipelines built %.1f ms, "
+                                "%u draws %.1f ms, pipeline states %.1f ms)\n",
+                                g.frames, ft, g_rsx_frame_gpu_wait_ms,
+                                s_fstat.tex, (unsigned long long)(s_fstat.tex_bytes >> 10), s_fstat.tex_ms, s_fstat.tex_create_ms,
+                                s_fstat.tex_decode_ms, s_fstat.tex_stage_ms,
+                                s_fstat.vc_store, (unsigned long long)(s_fstat.vc_bytes >> 10), s_fstat.vc_wrap_ms,
+                                s_fstat.pipes, s_fstat.pipe_ms, s_fstat.draws, s_fstat.draw_ms, g_rsx_frame_pso_ms);
+                    g_rsx_frame_gpu_wait_ms = 0.0; g_rsx_frame_pso_ms = 0.0;
+                    /* The stutter report resets these per frame; without it, here. */
+                    { static int st = -1; if (st < 0) st = getenv("DOD3_STUTTER_MS") ? 1 : 0;
+                      if (!st) memset(&s_fstat, 0, sizeof s_fstat); } }
+                  n++;
+              }
           } else {
               win_start = first = now;
           }
           last = now;
-          if (now - win_start >= 5.0 && n) {
+          if (on && now - win_start >= 5.0 && n) {
               const double span = now - win_start;
               fprintf(stderr, "[frametime] t=%.0fs %.1f fps, mean %.1f ms, worst %.1f ms, %u of %u frames over 34 ms",
                       now - first, n / span, span * 1000.0 / n, worst, slow, n);
@@ -6137,6 +6274,24 @@ int rsx_draw_engine_init(u32 width, u32 height)
      * through the current decompilers and backend, then the process ends. */
     { const char* rb = getenv("RSX_GUEST_REBUILD");
       if (rb && rb[0] == '1') { eng_guest_rebuild(); fflush(stdout); fflush(stderr); exit(0); } }
+    /* DOD3_SHADER_PREWARM=1: precompile recorded guest pipelines on boot without exiting. */
+    { const char* pw = getenv("DOD3_SHADER_PREWARM");
+      const char* gdir = eng_guest_dir();
+      if (pw && pw[0] == '1' && gdir) {
+          char gp[1100];
+          snprintf(gp, sizeof gp, "%s/guest_pipelines.txt", gdir);
+          FILE* gf = fopen(gp, "rb");
+          if (gf) {
+              int has_data = fgetc(gf) != EOF;
+              fclose(gf);
+              if (has_data) {
+#ifdef __ANDROID__
+                  if (dod3_boot_set_stage) dod3_boot_set_stage(88, "Pre-calentando caché de shaders...");
+#endif
+                  eng_guest_rebuild();
+              }
+          }
+      } }
     return 0;
 }
 

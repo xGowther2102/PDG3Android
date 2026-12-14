@@ -42,6 +42,8 @@ public class VirtualPadView extends View {
     private String mTemplate = "actions";
     private boolean mDragonMode = false;
     private boolean mEditorMode = false;
+    private float mCamSens = 1.0f;
+    private boolean mHapticsEnabled = true;
     private Runnable mOnEditRequested;
     private Runnable mOnPhotoModeRequested;
     private OnSelectionListener mSelectionListener;
@@ -1212,9 +1214,19 @@ public class VirtualPadView extends View {
         if (len > 1f) { dx /= len; dy /= len; }
         if (left) { mLsDx = dx; mLsDy = dy; } else { mRsDx = dx; mRsDy = dy; }
         if (mRegistered) {
-            SDLControllerManager.onNativeJoy(VDEV_ID, left ? 0 : 2, dx);
-            SDLControllerManager.onNativeJoy(VDEV_ID, left ? 1 : 3, dy);
+            float outDx = left ? dx : clamp(dx * mCamSens, -1f, 1f);
+            float outDy = left ? dy : clamp(dy * mCamSens, -1f, 1f);
+            SDLControllerManager.onNativeJoy(VDEV_ID, left ? 0 : 2, outDx);
+            SDLControllerManager.onNativeJoy(VDEV_ID, left ? 1 : 3, outDy);
         }
+    }
+
+    public void setCameraSensitivity(float sens) {
+        mCamSens = clamp(sens, 0.4f, 2.2f);
+    }
+
+    public void setHapticsEnabled(boolean enabled) {
+        mHapticsEnabled = enabled;
     }
 
     private void sendKeycode(int keycode, boolean down) {
@@ -1232,6 +1244,11 @@ public class VirtualPadView extends View {
 
     private void sendBtn(Btn b, boolean down) {
         if (!mRegistered) return;
+        if (down && mHapticsEnabled) {
+            try {
+                performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            } catch (Throwable ignored) {}
+        }
         sendKeycode(b.keycode, down);
         if (b.keycode2 != 0) sendKeycode(b.keycode2, down);
     }

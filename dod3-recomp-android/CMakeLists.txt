@@ -310,7 +310,8 @@ elseif(DOD3_LINUX)
     if(ANDROID)
         list(APPEND PORT_PLATFORM_SOURCES
              "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vfs.cpp"
-             "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vk_driver.cpp")
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vk_driver.cpp"
+             "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_adpf.cpp")
         add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party_android/libadrenotools"
                          "${CMAKE_BINARY_DIR}/adrenotools")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/kernel/android_vk_driver.cpp"

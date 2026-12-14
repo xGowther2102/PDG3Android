@@ -16,14 +16,18 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -31,12 +35,14 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -47,6 +53,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -58,12 +65,17 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Dynamic PC-style Launcher for Drakengard 3 Recompiled (Android).
@@ -99,6 +111,11 @@ public class LauncherActivity extends Activity {
     private static final int REQ_EXPORT_SAVES = 1004;
     private static final int REQ_IMPORT_SAVES = 1005;
     private static final int REQ_PICK_DRIVER  = 1006;
+    private static final int REQ_EXPORT_SHADERS = 1007;
+    private static final int REQ_IMPORT_SHADERS = 1008;
+    private static final int REQ_POST_NOTIFICATIONS = 1009;
+    private static final int REQ_EXPORT_PROFILE = 1010;
+    private static final int REQ_IMPORT_PROFILE = 1011;
 
     private static final Map<String, String> KNOWN_DLC_NAMES = new LinkedHashMap<>();
     static {
@@ -156,8 +173,11 @@ public class LauncherActivity extends Activity {
     private int mActiveTab = 0;
     private int mSelectedHomeTile = 0;
     private int mSettingsCategory = 0; // 0=Gfx+Presets, 1=Scene+RAM, 2=PerfHUD, 3=System+Theme, 4=Cheats, 5=Drivers
-    private int mInfoCategory = 0;     // 0=Resumen, 1=Zero, 2=Actualizaciones, 3=Arquitectura, 4=Créditos, 5=Legal
+    private int mInfoCategory = 0;     // 0=Resumen, 1=Zero, 2=Actualizaciones, 3=Arquitectura, 4=Créditos, 5=Legal, 6=Glosario
+    private int mGlossaryCatFilter = GraphicsGlossary.CAT_GRAPHICS;
     private int mFilesSubTab = 0;      // 0=Base+DLCs+Diag+Saves, 1=Mods
+    private int mModFilter = 0;        // 0=All, 1=Active, 2=Inactive, 3=Spanish
+    private int mDlcFilter = 0;        // 0=All, 1=Story, 2=Voices/BGM, 3=Outfits/Weapons
     private int mTrophyFilter = 0;     // 0=All, 1=Unlocked, 2=Locked
     private volatile TrophyPackReader.PackSummary mCachedTrophies;
     private volatile boolean mTrophiesLoading = false;
@@ -195,6 +215,14 @@ public class LauncherActivity extends Activity {
     private volatile boolean mUpdateDownloadCancelled = false;
     private volatile File mPendingInstallApk = null;
     private boolean mKeepBgmOnRecreate = false;
+
+    private static final int TAG_PAD_WIRED = 0x7F0F1001;
+    private static final int TAG_NO_PAD_FOCUS = 0x7F0F1002;
+    private boolean mLastInputFromGamepad = false;
+    private int mStickLastDir = 0;
+    private long mStickNextRepeatMs = 0L;
+    private long mLastFocusSfxMs = 0L;
+    private boolean mSuppressFocusSfx = false;
 
     private void recreateKeepingBgm() {
         mKeepBgmOnRecreate = true;
@@ -261,6 +289,7 @@ public class LauncherActivity extends Activity {
         File file;
         String id;
         String name;
+        boolean enabled = true;
     }
 
     private static class ModEntry {
@@ -458,11 +487,11 @@ public class LauncherActivity extends Activity {
                     } else if (depth > 0) {
                         s.misplacedNotes.add(getString(R.string.misplaced_iso, f.getName()));
                     }
-                } else if (n.endsWith(".PKG")) {
+                } else if (n.endsWith(".PKG") || (inDlcDir && n.endsWith(".PKG.DISABLED"))) {
                     PkgMeta meta = readPkgMeta(f);
                     if (!meta.valid) continue;
                     String cidU = meta.contentId.toUpperCase();
-                    if (!meta.debug && (cidU.contains("DOD3PATCH") || cidU.contains("BLUS31197"))) {
+                    if (!n.endsWith(".DISABLED") && !meta.debug && (cidU.contains("DOD3PATCH") || cidU.contains("BLUS31197"))) {
                         if (depth == 0 && s.updatePkg == null) {
                             s.updatePkg = f;
                         } else if (depth > 0) {
@@ -472,14 +501,19 @@ public class LauncherActivity extends Activity {
                         if (inDlcDir) {
                             DlcEntry d = new DlcEntry();
                             d.file = f;
+                            d.enabled = !n.endsWith(".DISABLED");
                             d.id = knownDlcId(cidU);
+                            String cleanFn = f.getName();
+                            if (cleanFn.toLowerCase(Locale.ROOT).endsWith(".disabled")) {
+                                cleanFn = cleanFn.substring(0, cleanFn.length() - ".disabled".length());
+                            }
                             String friendly = knownDlcName(cidU);
-                            d.name = friendly != null ? friendly : f.getName();
+                            d.name = friendly != null ? friendly : cleanFn;
                             s.dlcs.add(d);
                         } else {
                             s.misplacedNotes.add(getString(R.string.misplaced_dlc, f.getName()));
                         }
-                    } else if (meta.debug || inModsDir) {
+                    } else if (!n.endsWith(".DISABLED") && (meta.debug || inModsDir)) {
                         if (inModsDir) {
                             ModEntry m = new ModEntry();
                             m.file = f;
@@ -581,11 +615,20 @@ public class LauncherActivity extends Activity {
             if (dirty) mIni.save();
         }
 
+        UpdateNotifier.ensureChannel(this);
+        Intent launchIntent = getIntent();
+        boolean openUpdatesFromNotif = launchIntent != null
+                && launchIntent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATES, false);
+
         int initialTab = (savedInstanceState != null) ? savedInstanceState.getInt("active_tab", 0) : 0;
         if (initialTab < 0 || initialTab > TAB_INFO) initialTab = 0;
         mSettingsCategory = (savedInstanceState != null) ? savedInstanceState.getInt("settings_cat", 0) : 0;
         mInfoCategory = (savedInstanceState != null) ? savedInstanceState.getInt("info_cat", 0) : 0;
         mSelectedHomeTile = (savedInstanceState != null) ? savedInstanceState.getInt("home_tile", 0) : 0;
+        if (openUpdatesFromNotif) {
+            initialTab = TAB_INFO;
+            mInfoCategory = 2;
+        }
 
         buildRootUI();
         selectTabInternal(initialTab, false);
@@ -596,10 +639,116 @@ public class LauncherActivity extends Activity {
         } else if (savedInstanceState != null && savedInstanceState.getBoolean("quick_info_open", false)) {
             showQuickInfoOverlay();
         }
-        if (savedInstanceState == null && mPrefs.getBoolean("auto_update_check", true)) {
+        if (openUpdatesFromNotif) {
+            checkUpdatesAsync(true);
+        } else if (savedInstanceState == null && mPrefs.getBoolean("auto_update_check", true)) {
             checkUpdatesAsync(false);
         }
+        if (savedInstanceState == null && !needsMandatorySetup(getScan())) {
+            getWindow().getDecorView().postDelayed(this::maybeShowNotificationOptInDialog, 450);
+        }
         refreshTrophiesAsync();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATES, false)) {
+            mInfoCategory = 2;
+            selectTabInternal(TAB_INFO, false);
+            checkUpdatesAsync(true);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            boolean granted = (grantResults != null && grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+            if (granted) {
+                UpdateNotifier.ensureChannel(this);
+                boolean es = isSpanishUi();
+                Toast.makeText(this,
+                        es ? "Avisos de actualizaci\u00F3n activados." : "Update notifications enabled.",
+                        Toast.LENGTH_SHORT).show();
+            }
+            if (mActiveTab == TAB_INFO) {
+                selectTabInternal(TAB_INFO, false);
+            }
+        }
+    }
+
+    private void maybeShowNotificationOptInDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        if (Build.VERSION.SDK_INT < 33 || UpdateNotifier.hasPermission(this)) return;
+        if (mPrefs == null || mPrefs.getBoolean("notif_prompt_shown", false)) return;
+        if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) return;
+        if (mUpdateDialogShowing || mCrashDialogShowing) return;
+
+        mPrefs.edit().putBoolean("notif_prompt_shown", true).apply();
+        final boolean es = isSpanishUi();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "NOTIFICACIONES (OPCIONAL)" : "NOTIFICATIONS (OPTIONAL)",
+                es ? "NUEVAS VERSIONES" : "NEW RELEASES"));
+
+        TextView body = new TextView(this);
+        body.setText(es
+                ? "Este permiso es opcional. Solo sirve para avisarte cuando haya una nueva versi\u00F3n del proyecto. No se env\u00EDan otros avisos."
+                : "This permission is optional. It is only used to alert you when a new release is available. No other alerts are sent.");
+        body.setTextColor(COL_TEXT);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        body.setLineSpacing(dp(2), 1.15f);
+        body.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.addView(body);
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.setPadding(dp(14), dp(10), dp(14), dp(10));
+        btns.setBackgroundColor(mTheme.panel);
+
+        TextView btnLater = makeActionButton(es ? "Ahora no" : "Not now");
+        btnLater.setSingleLine(true);
+        ((LinearLayout.LayoutParams) btnLater.getLayoutParams()).rightMargin = dp(8);
+        btns.addView(btnLater);
+
+        TextView btnEnable = makeAccentButton(es ? "Activar" : "Enable");
+        btnEnable.setSingleLine(true);
+        btns.addView(btnEnable);
+        box.addView(btns);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box)
+                .create();
+        applyLauncherFont(box);
+        btnLater.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dlg.dismiss();
+        });
+        btnEnable.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            dlg.dismiss();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
+        });
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int dlgW = Math.min(dp(500), (int) (dm.widthPixels * 0.86f));
+            dlg.getWindow().setLayout(dlgW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     @Override
@@ -694,30 +843,130 @@ public class LauncherActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            mLastInputFromGamepad = false;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event != null
+                && (event.getSource() & (InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD)) != 0
+                && event.getAction() == MotionEvent.ACTION_MOVE) {
+            float lx = event.getAxisValue(MotionEvent.AXIS_X);
+            float ly = event.getAxisValue(MotionEvent.AXIS_Y);
+            float hx = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            float ax = Math.abs(hx) > Math.abs(lx) ? hx : lx;
+            float ay = Math.abs(hy) > Math.abs(ly) ? hy : ly;
+
+            boolean consumed = false;
+            float mag = Math.max(Math.abs(ax), Math.abs(ay));
+            if (mag >= 0.55f) {
+                mLastInputFromGamepad = true;
+                int dir;
+                if (Math.abs(ax) >= Math.abs(ay)) {
+                    dir = ax < 0f ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+                } else {
+                    dir = ay < 0f ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN;
+                }
+                long now = SystemClock.uptimeMillis();
+                if (dir != mStickLastDir) {
+                    mStickLastDir = dir;
+                    mStickNextRepeatMs = now + 280L;
+                    dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, dir, 0));
+                    dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, dir, 0));
+                } else if (now >= mStickNextRepeatMs) {
+                    mStickNextRepeatMs = now + 120L;
+                    dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, dir, 0));
+                    dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, dir, 0));
+                }
+                consumed = true;
+            } else if (mag < 0.35f) {
+                mStickLastDir = 0;
+            }
+
+            float ry = event.getAxisValue(MotionEvent.AXIS_RZ);
+            if (Math.abs(ry) < 0.2f) ry = event.getAxisValue(MotionEvent.AXIS_RY);
+            if (Math.abs(ry) >= 0.35f) {
+                mLastInputFromGamepad = true;
+                scrollActivePaneBy((int) (ry * dp(24)));
+                consumed = true;
+            }
+            if (consumed) return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private static boolean isGamepadOrDpadKey(int kc) {
+        return KeyEvent.isGamepadButton(kc)
+                || kc == KeyEvent.KEYCODE_DPAD_UP
+                || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                || kc == KeyEvent.KEYCODE_DPAD_LEFT
+                || kc == KeyEvent.KEYCODE_DPAD_RIGHT
+                || kc == KeyEvent.KEYCODE_DPAD_CENTER;
+    }
+
+    private View getActiveOverlayView() {
+        if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) return mSetupOverlay;
+        if (mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE) return mQuickNewOverlay;
+        if (mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE) return mQuickInfoOverlay;
+        return null;
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int kc = event.getKeyCode();
-            if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) {
+            if (isGamepadOrDpadKey(kc)) {
+                mLastInputFromGamepad = true;
+            }
+
+            View activeOverlay = getActiveOverlayView();
+            if (activeOverlay != null) {
                 if (kc == KeyEvent.KEYCODE_BUTTON_B) {
-                    onBackPressed();
+                    if (activeOverlay == mSetupOverlay) {
+                        onBackPressed();
+                    } else if (activeOverlay == mQuickNewOverlay) {
+                        dismissQuickNewVersionOverlay(true);
+                    } else {
+                        dismissQuickInfoOverlay(false);
+                    }
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_BUTTON_A || kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
+                    View f = getCurrentFocus();
+                    if (f != null && isDescendantOf(f, activeOverlay)) {
+                        f.performClick();
+                    } else {
+                        focusFirstIn(activeOverlay);
+                    }
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                        || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    View f = getCurrentFocus();
+                    if (f == null || !isDescendantOf(f, activeOverlay)) {
+                        focusFirstIn(activeOverlay);
+                        return true;
+                    }
+                    boolean handled = super.dispatchKeyEvent(event);
+                    View nf = getCurrentFocus();
+                    if (nf == null || !isDescendantOf(nf, activeOverlay)) {
+                        f.requestFocus();
+                    }
+                    return handled || true;
+                }
+                if (kc == KeyEvent.KEYCODE_BUTTON_L1 || kc == KeyEvent.KEYCODE_BUTTON_R1
+                        || kc == KeyEvent.KEYCODE_BUTTON_L2 || kc == KeyEvent.KEYCODE_BUTTON_R2
+                        || kc == KeyEvent.KEYCODE_BUTTON_Y || kc == KeyEvent.KEYCODE_BUTTON_START) {
                     return true;
                 }
                 return super.dispatchKeyEvent(event);
             }
-            if (mQuickNewOverlay != null && mQuickNewOverlay.getVisibility() == View.VISIBLE) {
-                if (kc == KeyEvent.KEYCODE_BUTTON_B) {
-                    dismissQuickNewVersionOverlay(true);
-                    return true;
-                }
-                return super.dispatchKeyEvent(event);
-            }
-            if (mQuickInfoOverlay != null && mQuickInfoOverlay.getVisibility() == View.VISIBLE) {
-                if (kc == KeyEvent.KEYCODE_BUTTON_B) {
-                    dismissQuickInfoOverlay(false);
-                    return true;
-                }
-                return super.dispatchKeyEvent(event);
-            }
+
             if (kc == KeyEvent.KEYCODE_BUTTON_L1) {
                 int prev = (mActiveTab - 1 + 6) % 6;
                 selectTab(prev);
@@ -728,9 +977,34 @@ public class LauncherActivity extends Activity {
                 selectTab(next);
                 return true;
             }
+            if (kc == KeyEvent.KEYCODE_BUTTON_L2 || kc == KeyEvent.KEYCODE_BUTTON_R2) {
+                int step = (kc == KeyEvent.KEYCODE_BUTTON_R2) ? 1 : -1;
+                if (mActiveTab == TAB_SETTINGS) {
+                    mSettingsCategory = (mSettingsCategory + step + 7) % 7;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_SETTINGS, false);
+                    return true;
+                } else if (mActiveTab == TAB_INFO) {
+                    mInfoCategory = (mInfoCategory + step + 7) % 7;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_INFO, false);
+                    return true;
+                } else if (mActiveTab == TAB_FILES) {
+                    mFilesSubTab = (mFilesSubTab + step + 2) % 2;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_FILES, false);
+                    return true;
+                }
+            }
             if (kc == KeyEvent.KEYCODE_BUTTON_B && mActiveTab != TAB_PLAY) {
                 UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
                 selectTab(TAB_PLAY);
+                return true;
+            }
+            if ((kc == KeyEvent.KEYCODE_BUTTON_Y && mActiveTab != TAB_PLAY)
+                    || kc == KeyEvent.KEYCODE_BUTTON_START) {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.LAUNCH);
+                launchGame();
                 return true;
             }
             if (mActiveTab == TAB_PLAY) {
@@ -742,14 +1016,35 @@ public class LauncherActivity extends Activity {
                     focusHomeTile((mSelectedHomeTile + 1) % 6, true);
                     return true;
                 }
-                if (kc == KeyEvent.KEYCODE_BUTTON_A || kc == KeyEvent.KEYCODE_DPAD_CENTER) {
+                if (kc == KeyEvent.KEYCODE_BUTTON_A || kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
                     executeHomeTile(mSelectedHomeTile);
                     return true;
                 }
-            } else if (mActiveTab == TAB_SETTINGS) {
-                if (kc == KeyEvent.KEYCODE_BUTTON_Y) {
-                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.LAUNCH);
-                    launchGame();
+            } else if (mCurrentSceneView != null) {
+                View f = getCurrentFocus();
+                if (kc == KeyEvent.KEYCODE_BUTTON_A || kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
+                    if (f != null && isDescendantOf(f, mCurrentSceneView)) {
+                        if (!(f instanceof SeekBar)) {
+                            f.performClick();
+                            return true;
+                        }
+                    } else {
+                        focusFirstIn(mCurrentSceneView);
+                        return true;
+                    }
+                }
+                if ((kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        && f instanceof SeekBar) {
+                    SeekBar sb = (SeekBar) f;
+                    int delta = Math.max(1, sb.getMax() / 20);
+                    int nextP = sb.getProgress() + (kc == KeyEvent.KEYCODE_DPAD_RIGHT ? delta : -delta);
+                    sb.setProgress(Math.max(0, Math.min(sb.getMax(), nextP)));
+                    return true;
+                }
+                if ((kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                        || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        && (f == null || !isDescendantOf(f, mCurrentSceneView))) {
+                    focusFirstIn(mCurrentSceneView);
                     return true;
                 }
             }
@@ -834,6 +1129,7 @@ public class LauncherActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(12), dp(6), dp(12), dp(6));
         topBar.setBackgroundColor(0xEA0A0A0E);
+        topBar.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         shell.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
 
@@ -984,7 +1280,9 @@ public class LauncherActivity extends Activity {
         mSetupOverlay = new FrameLayout(this);
         mSetupOverlay.setBackgroundColor(Color.argb(248, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
         mSetupOverlay.setClickable(true);
-        mSetupOverlay.setFocusable(true);
+        mSetupOverlay.setFocusable(false);
+        mSetupOverlay.setTag(TAG_NO_PAD_FOCUS, Boolean.TRUE);
+        mSetupOverlay.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         mSetupOverlay.setVisibility(View.GONE);
 
         LinearLayout shell = new LinearLayout(this);
@@ -1107,8 +1405,12 @@ public class LauncherActivity extends Activity {
                         ? "Toca un mosaico para explorar · Toca de nuevo para abrir"
                         : "Tap a tile to preview · Tap again to open");
             } else {
+                String subHint = (mActiveTab == TAB_SETTINGS || mActiveTab == TAB_INFO || mActiveTab == TAB_FILES)
+                        ? ("  ·  [L2/R2] " + (es ? "Submenú" : "Section"))
+                        : "";
                 mBottomPromptTv.setText("[" + prompts.lb + "/" + prompts.rb + "] "
                         + (es ? "Pestañas" : "Tabs")
+                        + subHint
                         + "  ·  [" + prompts.accept + "] "
                         + (es ? "Seleccionar" : "Select")
                         + "  ·  [" + prompts.back + "] "
@@ -1525,6 +1827,10 @@ public class LauncherActivity extends Activity {
             }
         }
         applyLauncherFont(mSetupOverlay);
+        applyGamepadFocusTree(mSetupOverlay);
+        if (mLastInputFromGamepad || !listConnectedControllers().isEmpty()) {
+            mSetupOverlay.post(() -> focusFirstIn(mSetupOverlay));
+        }
     }
 
     private void handleSetupPrimaryAction() {
@@ -1601,7 +1907,9 @@ public class LauncherActivity extends Activity {
         mQuickNewOverlay = new FrameLayout(this);
         mQuickNewOverlay.setBackgroundColor(Color.argb(232, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
         mQuickNewOverlay.setClickable(true);
-        mQuickNewOverlay.setFocusable(true);
+        mQuickNewOverlay.setFocusable(false);
+        mQuickNewOverlay.setTag(TAG_NO_PAD_FOCUS, Boolean.TRUE);
+        mQuickNewOverlay.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         mQuickNewOverlay.setVisibility(View.GONE);
 
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -1704,7 +2012,9 @@ public class LauncherActivity extends Activity {
         mQuickInfoOverlay = new FrameLayout(this);
         mQuickInfoOverlay.setBackgroundColor(Color.argb(232, Color.red(mTheme.bg), Color.green(mTheme.bg), Color.blue(mTheme.bg)));
         mQuickInfoOverlay.setClickable(true);
-        mQuickInfoOverlay.setFocusable(true);
+        mQuickInfoOverlay.setFocusable(false);
+        mQuickInfoOverlay.setTag(TAG_NO_PAD_FOCUS, Boolean.TRUE);
+        mQuickInfoOverlay.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         mQuickInfoOverlay.setVisibility(View.GONE);
 
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -1894,8 +2204,8 @@ public class LauncherActivity extends Activity {
         // Right 2: Voluntary Donations & Credits
         LinearLayout cDon = makeQuickCard(
                 es ? "Apoyo Voluntario y Cr\u00E9ditos" : "Voluntary Support & Credits",
-                es ? "Cr\u00E9ditos al proyecto original dod3-recomp (soyjxck), Yougplat y librer\u00EDas open-source. Donaciones 100% voluntarias:"
-                   : "Credits to the original dod3-recomp project (soyjxck), Yougplat & open-source libraries. 100% voluntary tip links:");
+                es ? "Cr\u00E9ditos a Yougplat y librer\u00EDas open-source integradas. Donaciones 100% voluntarias:"
+                   : "Credits to Yougplat & integrated open-source libraries. 100% voluntary tip links:");
         LinearLayout dRow = new LinearLayout(this);
         dRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams dGap = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -1910,6 +2220,10 @@ public class LauncherActivity extends Activity {
         cols.addView(rightCol, rcLp);
         mQuickInfoBody.addView(cols);
         applyLauncherFont(mQuickInfoOverlay);
+        applyGamepadFocusTree(mQuickInfoOverlay);
+        if (mLastInputFromGamepad || !listConnectedControllers().isEmpty()) {
+            mQuickInfoOverlay.post(() -> focusFirstIn(mQuickInfoOverlay));
+        }
     }
 
     private void populateQuickNewVersionOverlay() {
@@ -2040,7 +2354,13 @@ public class LauncherActivity extends Activity {
         cols.addView(leftCol, lcLp);
         cols.addView(rightCol, rcLp);
         mQuickNewBody.addView(cols);
+        populateGraphicsCheckerCard(mQuickNewBody, SocProfileDb.resolve(this, mBaseDir), true,
+                this::populateQuickNewVersionOverlay);
         applyLauncherFont(mQuickNewOverlay);
+        applyGamepadFocusTree(mQuickNewOverlay);
+        if (mLastInputFromGamepad || !listConnectedControllers().isEmpty()) {
+            mQuickNewOverlay.post(() -> focusFirstIn(mQuickNewOverlay));
+        }
     }
 
     private LinearLayout makeQuickCard(String title, String desc) {
@@ -2211,8 +2531,15 @@ public class LauncherActivity extends Activity {
         }
         mCurrentSceneView = scene;
         applyLauncherFont(scene);
+        if (idx != TAB_PLAY) {
+            applyGamepadFocusTree(scene);
+        }
         mStageContainer.addView(scene, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        if (idx != TAB_PLAY && (mLastInputFromGamepad || !listConnectedControllers().isEmpty())) {
+            scene.post(() -> focusFirstIn(scene));
+        }
 
         if (withFeedback && changed) {
             int dir = (idx >= prev) ? 1 : -1;
@@ -2632,7 +2959,8 @@ public class LauncherActivity extends Activity {
             es ? "Métricas" : "Metrics",
             es ? "Sistema" : "System",
             es ? "Trucos" : "Cheats",
-            es ? "Drivers GPU" : "GPU Drivers"
+            es ? "Drivers GPU" : "GPU Drivers",
+            es ? "Info Dispositivo" : "Device Info"
         };
         if (mSettingsCategory < 0 || mSettingsCategory >= catNames.length) mSettingsCategory = 0;
 
@@ -2717,8 +3045,10 @@ public class LauncherActivity extends Activity {
             case 3: buildSystemAndThemeCategory(); break;
             case 4: buildCheatsTab(); break;
             case 5: buildDriversTab(); break;
+            case 6: buildDeviceAndCheckerCategory(); break;
         }
         applyLauncherFont(mContentContainer);
+        applyGamepadFocusTree(mContentContainer);
     }
 
     private void refreshSettingsDetailPane(boolean preserveScroll) {
@@ -3152,7 +3482,8 @@ public class LauncherActivity extends Activity {
             es ? "Actualizaciones" : "Updates",
             es ? "Arquitectura" : "Architecture",
             es ? "Cr\u00E9ditos" : "Credits",
-            es ? "Legal y Licencia" : "Legal & License"
+            es ? "Legal y Licencia" : "Legal & License",
+            es ? "Glosario" : "Glossary"
         };
         if (mInfoCategory < 0 || mInfoCategory >= catNames.length) mInfoCategory = 0;
 
@@ -3236,8 +3567,10 @@ public class LauncherActivity extends Activity {
             case 3: buildInfoArchitectureCategory(); break;
             case 4: buildInfoCreditsCategory(); break;
             case 5: buildInfoLegalCategory(); break;
+            case 6: buildInfoGlossaryCategory(); break;
         }
         applyLauncherFont(mContentContainer);
+        applyGamepadFocusTree(mContentContainer);
     }
 
     // ==================== QUICK GRAPHICS PRESETS ====================
@@ -3265,8 +3598,26 @@ public class LauncherActivity extends Activity {
         boolean lowRam     = mIni.getBool("DOD3_LOW_RAM", false);
         String fsr         = mIni.get("RSX_FSR", "").toLowerCase();
         String texQuality  = mIni.get("DOD3_TEX_QUALITY", "").toLowerCase();
+        boolean dynRes     = mIni.getBool("RSX_DYN_RES", false);
+        String dynMin      = mIni.get("RSX_DYN_RES_MIN", "0.6");
+        String shaderWait  = mIni.get("DOD3_SHADER_WAIT", "");
+
+        SocProfileDb.Profile sp = SocProfileDb.resolve(this, mBaseDir);
+        if (dynRes
+                && normalizeScale(sp.scale).equals(scale)
+                && sp.dynMin.equals(dynMin)
+                && sp.fps.equalsIgnoreCase(fps)
+                && sp.fsr.equals(fsr)
+                && shaderWait.isEmpty()
+                && sp.aniso.equals(aniso)
+                && sp.shadows.equals(shadows)
+                && sp.texQuality.equals(texQuality)
+                && sp.lowRam == lowRam) {
+            return "recommended";
+        }
 
         for (GfxPreset p : GFX_PRESETS) {
+            if ("recommended".equals(p.id)) continue;
             if (p.scale.equals(scale)
                     && p.fps.equalsIgnoreCase(fps)
                     && p.vsync.equals(vsync)
@@ -3315,6 +3666,50 @@ public class LauncherActivity extends Activity {
         return false;
     }
 
+    private void applySocAutoConfig(SocProfileDb.Profile sp) {
+        if (sp == null) return;
+        GfxPreset target = null;
+        for (GfxPreset p : GFX_PRESETS) {
+            if (p.id.equals(sp.basePresetId)) { target = p; break; }
+        }
+        if (target != null) {
+            mIni.setInMemory("DOD3_DRAW_DISTANCE", target.drawDist);
+            mIni.setInMemory("DOD3_TREE_LOD", target.treeLod);
+            mIni.setInMemory("DOD3_PARTICLES", target.particles);
+            mIni.setInMemory("DOD3_POSTFX", target.postfx ? "" : "0");
+            mIni.setInMemory("DOD3_POSTFX_QUALITY", (target.postfx && sp.tier >= 2) ? "high" : "");
+            mIni.setInMemory("DOD3_DOF", target.dof ? "" : "0");
+            mIni.setInMemory("DOD3_MOTION_BLUR", target.motionBlur ? "" : "0");
+            mIni.setInMemory("DOD3_DISTORTION", target.distortion ? "" : "0");
+            mIni.setInMemory("DOD3_LOW_QUALITY", target.lowQuality ? "1" : "");
+            mIni.setInMemory("RSX_VSYNC", target.vsync);
+            mIni.setInMemory("RSX_AA", target.aa);
+        }
+        mIni.setInMemory("RSX_SCALE", sp.scale);
+        mIni.setInMemory("RSX_DYN_RES", "1");
+        mIni.setInMemory("RSX_DYN_RES_MIN", sp.dynMin);
+        mIni.setInMemory("DOD3_FPS", sp.fps);
+        mIni.setInMemory("RSX_FSR", sp.fsr);
+        mIni.setInMemory("RSX_FSR_SHARP", sp.fsrSharp);
+        mIni.setInMemory("DOD3_SHADER_WAIT", "");
+        mIni.setInMemory("RSX_ASYNC_SHADERS", "");
+        mIni.setInMemory("RSX_ANISO", sp.aniso);
+        mIni.setInMemory("DOD3_SHADOWS", sp.shadows);
+        mIni.setInMemory("DOD3_TEX_QUALITY", sp.texQuality);
+        mIni.setInMemory("DOD3_LOW_RAM", sp.lowRam ? "1" : "");
+        mIni.setInMemory("DOD3_SCREEN_BLOOD", sp.lowRam ? "0" : "");
+        mIni.setInMemory("RSX_SKIP_OCCLUSION", "1");
+        mIni.save();
+
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+        refreshSettingsDetailPane(true);
+        boolean es = isSpanishUi();
+        String label = (sp.name != null && !sp.name.isEmpty()) ? sp.name : sp.hw.socModel;
+        Toast.makeText(this,
+                (es ? "Auto-configurado para " : "Auto-configured for ") + label,
+                Toast.LENGTH_SHORT).show();
+    }
+
     private String presetLabel(String id) {
         for (GfxPreset p : GFX_PRESETS) {
             if (p.id.equals(id)) return getString(p.labelRes);
@@ -3323,6 +3718,11 @@ public class LauncherActivity extends Activity {
     }
 
     private String presetDescription(String id) {
+        if ("recommended".equals(id)) {
+            SocProfileDb.Profile sp = SocProfileDb.resolve(this, mBaseDir);
+            String title = (sp.name != null && !sp.name.isEmpty()) ? sp.name : sp.hw.gpuName;
+            return title + " \u2014 " + (isSpanishUi() ? sp.summaryEs : sp.summaryEn);
+        }
         for (GfxPreset p : GFX_PRESETS) {
             if (p.id.equals(id)) return getString(p.descRes);
         }
@@ -3330,6 +3730,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void applyGraphicsPreset(String id, boolean fromHome) {
+        if ("recommended".equals(id)) {
+            applySocAutoConfig(SocProfileDb.resolve(this, mBaseDir));
+            return;
+        }
         if ("custom".equals(id)) {
             UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
             if (fromHome) {
@@ -3455,6 +3859,7 @@ public class LauncherActivity extends Activity {
     // ==================== AJUSTES CATEGORIES & MANDO LEFT ====================
     private void buildGraphicsCoreCategory() {
         addSectionHeader(getString(R.string.gfx_sec_title), getString(R.string.gfx_sec_sub));
+        addGlossaryShortcutRow(GraphicsGlossary.CAT_GRAPHICS);
         addGraphicsPresetCard(false);
 
         addChoiceRow(getString(R.string.gfx_res_title), getString(R.string.gfx_res_desc),
@@ -3490,8 +3895,8 @@ public class LauncherActivity extends Activity {
                 val -> { mIni.set("RSX_AA", val); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_fsr_title), getString(R.string.gfx_fsr_desc),
-                new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas) },
-                new String[] { "", "1", "2" },
+                new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas), "SGSR2" },
+                new String[] { "", "1", "2", "3" },
                 mIni.get("RSX_FSR", "").toLowerCase(),
                 val -> { mIni.set("RSX_FSR", val); refreshPresetBanner(); });
 
@@ -3500,6 +3905,43 @@ public class LauncherActivity extends Activity {
                 new String[] { "0.3", "0.5", "0.7", "0.9" },
                 mIni.get("RSX_FSR_SHARP", "0.7"),
                 val -> mIni.set("RSX_FSR_SHARP", val));
+
+        boolean es = isSpanishUi();
+        addSwitchRow(
+                es ? "Resolución Dinámica" : "Dynamic Resolution",
+                es ? "Baja o sube la escala interna automáticamente si cae el frametime."
+                   : "Automatically adjusts internal scale when frametime misses the FPS target.",
+                mIni.getBool("RSX_DYN_RES", false),
+                on -> mIni.set("RSX_DYN_RES", on ? "1" : ""));
+
+        addChoiceRow(
+                es ? "Escala Mínima Dinámica" : "Dynamic Resolution Floor",
+                es ? "Límite inferior al que puede bajar la resolución dinámica."
+                   : "Minimum internal resolution scale allowed for dynamic scaling.",
+                new String[] { "50%", "60%", "75%" },
+                new String[] { "0.5", "0.6", "0.75" },
+                mIni.get("RSX_DYN_RES_MIN", "0.6"),
+                val -> mIni.set("RSX_DYN_RES_MIN", val));
+
+        addChoiceRow(
+                es ? "Espera de Shaders Vulkan" : "Vulkan Shader Wait",
+                es ? "Async evita stutter al compilar; Opacos evita mallas negras breves."
+                   : "Async prevents compile stutter; Opaque waits briefly for opaque draws.",
+                new String[] {
+                    es ? "Async (Sin stutter)" : "Async (No stutter)",
+                    es ? "Esperar Opacos" : "Wait Opaque",
+                    es ? "Sincrónico" : "Sync All"
+                },
+                new String[] { "", "1", "2" },
+                mIni.get("DOD3_SHADER_WAIT", ""),
+                val -> mIni.set("DOD3_SHADER_WAIT", val));
+
+        addSwitchRow(
+                es ? "Modo Final D (Baja Latencia)" : "Final D Mode (Low Latency)",
+                es ? "Cola de audio ~10 ms, present pacing, OneFrameThreadLag=0 y pausa escala dinámica."
+                   : "~10 ms audio queue, present pacing, OneFrameThreadLag=0, and pauses dynamic scaling.",
+                mIni.getBool("DOD3_FINAL_D_MODE", false),
+                on -> mIni.set("DOD3_FINAL_D_MODE", on ? "1" : ""));
 
         addChoiceRow(getString(R.string.gfx_af_title), getString(R.string.gfx_af_desc),
                 new String[] { "1x", "2x", "4x", "8x", "16x" },
@@ -3530,6 +3972,7 @@ public class LauncherActivity extends Activity {
         boolean es = isSpanishUi();
         addSectionHeader(es ? "Escena, Efectos y RAM" : "Scene, Effects & RAM",
                 es ? "Ajusta cámara, distancia de dibujado, efectos y límites de memoria." : "Tune camera FOV, draw distance, FX, and memory limits.");
+        addGlossaryShortcutRow(GraphicsGlossary.CAT_SCENE);
 
         addChoiceRow(getString(R.string.gfx_fov_title), getString(R.string.gfx_fov_desc),
                 new String[] { getString(R.string.opt_original), "+5°", "+10°", "+15°", "+20°", "+25°", "+30°" },
@@ -3859,6 +4302,7 @@ public class LauncherActivity extends Activity {
                 list.addView(row, rLp);
             }
             applyLauncherFont(list);
+            applyGamepadFocusTree(list);
         };
         rebuildRows[0].run();
 
@@ -3887,6 +4331,7 @@ public class LauncherActivity extends Activity {
             dlg.dismiss();
         });
         applyLauncherFont(box);
+        wireDialogGamepadFocus(dlg);
         dlg.show();
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -4412,8 +4857,91 @@ public class LauncherActivity extends Activity {
             return;
         }
 
+        final boolean es = isSpanishUi();
+        LinearLayout bar = makeRowCard();
+        bar.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sumTv = new TextView(this);
+        sumTv.setText(s.activeModsCount + " / " + s.mods.size() + (es ? " activos" : " active"));
+        sumTv.setTextColor(s.activeModsCount > 0 ? COL_OK : COL_MUTED);
+        sumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sumTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        topRow.addView(sumTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnEnableAll = makeActionButton(es ? "Activar todos" : "Enable All");
+        btnEnableAll.setPadding(dp(10), dp(5), dp(10), dp(5));
+        ((LinearLayout.LayoutParams) btnEnableAll.getLayoutParams()).rightMargin = dp(6);
+        btnEnableAll.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_ON);
+            for (ModEntry m : s.mods) setModEnabled(m.file, true);
+            syncSpanishMenuLanguage();
+            refreshStatusChips();
+            selectTabInternal(TAB_FILES, false);
+        });
+        topRow.addView(btnEnableAll);
+
+        TextView btnDisableAll = makeActionButton(es ? "Desactivar todos" : "Disable All");
+        btnDisableAll.setPadding(dp(10), dp(5), dp(10), dp(5));
+        btnDisableAll.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.TOGGLE_OFF);
+            for (ModEntry m : s.mods) setModEnabled(m.file, false);
+            syncSpanishMenuLanguage();
+            refreshStatusChips();
+            selectTabInternal(TAB_FILES, false);
+        });
+        topRow.addView(btnDisableAll);
+        bar.addView(topRow);
+
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams frlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        frlp.topMargin = dp(8);
+        String[] fLbls = {
+            es ? "Todos" : "All",
+            es ? "Activos" : "Active",
+            es ? "Inactivos" : "Inactive",
+            es ? "Español" : "Spanish"
+        };
+        for (int i = 0; i < fLbls.length; i++) {
+            final int fi = i;
+            TextView fp = new TextView(this);
+            configureTogglePill(fp, fLbls[i], mModFilter == fi);
+            fp.setPadding(dp(10), dp(5), dp(10), dp(5));
+            LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            flp.rightMargin = dp(6);
+            fp.setOnClickListener(v -> {
+                if (mModFilter != fi) {
+                    mModFilter = fi;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_FILES, false);
+                }
+            });
+            filterRow.addView(fp, flp);
+        }
+        bar.addView(filterRow, frlp);
+        mContentContainer.addView(bar);
+
+        int shownMods = 0;
         for (ModEntry m : s.mods) {
+            if (mModFilter == 1 && !m.enabled) continue;
+            if (mModFilter == 2 && m.enabled) continue;
+            if (mModFilter == 3 && !m.isSpanish) continue;
             mContentContainer.addView(makeModCard(m));
+            shownMods++;
+        }
+        if (shownMods == 0) {
+            LinearLayout empty = makeRowCard();
+            TextView tv = new TextView(this);
+            tv.setText(es ? "Ningún mod coincide con el filtro." : "No mods match the current filter.");
+            tv.setTextColor(COL_MUTED);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            empty.addView(tv);
+            mContentContainer.addView(empty);
         }
     }
 
@@ -4422,8 +4950,32 @@ public class LauncherActivity extends Activity {
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
 
+        final boolean es = isSpanishUi();
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout tagRow = new LinearLayout(this);
+        tagRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        trlp.bottomMargin = dp(4);
+
+        TextView kindTag = makeSharpTag(m.isSpanish ? (es ? "ESPAÑOL" : "SPANISH") : "MOD", m.isSpanish);
+        kindTag.setPadding(dp(6), dp(2), dp(6), dp(2));
+        kindTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        LinearLayout.LayoutParams ktlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ktlp.rightMargin = dp(5);
+        tagRow.addView(kindTag, ktlp);
+
+        final TextView stateTag = makeSharpTag(
+                m.enabled ? (es ? "ACTIVO" : "ACTIVE") : (es ? "INACTIVO" : "INACTIVE"),
+                false);
+        stateTag.setPadding(dp(6), dp(2), dp(6), dp(2));
+        stateTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        stateTag.setTextColor(m.enabled ? COL_OK : COL_MUTED);
+        tagRow.addView(stateTag);
+        left.addView(tagRow, trlp);
 
         TextView tv = new TextView(this);
         tv.setText(m.label);
@@ -4464,6 +5016,8 @@ public class LauncherActivity extends Activity {
             setModEnabled(m.file, false);
             stylePill(bOff, true);
             stylePill(bOn, false);
+            stateTag.setText(es ? "INACTIVO" : "INACTIVE");
+            stateTag.setTextColor(COL_MUTED);
             refreshStatusChips();
         });
         bOn.setOnClickListener(v -> {
@@ -4472,6 +5026,8 @@ public class LauncherActivity extends Activity {
             setModEnabled(m.file, true);
             stylePill(bOff, false);
             stylePill(bOn, true);
+            stateTag.setText(es ? "ACTIVO" : "ACTIVE");
+            stateTag.setTextColor(COL_OK);
             refreshStatusChips();
         });
         actions.addView(bOff, pOffLp);
@@ -4495,7 +5051,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void confirmDeleteMod(final ModEntry m) {
-        new AlertDialog.Builder(this)
+        AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle(R.string.mods_del_title)
                 .setMessage(getString(R.string.mods_del_msg, m.file.getName()))
                 .setPositiveButton(R.string.btn_delete, (d, w) -> {
@@ -4512,7 +5068,532 @@ public class LauncherActivity extends Activity {
                     }
                 })
                 .setNegativeButton(R.string.btn_cancel, null)
-                .show();
+                .create();
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+    }
+
+    private String dlcCategoryBadge(String contentId, boolean es) {
+        String u = contentId != null ? contentId.toUpperCase(Locale.ROOT) : "";
+        if (u.contains("JAPANESEVOICE")) return es ? "VOZ" : "VOICE";
+        if (u.contains("SCENARIO")) return es ? "HISTORIA" : "STORY";
+        if (u.contains("SONG")) return es ? "MÚSICA" : "BGM";
+        if (u.contains("WEAPONCLOTHE")) return es ? "TRAJE" : "GARB";
+        return "DLC";
+    }
+
+    private boolean toggleDlcEnabled(DlcEntry d) {
+        if (d == null || d.file == null || !d.file.exists()) return false;
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.saves_import_running), Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        String name = d.file.getName();
+        File target;
+        boolean nextEnabled;
+        if (d.enabled) {
+            target = new File(d.file.getParentFile(), name + ".disabled");
+            nextEnabled = false;
+        } else {
+            String stripped = name.toLowerCase(Locale.ROOT).endsWith(".disabled")
+                    ? name.substring(0, name.length() - ".disabled".length())
+                    : name;
+            target = new File(d.file.getParentFile(), stripped);
+            nextEnabled = true;
+        }
+        if (target.exists() && !target.equals(d.file)) {
+            target.delete();
+        }
+        if (d.file.renameTo(target)) {
+            d.file = target;
+            d.enabled = nextEnabled;
+            refreshStatusChips();
+            return true;
+        }
+        return false;
+    }
+
+    private LinearLayout makeDlcGridTile(final DlcEntry d, final Runnable onRefreshGrid) {
+        final boolean es = isSpanishUi();
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(dp(10), dp(9), dp(10), dp(9));
+        tile.setBackground(ConsoleTheme.sharpRect(
+                d.enabled ? 0xCC161620 : 0x80101016,
+                d.enabled ? mTheme.borderStrong : COL_BORDER,
+                dp(1), 0));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        String badge = dlcCategoryBadge(d.id, es);
+        TextView catTag = makeSharpTag(badge, "VOZ".equals(badge) || "VOICE".equals(badge));
+        catTag.setPadding(dp(6), dp(2), dp(6), dp(2));
+        catTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        top.addView(catTag);
+
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView stateTag = new TextView(this);
+        stateTag.setText(d.enabled ? (es ? "ACTIVO" : "ACTIVE") : (es ? "INACTIVO" : "DISABLED"));
+        stateTag.setTextColor(d.enabled ? COL_OK : COL_MUTED);
+        stateTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        stateTag.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        top.addView(stateTag);
+        tile.addView(top);
+
+        TextView t = new TextView(this);
+        t.setText(d.name);
+        t.setTextColor(d.enabled ? COL_TEXT : COL_MUTED);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        t.setMaxLines(2);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(0, dp(6), 0, dp(2));
+        tile.addView(t);
+
+        String cleanName = d.file.getName();
+        if (cleanName.toLowerCase(Locale.ROOT).endsWith(".disabled")) {
+            cleanName = cleanName.substring(0, cleanName.length() - ".disabled".length());
+        }
+        TextView sub = new TextView(this);
+        sub.setText((d.id != null && !d.id.isEmpty() ? d.id + " · " : "") + formatBytes(d.file.length()));
+        sub.setTextColor(COL_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        tile.addView(sub);
+
+        TextView fnTv = new TextView(this);
+        fnTv.setText(cleanName);
+        fnTv.setTextColor(COL_MUTED);
+        fnTv.setAlpha(0.75f);
+        fnTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        fnTv.setSingleLine(true);
+        fnTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        fnTv.setPadding(0, dp(1), 0, dp(8));
+        tile.addView(fnTv);
+
+        LinearLayout acts = new LinearLayout(this);
+        acts.setOrientation(LinearLayout.HORIZONTAL);
+        acts.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView bToggle = d.enabled
+                ? makeActionButton(es ? "Desactivar" : "Disable")
+                : makeAccentButton(es ? "Activar" : "Enable");
+        bToggle.setPadding(dp(10), dp(5), dp(10), dp(5));
+        bToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        bToggle.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            if (toggleDlcEnabled(d) && onRefreshGrid != null) {
+                onRefreshGrid.run();
+            }
+        });
+        acts.addView(bToggle);
+
+        acts.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView bDel = new TextView(this);
+        bDel.setText(R.string.btn_delete);
+        bDel.setTextColor(Color.rgb(255, 138, 128));
+        bDel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        bDel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        bDel.setPadding(dp(8), dp(5), dp(8), dp(5));
+        bDel.setBackground(makeRounded(Color.argb(120, 75, 25, 30), dp(6), Color.argb(110, 229, 57, 65)));
+        bDel.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+            confirmDeleteDlc(d);
+        });
+        acts.addView(bDel);
+        tile.addView(acts);
+        return tile;
+    }
+
+    private LinearLayout makeDlcCard(final DlcEntry d) {
+        final boolean es = isSpanishUi();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(7), dp(8), dp(7));
+        row.setBackground(ConsoleTheme.sharpRect(0xAA161620, COL_BORDER, dp(1), 0));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.bottomMargin = dp(5);
+        row.setLayoutParams(rlp);
+
+        TextView catTag = makeSharpTag(dlcCategoryBadge(d.id, es), "VOZ".equals(dlcCategoryBadge(d.id, es)) || "VOICE".equals(dlcCategoryBadge(d.id, es)));
+        catTag.setPadding(dp(6), dp(3), dp(6), dp(3));
+        catTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ctlp.rightMargin = dp(8);
+        row.addView(catTag, ctlp);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(d.name);
+        t.setTextColor(COL_TEXT);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        col.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText((d.id != null && !d.id.isEmpty() ? d.id + "  ·  " : "")
+                + formatBytes(d.file.length()) + "  ·  " + d.file.getName());
+        sub.setTextColor(COL_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        col.addView(sub);
+
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        clp.rightMargin = dp(8);
+        row.addView(col, clp);
+
+        TextView bDel = new TextView(this);
+        bDel.setText(R.string.btn_delete);
+        bDel.setTextColor(Color.rgb(255, 138, 128));
+        bDel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        bDel.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        bDel.setPadding(dp(9), dp(5), dp(9), dp(5));
+        bDel.setBackground(makeRounded(Color.argb(120, 75, 25, 30), dp(6), Color.argb(110, 229, 57, 65)));
+        bDel.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+            confirmDeleteDlc(d);
+        });
+        row.addView(bDel);
+        return row;
+    }
+
+    private void confirmDeleteDlc(final DlcEntry d) {
+        final boolean es = isSpanishUi();
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle(es ? "Eliminar DLC" : "Delete DLC")
+                .setMessage(es
+                        ? "¿Eliminar " + d.name + " (" + d.file.getName() + ")?"
+                        : "Delete " + d.name + " (" + d.file.getName() + ")?")
+                .setPositiveButton(R.string.btn_delete, (di, w) -> {
+                    if (d.file.delete()) {
+                        refreshStatusChips();
+                        mFilesSubTab = 0;
+                        selectTabInternal(TAB_FILES, false);
+                        Toast.makeText(this, es ? "DLC eliminado" : "DLC deleted", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, es ? "No se pudo eliminar" : "Failed to delete", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.btn_cancel, null)
+                .create();
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+    }
+
+    private static class VerifyRow {
+        final int state; // 0=ok, 1=warn, 2=err
+        final String title;
+        final String detail;
+        VerifyRow(int state, String title, String detail) {
+            this.state = state; this.title = title; this.detail = detail;
+        }
+    }
+
+    private void runQuickFileVerifyDialog() {
+        final boolean es = isSpanishUi();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "VERIFICADOR DE ARCHIVOS" : "QUICK FILE VERIFIER",
+                "/sdcard/Drakengard3/"));
+
+        final TextView banner = new TextView(this);
+        banner.setText(es ? "Comprobando cabeceras ISO, PKG, ELF, DLCs y mods..." : "Checking ISO, PKG, ELF, DLC and mod headers...");
+        banner.setTextColor(COL_TEXT);
+        banner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        banner.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        banner.setPadding(dp(14), dp(9), dp(14), dp(9));
+        banner.setBackgroundColor(mTheme.rowBg);
+        box.addView(banner);
+
+        final ProgressBar prog = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        prog.setIndeterminate(true);
+        box.addView(prog, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4)));
+
+        ScrollView sv = new ScrollView(this);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(14), dp(10), dp(14), dp(10));
+        sv.addView(listBox, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        int listH = Math.max(dp(160), Math.min(dp(340),
+                Math.round(getResources().getDisplayMetrics().heightPixels * 0.48f)));
+        box.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, listH));
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END);
+        btns.setPadding(dp(14), dp(9), dp(14), dp(9));
+        btns.setBackgroundColor(mTheme.panel);
+        TextView btnClose = makeAccentButton(getString(R.string.btn_close));
+        btns.addView(btnClose);
+        box.addView(btns);
+
+        final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dlg.dismiss();
+        });
+        applyLauncherFont(box);
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            dlg.getWindow().setLayout(Math.min(dp(580), (int) (dm.widthPixels * 0.90f)),
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+
+        mBgExec.execute(() -> {
+            final List<VerifyRow> rows = new ArrayList<>();
+            int okCnt = 0, warnCnt = 0, errCnt = 0;
+            ArchiveScan s = scanArchives();
+            mCachedScan = s;
+
+            // 1. ISO check
+            if (s.isoFile == null) {
+                if (s.hasLegacyUnpacked) {
+                    rows.add(new VerifyRow(0, es ? "Juego Base (extraído)" : "Base Game (unpacked)",
+                            es ? "Carpeta extraída detectada." : "Unpacked folder detected."));
+                    okCnt++;
+                } else {
+                    rows.add(new VerifyRow(2, es ? "ISO Base (BLUS31197)" : "Base ISO (BLUS31197)",
+                            es ? "No encontrada en /sdcard/Drakengard3/" : "Not found in /sdcard/Drakengard3/"));
+                    errCnt++;
+                }
+            } else {
+                long sz = s.isoFile.length();
+                boolean pvdOk = false;
+                boolean ps3Hdr = false;
+                boolean hasBlusId = false;
+                String detectedId = "";
+                try (RandomAccessFile raf = new RandomAccessFile(s.isoFile, "r")) {
+                    if (sz > 0x8050L) {
+                        byte[] pvd = new byte[0x50];
+                        raf.seek(0x8000L);
+                        if (raf.read(pvd) == pvd.length) {
+                            pvdOk = (pvd[1] == 'C' && pvd[2] == 'D' && pvd[3] == '0' && pvd[4] == '0' && pvd[5] == '1');
+                        }
+                    }
+                    if (sz > 0x840L) {
+                        byte[] ps3 = new byte[0x40];
+                        raf.seek(0x800L);
+                        if (raf.read(ps3) == ps3.length) {
+                            String txt = new String(ps3, StandardCharsets.US_ASCII);
+                            ps3Hdr = txt.contains("PlayStation3");
+                            hasBlusId = txt.contains("BLUS-31197") || txt.contains("BLUS31197");
+                            String upperTxt = txt.toUpperCase(Locale.ROOT);
+                            for (String prefix : new String[]{"BLUS", "BLES", "BLJM", "BCUS", "BCES", "NPUB", "NPEB"}) {
+                                int idx = upperTxt.indexOf(prefix);
+                                if (idx >= 0) {
+                                    int end = Math.min(upperTxt.length(), idx + 10);
+                                    detectedId = upperTxt.substring(idx, end).replaceAll("[^A-Z0-9-]", "");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+                if (!pvdOk) {
+                    rows.add(new VerifyRow(2, s.isoFile.getName(),
+                            es ? "Cabecera ISO-9660 (CD001) inv\u00E1lida o archivo corrupto." : "Invalid ISO-9660 (CD001) header or corrupted file."));
+                    errCnt++;
+                } else if (sz < 10L * 1024L * 1024L * 1024L) {
+                    rows.add(new VerifyRow(1, s.isoFile.getName(),
+                            (es ? "ISO v\u00E1lida pero no original / incompleta (< 10 GB, " : "Valid ISO header but non-original / truncated (< 10 GB, ")
+                                    + formatBytes(sz) + (es ? "). La copia original BLUS31197 (US) es m\u00E1s compatible." : "). Original BLUS31197 (US) dump is more compatible.")));
+                    warnCnt++;
+                } else if (ps3Hdr && hasBlusId) {
+                    rows.add(new VerifyRow(0, s.isoFile.getName(),
+                            (es ? "Original (BLUS31197 US) · ISO-9660 · PlayStation3 · " : "Original (BLUS31197 US) · ISO-9660 · PlayStation3 · ")
+                                    + formatBytes(sz)));
+                    okCnt++;
+                } else {
+                    String idHint = detectedId.isEmpty() ? "" : (" [" + detectedId + "]");
+                    rows.add(new VerifyRow(1, s.isoFile.getName(),
+                            (es ? ("No original / modificada" + idHint + " · " + formatBytes(sz)
+                                    + ". Se recomienda la copia original BLUS31197 (US), es m\u00E1s compatible.")
+                                : ("Non-original / modified" + idHint + " · " + formatBytes(sz)
+                                    + ". Original BLUS31197 (US) dump is recommended for best compatibility."))));
+                    warnCnt++;
+                }
+            }
+
+            // 2. Update 1.01 PKG
+            if (s.updatePkg != null) {
+                PkgMeta pm = readPkgMeta(s.updatePkg);
+                long sz = s.updatePkg.length();
+                if (!pm.valid || sz < 5L * 1024L * 1024L) {
+                    rows.add(new VerifyRow(2, s.updatePkg.getName(),
+                            es ? "PKG inv\u00E1lido o incompleto (" + formatBytes(sz) + ")." : "Invalid or incomplete PKG (" + formatBytes(sz) + ")."));
+                    errCnt++;
+                } else if (pm.debug || !pm.contentId.toUpperCase(Locale.ROOT).contains("BLUS31197")) {
+                    rows.add(new VerifyRow(1, s.updatePkg.getName(),
+                            (es ? ("No original (debug o ID distinto: " + pm.contentId + "). El update original BLUS31197 es m\u00E1s compatible.")
+                                : ("Non-original (debug or non-BLUS31197 ID: " + pm.contentId + "). Original retail BLUS31197 update is more compatible."))));
+                    warnCnt++;
+                } else {
+                    rows.add(new VerifyRow(0, "Update 1.01 PKG",
+                            (es ? "Original · " : "Original · ") + pm.contentId + " · " + formatBytes(sz)));
+                    okCnt++;
+                }
+            } else if (s.hasCachedEboot) {
+                rows.add(new VerifyRow(0, "Update 1.01 PKG",
+                        es ? "No requerido (EBOOT_101.ELF ya está en caché)." : "Not required (EBOOT_101.ELF already cached)."));
+                okCnt++;
+            } else {
+                rows.add(new VerifyRow(2, "Update 1.01 PKG",
+                        es ? "Falta el paquete de actualización 1.01." : "Missing 1.01 update PKG."));
+                errCnt++;
+            }
+
+            // 3. Cached EBOOT_101.ELF
+            File eboot = new File(mBaseDir, "cache/EBOOT_101.ELF");
+            if (eboot.isFile()) {
+                boolean elfOk = false;
+                try (RandomAccessFile raf = new RandomAccessFile(eboot, "r")) {
+                    byte[] h = new byte[6];
+                    if (raf.read(h) == 6) {
+                        elfOk = (h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F' && h[4] == 2 && h[5] == 2);
+                    }
+                } catch (Exception ignored) {}
+                if (elfOk && eboot.length() >= 1024L * 1024L) {
+                    rows.add(new VerifyRow(0, "EBOOT_101.ELF", "ELF64 Big-Endian OK · " + formatBytes(eboot.length())));
+                    okCnt++;
+                } else {
+                    rows.add(new VerifyRow(2, "EBOOT_101.ELF",
+                            es ? "ELF corrupto o truncado; borra cache/EBOOT_101.ELF." : "Corrupt or truncated ELF; delete cache/EBOOT_101.ELF."));
+                    errCnt++;
+                }
+            } else if (s.updatePkg != null) {
+                rows.add(new VerifyRow(0, "EBOOT_101.ELF",
+                        es ? "Se extraerá del PKG en el primer inicio." : "Will be extracted from PKG on first launch."));
+                okCnt++;
+            } else {
+                rows.add(new VerifyRow(2, "EBOOT_101.ELF",
+                        es ? "No existe ni hay PKG 1.01 para extraerlo." : "Missing and no 1.01 PKG available."));
+                errCnt++;
+            }
+
+            // 4. DLCs check
+            Set<String> seenDlcIds = new HashSet<>();
+            int badDlcs = 0, dupDlcs = 0;
+            for (DlcEntry d : s.dlcs) {
+                PkgMeta pm = readPkgMeta(d.file);
+                if (!pm.valid || d.file.length() <= 0L) badDlcs++;
+                if (d.id != null && !d.id.isEmpty() && !seenDlcIds.add(d.id)) dupDlcs++;
+            }
+            if (badDlcs > 0) {
+                rows.add(new VerifyRow(2, "DLCs (" + s.dlcs.size() + ")",
+                        es ? (badDlcs + " DLC(s) con cabecera PKG inválida.") : (badDlcs + " DLC(s) with invalid PKG header.")));
+                errCnt++;
+            } else if (dupDlcs > 0) {
+                rows.add(new VerifyRow(1, "DLCs (" + s.dlcs.size() + ")",
+                        es ? (dupDlcs + " DLC(s) duplicados detectados.") : (dupDlcs + " duplicate DLC(s) detected.")));
+                warnCnt++;
+            } else {
+                rows.add(new VerifyRow(0, "DLCs (" + s.dlcs.size() + ")",
+                        s.dlcs.isEmpty() ? (es ? "Sin DLCs opcionales instalados." : "No optional DLCs installed.")
+                                         : (es ? "Todas las cabeceras PKG son válidas." : "All DLC PKG headers valid.")));
+                okCnt++;
+            }
+
+            // 5. Mods & misplaced check
+            int emptyMods = 0;
+            for (ModEntry m : s.mods) {
+                if (!m.file.isFile() || m.file.length() <= 0L) emptyMods++;
+            }
+            if (emptyMods > 0) {
+                rows.add(new VerifyRow(2, "Mods (" + s.mods.size() + ")",
+                        es ? (emptyMods + " archivo(s) de mod vacío o inaccesible.") : (emptyMods + " empty or unreadable mod file(s).")));
+                errCnt++;
+            } else if (!s.misplacedNotes.isEmpty()) {
+                rows.add(new VerifyRow(1, "Mods (" + s.mods.size() + ")",
+                        es ? (s.misplacedNotes.size() + " archivo(s) fuera de su carpeta.") : (s.misplacedNotes.size() + " misplaced file(s) detected.")));
+                warnCnt++;
+            } else {
+                rows.add(new VerifyRow(0, "Mods (" + s.mods.size() + ")",
+                        s.activeModsCount + "/" + s.mods.size() + (es ? " activos · sin errores." : " active · no errors.")));
+                okCnt++;
+            }
+
+            // 6. Free storage check
+            long freeBytes = mBaseDir.getUsableSpace();
+            if (freeBytes > 0L && freeBytes < 1500L * 1024L * 1024L) {
+                rows.add(new VerifyRow(1, es ? "Espacio libre" : "Free Storage",
+                        formatBytes(freeBytes) + (es ? " (se recomiendan ≥ 1.5 GB libres para cachés)." : " (≥ 1.5 GB recommended for caches).")));
+                warnCnt++;
+            } else {
+                rows.add(new VerifyRow(0, es ? "Espacio libre" : "Free Storage", formatBytes(freeBytes) + " OK"));
+                okCnt++;
+            }
+
+            final int fOk = okCnt, fWarn = warnCnt, fErr = errCnt;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !dlg.isShowing()) return;
+                prog.setVisibility(View.GONE);
+                if (fErr > 0) {
+                    banner.setText((es ? "✗ " : "✗ ") + fErr + (es ? " error(es), " : " error(s), ")
+                            + fWarn + (es ? " aviso(s), " : " warning(s), ") + fOk + " OK");
+                    banner.setTextColor(COL_ACCENT2);
+                } else if (fWarn > 0) {
+                    banner.setText("⚠ " + fWarn + (es ? " aviso(s) · " : " warning(s) · ") + fOk + " OK");
+                    banner.setTextColor(COL_WARN);
+                } else {
+                    banner.setText("✓ " + fOk + "/" + rows.size() + (es ? " comprobaciones OK — todo listo" : " checks OK — ready to play"));
+                    banner.setTextColor(COL_OK);
+                }
+                for (VerifyRow r : rows) {
+                    LinearLayout row = new LinearLayout(LauncherActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(5), 0, dp(5));
+
+                    TextView ic = new TextView(LauncherActivity.this);
+                    ic.setText(r.state == 0 ? "✓" : (r.state == 1 ? "⚠" : "✗"));
+                    ic.setTextColor(r.state == 0 ? COL_OK : (r.state == 1 ? COL_WARN : COL_ACCENT2));
+                    ic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    ic.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    row.addView(ic, new LinearLayout.LayoutParams(dp(22), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                    LinearLayout col = new LinearLayout(LauncherActivity.this);
+                    col.setOrientation(LinearLayout.VERTICAL);
+                    TextView tt = new TextView(LauncherActivity.this);
+                    tt.setText(r.title);
+                    tt.setTextColor(COL_TEXT);
+                    tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                    tt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    col.addView(tt);
+
+                    TextView dd = new TextView(LauncherActivity.this);
+                    dd.setText(r.detail);
+                    dd.setTextColor(COL_MUTED);
+                    dd.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    col.addView(dd);
+
+                    row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    listBox.addView(row);
+                    listBox.addView(ConsoleTheme.hairline(LauncherActivity.this, COL_BORDER),
+                            new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+                }
+                applyLauncherFont(listBox);
+                applyGamepadFocusTree(box);
+            });
+        });
     }
 
     // ==================== TAB 3: GAME FILES & DLCs ====================
@@ -4540,6 +5621,14 @@ public class LauncherActivity extends Activity {
         gs.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         gLeft.addView(gs);
         guideCard.addView(gLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView btnVerify = makeAccentButton(isSpanishUi() ? "Verificar archivos" : "Verify Files");
+        ((LinearLayout.LayoutParams) btnVerify.getLayoutParams()).rightMargin = dp(8);
+        btnVerify.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            runQuickFileVerifyDialog();
+        });
+        guideCard.addView(btnVerify);
+
         TextView btnGuide = makeActionButton(getString(R.string.files_btn_guide));
         btnGuide.setOnClickListener(v -> showSetupGuide(true));
         guideCard.addView(btnGuide);
@@ -4560,6 +5649,21 @@ public class LauncherActivity extends Activity {
             }
             mContentContainer.addView(warnCard);
         }
+
+        // 2-column balanced landscape layout (Left: Game + Logs + Dirs | Right: Saves + Trophies)
+        // Bottom full-width section: Official DLCs grid ("por cuadros") with live in-place filter & toggle
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        cols.setBaselineAligned(false);
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lColLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lColLp.rightMargin = dp(10);
+        LinearLayout.LayoutParams rColLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
 
         // 1. Required files section
         LinearLayout reqCard = makeRowCard();
@@ -4608,57 +5712,16 @@ public class LauncherActivity extends Activity {
                 s.hasCachedEboot ? ("EBOOT_101.ELF (" + formatBytes(new File(mBaseDir, "cache/EBOOT_101.ELF").length()) + ")")
                                  : getString(R.string.files_eboot_pending));
 
-        mContentContainer.addView(reqCard);
+        leftCol.addView(reqCard);
 
-        // 2. Optional Official DLCs section
-        LinearLayout dlcCard = makeRowCard();
-        LinearLayout dlcHdr = new LinearLayout(this);
-        dlcHdr.setOrientation(LinearLayout.HORIZONTAL);
-        dlcHdr.setGravity(Gravity.CENTER_VERTICAL);
-
-        LinearLayout dlcLeft = new LinearLayout(this);
-        dlcLeft.setOrientation(LinearLayout.VERTICAL);
-        TextView dt = new TextView(this);
-        dt.setText(R.string.files_dlc_title);
-        dt.setTextColor(COL_TEXT);
-        dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        dt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        dlcLeft.addView(dt);
-
-        TextView ds = new TextView(this);
-        ds.setText(getString(R.string.files_dlc_desc, s.dlcs.size()));
-        ds.setTextColor(s.dlcs.isEmpty() ? COL_MUTED : COL_OK);
-        ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        ds.setPadding(0, dp(2), 0, dp(6));
-        dlcLeft.addView(ds);
-        dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView btnAddDlc = makeActionButton(getString(R.string.files_btn_add_dlc));
-        btnAddDlc.setOnClickListener(v -> {
-            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
-            openFilePicker(REQ_PICK_DLC);
-        });
-        dlcHdr.addView(btnAddDlc);
-        dlcCard.addView(dlcHdr);
-
-        if (s.dlcs.isEmpty()) {
-            addInfoLine(dlcCard, getString(R.string.setup_s4_empty_label), getString(R.string.files_dlc_empty));
-        } else {
-            for (DlcEntry d : s.dlcs) {
-                addStatusLine(dlcCard, true, d.name, formatBytes(d.file.length()) + "  ·  " + d.file.getName());
-            }
-        }
-        mContentContainer.addView(dlcCard);
-
-        // 3. Local folders card
+        // 2. Local folders & crash logs on LEFT column
         LinearLayout dirsCard = makeRowCard();
         addInfoLine(dirsCard, getString(R.string.files_dir_main), mBaseDir.getAbsolutePath());
         addInfoLine(dirsCard, getString(R.string.files_dir_saves), new File(mBaseDir, "gamedata").getAbsolutePath());
         addInfoLine(dirsCard, getString(R.string.files_dir_cache), new File(mBaseDir, "cache").getAbsolutePath());
         addInfoLine(dirsCard, getString(R.string.files_dir_logs), new File(mBaseDir, "logs").getAbsolutePath());
-        mContentContainer.addView(dirsCard);
 
-        // 4. Crash logs & diagnostic export card
+        // 3. Crash logs & diagnostic export card
         LinearLayout logCard = makeRowCard();
         TextView lt = new TextView(this);
         lt.setText(R.string.files_logs_title);
@@ -4712,9 +5775,10 @@ public class LauncherActivity extends Activity {
         });
         logBtns.addView(btnSaveDiag);
         logCard.addView(logBtns);
-        mContentContainer.addView(logCard);
+        leftCol.addView(logCard);
+        leftCol.addView(dirsCard);
 
-        // 5. Portable Saves Backup (.zip) card
+        // 5. Portable Saves Backup (.zip) card on RIGHT column
         LinearLayout savesCard = makeRowCard();
         TextView st = new TextView(this);
         st.setText(R.string.files_saves_title);
@@ -4748,9 +5812,68 @@ public class LauncherActivity extends Activity {
         });
         saveBtns.addView(btnImportSaves);
         savesCard.addView(saveBtns);
-        mContentContainer.addView(savesCard);
 
-        // 6. PS3 Trophies Viewer card
+        boolean esSv = isSpanishUi();
+        LinearLayout quickSaveRow = new LinearLayout(this);
+        quickSaveRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams qsrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qsrLp.topMargin = dp(8);
+
+        TextView btnQuickBk = makeAccentButton(esSv ? "Backup r\u00E1pido" : "Quick Backup");
+        ((LinearLayout.LayoutParams) btnQuickBk.getLayoutParams()).rightMargin = dp(8);
+        btnQuickBk.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            if (!hasStoragePermission()) { requestStoragePermission(); return; }
+            mBgExec.execute(() -> {
+                File bk = SaveBackupHelper.quickBackup(mBaseDir);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (bk != null) {
+                        Toast.makeText(this,
+                                esSv ? ("Respaldo guardado: " + bk.getName()) : ("Backup saved: " + bk.getName()),
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this, getString(R.string.files_saves_empty), Toast.LENGTH_SHORT).show();
+                    }
+                });
+            });
+        });
+        quickSaveRow.addView(btnQuickBk);
+
+        TextView btnRestoreBk = makeActionButton(esSv ? "Restaurar backup" : "Restore Backup");
+        btnRestoreBk.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            showQuickBackupsDialog();
+        });
+        quickSaveRow.addView(btnRestoreBk);
+        savesCard.addView(quickSaveRow, qsrLp);
+
+        LinearLayout profRow = new LinearLayout(this);
+        profRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        prLp.topMargin = dp(8);
+
+        TextView btnExpProf = makeActionButton(esSv ? "Exportar perfil (.ini)" : "Export Profile (.ini)");
+        ((LinearLayout.LayoutParams) btnExpProf.getLayoutParams()).rightMargin = dp(8);
+        btnExpProf.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openProfileExportPicker();
+        });
+        profRow.addView(btnExpProf);
+
+        TextView btnImpProf = makeActionButton(esSv ? "Importar perfil (.ini)" : "Import Profile (.ini)");
+        btnImpProf.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openProfileImportPicker();
+        });
+        profRow.addView(btnImpProf);
+        savesCard.addView(profRow, prLp);
+
+        rightCol.addView(savesCard);
+
+        // 6. PS3 Trophies Viewer card on RIGHT column
         LinearLayout trpCard = makeRowCard();
         TextView tt = new TextView(this);
         tt.setText(R.string.files_trophies_title);
@@ -4775,7 +5898,156 @@ public class LauncherActivity extends Activity {
             showTrophiesDialog(tp);
         });
         trpCard.addView(btnTrophies);
-        mContentContainer.addView(trpCard);
+        rightCol.addView(trpCard);
+
+        cols.addView(leftCol, lColLp);
+        cols.addView(rightCol, rColLp);
+        mContentContainer.addView(cols);
+
+        // Bottom full-width section: Official DLCs grid ("por cuadros") with in-place filter & toggle
+        LinearLayout dlcCard = makeRowCard();
+        LinearLayout dlcHdr = new LinearLayout(this);
+        dlcHdr.setOrientation(LinearLayout.HORIZONTAL);
+        dlcHdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout dlcLeft = new LinearLayout(this);
+        dlcLeft.setOrientation(LinearLayout.VERTICAL);
+        TextView dt = new TextView(this);
+        dt.setText(R.string.files_dlc_title);
+        dt.setTextColor(COL_TEXT);
+        dt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        dt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        dlcLeft.addView(dt);
+
+        final boolean esDlc = isSpanishUi();
+        final TextView ds = new TextView(this);
+        ds.setTextColor(s.dlcs.isEmpty() ? COL_MUTED : COL_OK);
+        ds.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        ds.setPadding(0, dp(2), 0, dp(6));
+        dlcLeft.addView(ds);
+        dlcHdr.addView(dlcLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnAddDlc = makeActionButton(getString(R.string.files_btn_add_dlc));
+        btnAddDlc.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openFilePicker(REQ_PICK_DLC);
+        });
+        dlcHdr.addView(btnAddDlc);
+        dlcCard.addView(dlcHdr);
+
+        if (s.dlcs.isEmpty()) {
+            ds.setText(getString(R.string.files_dlc_desc, 0));
+            addInfoLine(dlcCard, getString(R.string.setup_s4_empty_label), getString(R.string.files_dlc_empty));
+        } else {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout filterBar = new LinearLayout(this);
+            filterBar.setOrientation(LinearLayout.HORIZONTAL);
+            String[] dlcFilterLabels = {
+                esDlc ? "Todos" : "All",
+                esDlc ? "Historia" : "Story",
+                esDlc ? "Voces/BGM" : "Voices/BGM",
+                esDlc ? "Trajes/Armas" : "Outfits/Weapons"
+            };
+            final TextView[] dlcFilterBtns = new TextView[dlcFilterLabels.length];
+            final LinearLayout dlcGridBox = new LinearLayout(this);
+            dlcGridBox.setOrientation(LinearLayout.VERTICAL);
+
+            final Runnable[] rebuildDlcGridRef = { null };
+            rebuildDlcGridRef[0] = () -> {
+                int activeCnt = 0;
+                for (DlcEntry de : s.dlcs) {
+                    if (de.enabled) activeCnt++;
+                }
+                ds.setText(esDlc
+                        ? (activeCnt + "/" + s.dlcs.size() + " DLCs activos en /sdcard/Drakengard3/dlc/")
+                        : (activeCnt + "/" + s.dlcs.size() + " active DLCs in /sdcard/Drakengard3/dlc/"));
+                ds.setTextColor(activeCnt > 0 ? COL_OK : COL_MUTED);
+
+                dlcGridBox.removeAllViews();
+                List<DlcEntry> filtered = new ArrayList<>();
+                for (DlcEntry de : s.dlcs) {
+                    if (matchesDlcFilter(de, mDlcFilter)) filtered.add(de);
+                }
+                if (filtered.isEmpty()) {
+                    TextView emptyDlc = new TextView(this);
+                    emptyDlc.setText(esDlc ? "Ning\u00FAn DLC en esta categor\u00EDa." : "No DLCs in this category.");
+                    emptyDlc.setTextColor(COL_MUTED);
+                    emptyDlc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    emptyDlc.setPadding(0, dp(4), 0, dp(2));
+                    dlcGridBox.addView(emptyDlc);
+                } else {
+                    for (int i = 0; i < filtered.size(); i += 2) {
+                        LinearLayout gridRow = new LinearLayout(this);
+                        gridRow.setOrientation(LinearLayout.HORIZONTAL);
+                        gridRow.setBaselineAligned(false);
+                        LinearLayout.LayoutParams grLp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                        grLp.bottomMargin = dp(8);
+
+                        LinearLayout leftTile = makeDlcGridTile(filtered.get(i), rebuildDlcGridRef[0]);
+                        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+                        ltLp.rightMargin = dp(8);
+                        gridRow.addView(leftTile, ltLp);
+
+                        if (i + 1 < filtered.size()) {
+                            LinearLayout rightTile = makeDlcGridTile(filtered.get(i + 1), rebuildDlcGridRef[0]);
+                            gridRow.addView(rightTile, new LinearLayout.LayoutParams(
+                                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+                        } else {
+                            gridRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+                        }
+                        dlcGridBox.addView(gridRow, grLp);
+                    }
+                }
+                applyLauncherFont(dlcGridBox);
+                applyGamepadFocusTree(dlcGridBox);
+            };
+
+            for (int fi = 0; fi < dlcFilterLabels.length; fi++) {
+                final int fIdx = fi;
+                TextView fp = new TextView(this);
+                configureTogglePill(fp, dlcFilterLabels[fi], mDlcFilter == fi);
+                fp.setPadding(dp(9), dp(5), dp(9), dp(5));
+                fp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                fp.setSingleLine(true);
+                LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (fi < dlcFilterLabels.length - 1) fLp.rightMargin = dp(5);
+                fp.setOnClickListener(v -> {
+                    if (mDlcFilter != fIdx) {
+                        mDlcFilter = fIdx;
+                        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                        for (int k = 0; k < dlcFilterBtns.length; k++) {
+                            stylePill(dlcFilterBtns[k], k == fIdx);
+                        }
+                        rebuildDlcGridRef[0].run();
+                    }
+                });
+                filterBar.addView(fp, fLp);
+                dlcFilterBtns[fi] = fp;
+            }
+            hsv.addView(filterBar);
+            LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            hsvLp.bottomMargin = dp(8);
+            dlcCard.addView(hsv, hsvLp);
+            dlcCard.addView(dlcGridBox);
+            rebuildDlcGridRef[0].run();
+        }
+        mContentContainer.addView(dlcCard);
+    }
+
+    private boolean matchesDlcFilter(DlcEntry d, int filter) {
+        if (filter == 0 || d == null) return true;
+        String id = d.id != null ? d.id.toUpperCase(Locale.ROOT) : "";
+        String fn = d.file != null ? d.file.getName().toUpperCase(Locale.ROOT) : "";
+        String key = id + " " + fn;
+        if (filter == 1) return key.contains("ADDSCENARIO") || key.contains("PROLOGUE");
+        if (filter == 2) return key.contains("JAPANESEVOICE") || key.contains("ADDSONG") || key.contains("BGM");
+        return !key.contains("ADDSCENARIO") && !key.contains("PROLOGUE")
+                && !key.contains("JAPANESEVOICE") && !key.contains("ADDSONG") && !key.contains("BGM");
     }
 
     private boolean ensurePermissionCard() {
@@ -4958,6 +6230,63 @@ public class LauncherActivity extends Activity {
 
         hwCard.addView(btnRow);
         mContentContainer.addView(hwCard);
+
+        // 1b. Portable Shader Cache Prewarm & Exchange Card
+        final boolean es = isSpanishUi();
+        File spirvDir = new File(mBaseDir, "cache/spirv");
+        File guestPipes = new File(mBaseDir, "cache/guest/guest_pipelines.txt");
+        int spirvCount = 0;
+        if (spirvDir.isDirectory() && spirvDir.listFiles() != null) {
+            for (File f : spirvDir.listFiles()) if (f.isFile()) spirvCount++;
+        }
+        int pipeCount = 0;
+        if (guestPipes.isFile()) {
+            try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(guestPipes))) {
+                while (br.readLine() != null) pipeCount++;
+            } catch (Throwable ignored) {}
+        }
+        LinearLayout shCard = makeRowCard();
+        TextView shTitle = new TextView(this);
+        shTitle.setText(es ? "Caché de Shaders (Pre-calentamiento e Intercambio)" : "Shader Cache (Prewarm & Exchange)");
+        shTitle.setTextColor(COL_TEXT);
+        shTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        shTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        shCard.addView(shTitle);
+
+        TextView shMeta = new TextView(this);
+        shMeta.setText(es
+                ? ("Pipelines portables: " + pipeCount + "  ·  Módulos SPIR-V: " + spirvCount)
+                : ("Portable pipelines: " + pipeCount + "  ·  SPIR-V modules: " + spirvCount));
+        shMeta.setTextColor(pipeCount > 0 || spirvCount > 0 ? COL_OK : COL_MUTED);
+        shMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        shMeta.setPadding(0, dp(2), 0, dp(8));
+        shCard.addView(shMeta);
+
+        LinearLayout shBtns = new LinearLayout(this);
+        shBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnExpSh = makeActionButton(es ? "Exportar pack (.zip)" : "Export Pack (.zip)");
+        ((LinearLayout.LayoutParams) btnExpSh.getLayoutParams()).rightMargin = dp(8);
+        btnExpSh.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openShaderExportPicker();
+        });
+        shBtns.addView(btnExpSh);
+
+        TextView btnImpSh = makeAccentButton(es ? "Importar pack (.zip)" : "Import Pack (.zip)");
+        btnImpSh.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            openShaderImportPicker();
+        });
+        shBtns.addView(btnImpSh);
+        shCard.addView(shBtns);
+        mContentContainer.addView(shCard);
+
+        addSwitchRow(
+                es ? "Pre-calentamiento al iniciar" : "Prewarm Shaders on Boot",
+                es ? "Recompila en paralelo los pipelines guardados antes de entrar al juego (ideal tras importar o cambiar driver)."
+                   : "Precompiles recorded pipelines in parallel at boot (ideal after importing a pack or changing drivers).",
+                mIni.getBool("DOD3_SHADER_PREWARM", false),
+                on -> mIni.set("DOD3_SHADER_PREWARM", on ? "1" : ""));
 
         // 2. Adreno Turbo Toggle (Experimental)
         addSwitchRow(getString(R.string.drv_turbo_title), getString(R.string.drv_turbo_desc),
@@ -5192,6 +6521,7 @@ public class LauncherActivity extends Activity {
                 .setNegativeButton(android.R.string.cancel, (d, w) -> cancelled[0] = true)
                 .create();
         dlg.setOnCancelListener(d -> cancelled[0] = true);
+        wireDialogGamepadFocus(dlg);
         dlg.show();
 
         mNetExec.execute(() -> {
@@ -5302,6 +6632,10 @@ public class LauncherActivity extends Activity {
                     });
                     row.addView(btnDl);
                     listBox.addView(row);
+                }
+                applyGamepadFocusTree(listBox);
+                if (mLastInputFromGamepad || !listConnectedControllers().isEmpty()) {
+                    listBox.post(() -> focusFirstIn(listBox));
                 }
             });
         });
@@ -5428,7 +6762,7 @@ public class LauncherActivity extends Activity {
             Toast.makeText(this, getString(R.string.drv_game_running_warn), Toast.LENGTH_LONG).show();
             return;
         }
-        new AlertDialog.Builder(this)
+        AlertDialog confirmDlg = new AlertDialog.Builder(this)
                 .setTitle(R.string.drv_delete_title)
                 .setMessage(getString(R.string.drv_delete_msg, info.name))
                 .setPositiveButton(R.string.drv_btn_delete, (dlg, w) -> {
@@ -5437,7 +6771,9 @@ public class LauncherActivity extends Activity {
                     refreshSettingsDetailPane(true);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        wireDialogGamepadFocus(confirmDlg);
+        confirmDlg.show();
     }
 
     private void clearAllShaderCaches() {
@@ -5467,15 +6803,489 @@ public class LauncherActivity extends Activity {
         String failed = DriverManager.checkAndClearCrashGuard(this, mPrefs);
         if (failed != null && !mDriverGuardDialogShown) {
             mDriverGuardDialogShown = true;
-            new AlertDialog.Builder(this)
+            AlertDialog guardDlg = new AlertDialog.Builder(this)
                     .setTitle(R.string.drv_guard_title)
                     .setMessage(getString(R.string.drv_guard_msg, failed))
                     .setPositiveButton(android.R.string.ok, null)
-                    .show();
+                    .create();
+            wireDialogGamepadFocus(guardDlg);
+            guardDlg.show();
             if (mActiveTab == TAB_SETTINGS && mSettingsCategory == 5 && mContentContainer != null) {
                 selectTabInternal(TAB_SETTINGS, false);
             }
         }
+    }
+
+    private static class GfxCheckItem {
+        final String key;
+        final String label;
+        final String curDisp;
+        final String recDisp;
+        final String recValue;
+        final String actionVerb;
+        final boolean ok;
+        GfxCheckItem(String key, String label, String curDisp, String recDisp,
+                     String recValue, String actionVerb, boolean ok) {
+            this.key = key;
+            this.label = label;
+            this.curDisp = curDisp;
+            this.recDisp = recDisp;
+            this.recValue = recValue;
+            this.actionVerb = actionVerb;
+            this.ok = ok;
+        }
+    }
+
+    private String formatCheckVal(String key, String val, boolean es) {
+        if ("RSX_SCALE".equals(key)) return normalizeScale(val) + "x";
+        if ("RSX_DYN_RES".equals(key)) return ("1".equals(val)) ? (es ? "Activado" : "On") : (es ? "Desactivado" : "Off");
+        if ("RSX_DYN_RES_MIN".equals(key)) {
+            if ("0.5".equals(val)) return "50%";
+            if ("0.75".equals(val)) return "75%";
+            return "60%";
+        }
+        if ("DOD3_FPS".equals(key)) return (val == null || val.isEmpty()) ? "30 FPS" : (val + " FPS");
+        if ("RSX_FSR".equals(key)) {
+            if ("3".equals(val)) return "SGSR2";
+            if ("1".equals(val)) return "FSR 1.0";
+            if ("2".equals(val)) return "RCAS";
+            return es ? "Desactivado" : "Off";
+        }
+        if ("DOD3_SHADER_WAIT".equals(key)) {
+            if ("1".equals(val)) return es ? "Opacos" : "Opaque";
+            if ("2".equals(val)) return "Sync";
+            return "Async";
+        }
+        if ("RSX_ANISO".equals(key)) return (val == null || val.isEmpty() ? "4" : val) + "x";
+        if ("DOD3_SHADOWS".equals(key)) {
+            if ("off".equals(val)) return es ? "Desactivadas" : "Off";
+            if ("low".equals(val)) return es ? "Bajas" : "Low";
+            if ("high".equals(val)) return es ? "Altas" : "High";
+            if ("ultra".equals(val)) return "Ultra";
+            return es ? "Original" : "Original";
+        }
+        if ("DOD3_TEX_QUALITY".equals(key)) {
+            if ("low".equals(val)) return es ? "Baja" : "Low";
+            if ("medium".equals(val)) return es ? "Media" : "Medium";
+            return es ? "Original" : "Original";
+        }
+        if ("RSX_VSYNC".equals(key) || "DOD3_POSTFX".equals(key) || "DOD3_DOF".equals(key)
+                || "DOD3_MOTION_BLUR".equals(key) || "DOD3_DISTORTION".equals(key)
+                || "DOD3_LOW_QUALITY".equals(key) || "DOD3_LOW_RAM".equals(key)
+                || "DOD3_SHADER_PREWARM".equals(key)) {
+            boolean boolVal;
+            if ("DOD3_POSTFX".equals(key) || "DOD3_DOF".equals(key)
+                    || "DOD3_MOTION_BLUR".equals(key) || "DOD3_DISTORTION".equals(key)) {
+                boolVal = !"0".equals(val);
+            } else if ("RSX_VSYNC".equals(key)) {
+                boolVal = !"0".equals(val);
+            } else {
+                boolVal = "1".equals(val);
+            }
+            return boolVal ? (es ? "Activado" : "On") : (es ? "Desactivado" : "Off");
+        }
+        if ("RSX_AA".equals(key)) return "fxaa".equalsIgnoreCase(val) ? "FXAA" : (es ? "Desactivado" : "Off");
+        if ("RSX_FSR_SHARP".equals(key)) return (val == null || val.isEmpty()) ? "0.7" : val;
+        if ("DOD3_DRAW_DISTANCE".equals(key)) {
+            if ("0.5".equals(val)) return "50%";
+            if ("0.75".equals(val)) return "75%";
+            if ("1.5".equals(val)) return "150%";
+            if ("2".equals(val)) return "200%";
+            return es ? "Original (100%)" : "Original (100%)";
+        }
+        if ("DOD3_TREE_LOD".equals(key)) {
+            if ("0.5".equals(val)) return es ? "Bajo (50%)" : "Low (50%)";
+            if ("0.75".equals(val)) return es ? "Medio (75%)" : "Medium (75%)";
+            if ("1.5".equals(val)) return es ? "Alto (150%)" : "High (150%)";
+            return es ? "Original" : "Original";
+        }
+        if ("DOD3_PARTICLES".equals(key)) {
+            if ("low".equalsIgnoreCase(val)) return es ? "Bajas" : "Low";
+            if ("medium".equalsIgnoreCase(val)) return es ? "Medias" : "Medium";
+            return es ? "Original" : "Original";
+        }
+        return val != null ? val : "";
+    }
+
+    private List<GfxCheckItem> evaluateGraphicsChecker(SocProfileDb.Profile sp, boolean es) {
+        List<GfxCheckItem> list = new ArrayList<>();
+        String actMove = es ? "Mover" : "Move";
+        String actOn   = es ? "Activar" : "Enable";
+        String actOff  = es ? "Desactivar" : "Disable";
+
+        GfxPreset base = null;
+        for (GfxPreset p : GFX_PRESETS) {
+            if (p.id.equals(sp.basePresetId)) { base = p; break; }
+        }
+
+        String curScale = normalizeScale(mIni.get("RSX_SCALE", "1"));
+        String recScale = normalizeScale(sp.scale);
+        list.add(new GfxCheckItem("RSX_SCALE", es ? "Resolución Interna" : "Internal Resolution",
+                formatCheckVal("RSX_SCALE", curScale, es), formatCheckVal("RSX_SCALE", recScale, es),
+                sp.scale, actMove, curScale.equals(recScale)));
+
+        boolean curDyn = mIni.getBool("RSX_DYN_RES", false);
+        list.add(new GfxCheckItem("RSX_DYN_RES", es ? "Resolución Dinámica" : "Dynamic Resolution",
+                formatCheckVal("RSX_DYN_RES", curDyn ? "1" : "", es),
+                formatCheckVal("RSX_DYN_RES", "1", es),
+                "1", actOn, curDyn));
+
+        String curDynMin = mIni.get("RSX_DYN_RES_MIN", "0.6");
+        list.add(new GfxCheckItem("RSX_DYN_RES_MIN", es ? "Piso Dinámico" : "Dynamic Floor",
+                formatCheckVal("RSX_DYN_RES_MIN", curDynMin, es),
+                formatCheckVal("RSX_DYN_RES_MIN", sp.dynMin, es),
+                sp.dynMin, actMove, curDynMin.equals(sp.dynMin)));
+
+        String curFps = mIni.get("DOD3_FPS", "");
+        list.add(new GfxCheckItem("DOD3_FPS", es ? "Límite de FPS" : "FPS Cap",
+                formatCheckVal("DOD3_FPS", curFps, es),
+                formatCheckVal("DOD3_FPS", sp.fps, es),
+                sp.fps, actMove, curFps.equalsIgnoreCase(sp.fps)));
+
+        String recVsync = base != null ? base.vsync : "0";
+        boolean curVsync = mIni.getBool("RSX_VSYNC", true);
+        boolean wantVsync = !"0".equals(recVsync);
+        list.add(new GfxCheckItem("RSX_VSYNC", "VSync",
+                formatCheckVal("RSX_VSYNC", curVsync ? "1" : "0", es),
+                formatCheckVal("RSX_VSYNC", recVsync, es),
+                recVsync, wantVsync ? actOn : actOff, curVsync == wantVsync));
+
+        String recAa = base != null ? base.aa : "";
+        String curAa = mIni.get("RSX_AA", "").toLowerCase(Locale.ROOT);
+        list.add(new GfxCheckItem("RSX_AA", "Anti-Aliasing (FXAA)",
+                formatCheckVal("RSX_AA", curAa, es), formatCheckVal("RSX_AA", recAa, es),
+                recAa, recAa.isEmpty() ? actOff : actOn, curAa.equals(recAa)));
+
+        String curFsr = mIni.get("RSX_FSR", "").toLowerCase(Locale.ROOT);
+        boolean fsrOk = curFsr.equals(sp.fsr);
+        String fsrVerb = sp.fsr.isEmpty() ? actOff : (curFsr.isEmpty() ? actOn : actMove);
+        list.add(new GfxCheckItem("RSX_FSR", es ? "Escalador (SGSR2 / FSR)" : "Upscaler (SGSR2 / FSR)",
+                formatCheckVal("RSX_FSR", curFsr, es), formatCheckVal("RSX_FSR", sp.fsr, es),
+                sp.fsr, fsrVerb, fsrOk));
+
+        String curSharp = mIni.get("RSX_FSR_SHARP", "0.7");
+        list.add(new GfxCheckItem("RSX_FSR_SHARP", es ? "Nitidez Escalador" : "Upscaler Sharpness",
+                formatCheckVal("RSX_FSR_SHARP", curSharp, es), formatCheckVal("RSX_FSR_SHARP", sp.fsrSharp, es),
+                sp.fsrSharp, actMove, curSharp.equals(sp.fsrSharp)));
+
+        String curWait = mIni.get("DOD3_SHADER_WAIT", "");
+        list.add(new GfxCheckItem("DOD3_SHADER_WAIT", es ? "Espera Shaders Vulkan" : "Vulkan Shader Wait",
+                formatCheckVal("DOD3_SHADER_WAIT", curWait, es),
+                formatCheckVal("DOD3_SHADER_WAIT", "", es),
+                "", actMove, curWait.isEmpty()));
+
+        String curAf = mIni.get("RSX_ANISO", "4");
+        list.add(new GfxCheckItem("RSX_ANISO", es ? "Filtro Anisotrópico" : "Anisotropic Filter",
+                formatCheckVal("RSX_ANISO", curAf, es), formatCheckVal("RSX_ANISO", sp.aniso, es),
+                sp.aniso, actMove, curAf.equals(sp.aniso)));
+
+        String curShad = mIni.get("DOD3_SHADOWS", "").toLowerCase(Locale.ROOT);
+        list.add(new GfxCheckItem("DOD3_SHADOWS", es ? "Calidad de Sombras" : "Shadow Quality",
+                formatCheckVal("DOD3_SHADOWS", curShad, es), formatCheckVal("DOD3_SHADOWS", sp.shadows, es),
+                sp.shadows, actMove, curShad.equals(sp.shadows)));
+
+        String curTex = mIni.get("DOD3_TEX_QUALITY", "").toLowerCase(Locale.ROOT);
+        list.add(new GfxCheckItem("DOD3_TEX_QUALITY", es ? "Calidad de Texturas" : "Texture Quality",
+                formatCheckVal("DOD3_TEX_QUALITY", curTex, es), formatCheckVal("DOD3_TEX_QUALITY", sp.texQuality, es),
+                sp.texQuality, actMove, curTex.equals(sp.texQuality)));
+
+        if (base != null) {
+            String curDraw = mIni.get("DOD3_DRAW_DISTANCE", "");
+            list.add(new GfxCheckItem("DOD3_DRAW_DISTANCE", es ? "Distancia de Dibujado" : "Draw Distance",
+                    formatCheckVal("DOD3_DRAW_DISTANCE", curDraw, es),
+                    formatCheckVal("DOD3_DRAW_DISTANCE", base.drawDist, es),
+                    base.drawDist, actMove, curDraw.equals(base.drawDist)));
+
+            String curTree = mIni.get("DOD3_TREE_LOD", "");
+            list.add(new GfxCheckItem("DOD3_TREE_LOD", es ? "Detalle de Árboles (LOD)" : "Tree Detail (LOD)",
+                    formatCheckVal("DOD3_TREE_LOD", curTree, es),
+                    formatCheckVal("DOD3_TREE_LOD", base.treeLod, es),
+                    base.treeLod, actMove, curTree.equals(base.treeLod)));
+
+            String curPart = mIni.get("DOD3_PARTICLES", "").toLowerCase(Locale.ROOT);
+            list.add(new GfxCheckItem("DOD3_PARTICLES", es ? "Partículas y Efectos" : "Particles & FX",
+                    formatCheckVal("DOD3_PARTICLES", curPart, es),
+                    formatCheckVal("DOD3_PARTICLES", base.particles, es),
+                    base.particles, actMove, curPart.equals(base.particles)));
+
+            boolean curPost = mIni.getBool("DOD3_POSTFX", true);
+            list.add(new GfxCheckItem("DOD3_POSTFX", es ? "Post-procesado (Bloom)" : "Post-Processing (Bloom)",
+                    formatCheckVal("DOD3_POSTFX", curPost ? "" : "0", es),
+                    formatCheckVal("DOD3_POSTFX", base.postfx ? "" : "0", es),
+                    base.postfx ? "" : "0", base.postfx ? actOn : actOff, curPost == base.postfx));
+
+            boolean curDof = mIni.getBool("DOD3_DOF", true);
+            list.add(new GfxCheckItem("DOD3_DOF", es ? "Profundidad de Campo (DoF)" : "Depth of Field (DoF)",
+                    formatCheckVal("DOD3_DOF", curDof ? "" : "0", es),
+                    formatCheckVal("DOD3_DOF", base.dof ? "" : "0", es),
+                    base.dof ? "" : "0", base.dof ? actOn : actOff, curDof == base.dof));
+
+            boolean curBlur = mIni.getBool("DOD3_MOTION_BLUR", true);
+            list.add(new GfxCheckItem("DOD3_MOTION_BLUR", "Motion Blur",
+                    formatCheckVal("DOD3_MOTION_BLUR", curBlur ? "" : "0", es),
+                    formatCheckVal("DOD3_MOTION_BLUR", base.motionBlur ? "" : "0", es),
+                    base.motionBlur ? "" : "0", base.motionBlur ? actOn : actOff, curBlur == base.motionBlur));
+
+            boolean curDist = mIni.getBool("DOD3_DISTORTION", true);
+            list.add(new GfxCheckItem("DOD3_DISTORTION", es ? "Distorsión de Calor/Agua" : "Heat/Water Distortion",
+                    formatCheckVal("DOD3_DISTORTION", curDist ? "" : "0", es),
+                    formatCheckVal("DOD3_DISTORTION", base.distortion ? "" : "0", es),
+                    base.distortion ? "" : "0", base.distortion ? actOn : actOff, curDist == base.distortion));
+
+            boolean curLowQ = mIni.getBool("DOD3_LOW_QUALITY", false);
+            list.add(new GfxCheckItem("DOD3_LOW_QUALITY", es ? "Modo Baja Calidad (UE3)" : "Low Quality Mode (UE3)",
+                    formatCheckVal("DOD3_LOW_QUALITY", curLowQ ? "1" : "", es),
+                    formatCheckVal("DOD3_LOW_QUALITY", base.lowQuality ? "1" : "", es),
+                    base.lowQuality ? "1" : "", base.lowQuality ? actOn : actOff, curLowQ == base.lowQuality));
+        }
+
+        boolean curLowRam = mIni.getBool("DOD3_LOW_RAM", false);
+        list.add(new GfxCheckItem("DOD3_LOW_RAM", es ? "Modo Bajo RAM" : "Low-RAM Mode",
+                formatCheckVal("DOD3_LOW_RAM", curLowRam ? "1" : "", es),
+                formatCheckVal("DOD3_LOW_RAM", sp.lowRam ? "1" : "", es),
+                sp.lowRam ? "1" : "", sp.lowRam ? actOn : actOff, curLowRam == sp.lowRam));
+
+        File guestPipes = new File(mBaseDir, "cache/guest/guest_pipelines.txt");
+        if (guestPipes.isFile() && guestPipes.length() > 0L) {
+            boolean curPrewarm = mIni.getBool("DOD3_SHADER_PREWARM", false);
+            list.add(new GfxCheckItem("DOD3_SHADER_PREWARM", es ? "Pre-calentamiento Shaders" : "Boot Shader Prewarm",
+                    formatCheckVal("DOD3_SHADER_PREWARM", curPrewarm ? "1" : "", es),
+                    formatCheckVal("DOD3_SHADER_PREWARM", "1", es),
+                    "1", actOn, curPrewarm));
+        }
+
+        return list;
+    }
+
+    private void populateGraphicsCheckerCard(LinearLayout parent, final SocProfileDb.Profile sp,
+                                             final boolean compact, final Runnable onApplied) {
+        final boolean es = isSpanishUi();
+        List<GfxCheckItem> items = evaluateGraphicsChecker(sp, es);
+        int pendingCount = 0;
+        for (GfxCheckItem it : items) if (!it.ok) pendingCount++;
+
+        LinearLayout card = makeRowCard();
+        card.setBackground(ConsoleTheme.topAccentRect(mTheme.rowBg, pendingCount == 0 ? COL_OK : COL_ACCENT2, COL_BORDER, dp(2), dp(1)));
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        if (!compact) {
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView title = new TextView(this);
+            title.setText(es ? "Auto-Checador de Gr\u00E1ficos (Recomendado)" : "Graphics Auto-Checker (Recommended)");
+            title.setTextColor(COL_TEXT);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tLp.rightMargin = dp(8);
+            titleRow.addView(title, tLp);
+            titleRow.addView(makeSharpTag("EXPERIMENTAL", true));
+            left.addView(titleRow);
+
+            TextView expNote = new TextView(this);
+            expNote.setText(es
+                    ? "Funci\u00F3n experimental: las sugerencias seg\u00FAn tu SoC/RAM pueden variar por ROM o driver."
+                    : "Experimental feature: suggestions based on your SoC/RAM may vary by ROM or driver.");
+            expNote.setTextColor(COL_MUTED);
+            expNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            expNote.setPadding(0, dp(2), 0, dp(2));
+            left.addView(expNote);
+        } else {
+            TextView title = new TextView(this);
+            title.setText(es ? "Auto-Checador de Gr\u00E1ficos (Recomendado)" : "Graphics Auto-Checker (Recommended)");
+            title.setTextColor(COL_TEXT);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            left.addView(title);
+        }
+
+        String profName = (sp.name != null && !sp.name.isEmpty()) ? sp.name : sp.hw.gpuName;
+        TextView sub = new TextView(this);
+        if (pendingCount == 0) {
+            sub.setText("✓ " + (es ? "Todo coincide con el perfil recomendado para " : "All settings match recommended profile for ") + profName);
+            sub.setTextColor(COL_OK);
+        } else {
+            sub.setText("⚠ " + pendingCount + (es ? " ajuste(s) recomendado(s) para " : " recommended change(s) for ") + profName);
+            sub.setTextColor(COL_WARN);
+        }
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        left.addView(sub);
+
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        llp.rightMargin = dp(8);
+        hdr.addView(left, llp);
+
+        if (pendingCount > 0) {
+            TextView btnAll = makeAccentButton(es ? "Aplicar Recomendado" : "Apply Recommended");
+            btnAll.setPadding(dp(10), dp(6), dp(10), dp(6));
+            btnAll.setOnClickListener(v -> {
+                applySocAutoConfig(sp);
+                if (onApplied != null) onApplied.run();
+            });
+            hdr.addView(btnAll);
+        }
+        card.addView(hdr);
+
+        if (compact) {
+            int shown = 0;
+            for (final GfxCheckItem it : items) {
+                if (it.ok) continue;
+                if (shown >= 4) break;
+                TextView rowTv = new TextView(this);
+                rowTv.setText("• " + it.actionVerb + " " + it.label + ": " + it.curDisp + " → " + it.recDisp);
+                rowTv.setTextColor(COL_MUTED);
+                rowTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                rowTv.setPadding(0, dp(3), 0, 0);
+                card.addView(rowTv);
+                shown++;
+            }
+            if (pendingCount > 4) {
+                TextView moreTv = new TextView(this);
+                moreTv.setText(es ? ("+ " + (pendingCount - 4) + " más en Ajustes → Info Dispositivo")
+                                  : ("+ " + (pendingCount - 4) + " more in Settings → Device Info"));
+                moreTv.setTextColor(COL_ACCENT2);
+                moreTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+                moreTv.setPadding(0, dp(3), 0, 0);
+                card.addView(moreTv);
+            }
+        } else {
+            card.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                    new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            for (final GfxCheckItem it : items) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(6), 0, dp(6));
+
+                TextView ic = new TextView(this);
+                ic.setText(it.ok ? "✓" : "→");
+                ic.setTextColor(it.ok ? COL_OK : COL_WARN);
+                ic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                ic.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                row.addView(ic, new LinearLayout.LayoutParams(dp(20), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                TextView lt = new TextView(this);
+                lt.setText(it.label);
+                lt.setTextColor(COL_TEXT);
+                lt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                lt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                col.addView(lt);
+
+                TextView ld = new TextView(this);
+                ld.setText(it.ok
+                        ? ((es ? "Óptimo: " : "Optimal: ") + it.curDisp)
+                        : (it.actionVerb + ": " + it.curDisp + " → " + it.recDisp));
+                ld.setTextColor(it.ok ? COL_MUTED : COL_WARN);
+                ld.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                col.addView(ld);
+
+                row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                if (!it.ok) {
+                    TextView btnFix = makeActionButton(it.actionVerb);
+                    btnFix.setPadding(dp(10), dp(5), dp(10), dp(5));
+                    btnFix.setOnClickListener(v -> {
+                        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                        mIni.set(it.key, it.recValue);
+                        if (onApplied != null) onApplied.run();
+                    });
+                    row.addView(btnFix);
+                }
+                card.addView(row);
+            }
+        }
+        parent.addView(card);
+    }
+
+    private void buildDeviceAndCheckerCategory() {
+        final boolean es = isSpanishUi();
+        addSectionHeader(
+                es ? "Información del Dispositivo" : "Device Information",
+                es ? "Especificaciones reales del teléfono (SoC, CPU, GPU, RAM, térmica) y Auto-Checador del perfil Recomendado."
+                   : "Real device specs (SoC, CPU, GPU, RAM, thermals) and Recommended profile Auto-Checker.");
+
+        SocProfileDb.Profile sp = SocProfileDb.resolve(this, mBaseDir);
+        DriverManager.GpuEnvironment env = DriverManager.detectGpuEnvironment(mBaseDir);
+
+        // Card 1: SoC, CPU & GPU
+        LinearLayout hwCard = makeRowCard();
+        TextView ht = new TextView(this);
+        ht.setText(es ? "SoC, Procesador y GPU" : "SoC, Processor & GPU");
+        ht.setTextColor(COL_TEXT);
+        ht.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ht.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        ht.setPadding(0, 0, 0, dp(6));
+        hwCard.addView(ht);
+
+        if (!sp.hw.deviceModel.isEmpty()) {
+            addInfoLine(hwCard, es ? "Dispositivo" : "Device", sp.hw.deviceModel);
+        }
+        addInfoLine(hwCard, "SoC / Board / Hardware",
+                sp.hw.socModel + " · " + Build.BOARD + " · " + Build.HARDWARE);
+        String cpuLine = sp.hw.cpuCores + (es ? " núcleos" : " cores")
+                + (!sp.hw.cpuFreqSummary.isEmpty() ? (" (" + sp.hw.cpuFreqSummary + ")") : "");
+        addInfoLine(hwCard, "CPU", cpuLine);
+        addInfoLine(hwCard, "GPU", sp.hw.gpuName);
+        String ids = sp.hw.formatIds();
+        if (!ids.isEmpty()) {
+            addInfoLine(hwCard, "Vulkan vendorID : deviceID",
+                    ids + (!sp.hw.gpuVendorName.isEmpty() ? (" (" + sp.hw.gpuVendorName + ")") : ""));
+        }
+        if (!sp.hw.glVersion.isEmpty()) {
+            addInfoLine(hwCard, "OpenGL ES", sp.hw.glVersion);
+        }
+        addInfoLine(hwCard, es ? "Driver Vulkan" : "Vulkan Driver",
+                (env.lastActiveInfo != null && !env.lastActiveInfo.isEmpty())
+                        ? env.lastActiveInfo
+                        : (es ? "Sin registro aún (inicia el juego 1 vez)" : "Not recorded yet (launch game once)"));
+        mContentContainer.addView(hwCard);
+
+        // Card 2: Memory, Display, Thermal, Storage & Profile
+        LinearLayout sysCard = makeRowCard();
+        TextView st = new TextView(this);
+        st.setText(es ? "Memoria, Pantalla, Térmica y Perfil" : "Memory, Display, Thermal & Profile");
+        st.setTextColor(COL_TEXT);
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        st.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        st.setPadding(0, 0, 0, dp(6));
+        sysCard.addView(st);
+
+        String ramStr = sp.hw.formatRam(es)
+                + (sp.hw.swapTotalMb > 0 ? (" · Swap " + String.format(Locale.US, "%.1f GB", sp.hw.swapTotalMb / 1024.0)) : "")
+                + (sp.hw.lowMemory ? (es ? " [Presión alta]" : " [Low-mem]") : "");
+        addInfoLine(sysCard, es ? "RAM Real (/proc/meminfo)" : "Real RAM (/proc/meminfo)", ramStr);
+        if (!sp.hw.displayInfo.isEmpty()) {
+            addInfoLine(sysCard, es ? "Pantalla" : "Display", sp.hw.displayInfo);
+        }
+        String therm = (!sp.hw.thermalState.isEmpty() ? sp.hw.thermalState : "N/A")
+                + (sp.hw.batteryTempC > 0f ? String.format(Locale.US, " · %.1f °C (%s)", sp.hw.batteryTempC, es ? "batería" : "battery") : "");
+        addInfoLine(sysCard, es ? "Estado Térmico" : "Thermal State", therm);
+        if (sp.hw.storageTotalMb > 0L) {
+            addInfoLine(sysCard, es ? "Almacenamiento (/sdcard)" : "Storage (/sdcard)",
+                    String.format(Locale.US, "%.1f GB %s / %.1f GB",
+                            sp.hw.storageFreeMb / 1024.0, es ? "libres" : "free",
+                            sp.hw.storageTotalMb / 1024.0));
+        }
+        String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) ? Build.SUPPORTED_ABIS[0] : "arm64-v8a";
+        addInfoLine(sysCard, "Android / ABI", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · " + abi);
+        addInfoLine(sysCard, es ? "Perfil Recomendado" : "Recommended Profile",
+                ((sp.name != null && !sp.name.isEmpty()) ? sp.name : "Generic")
+                        + " · Tier " + sp.tier + " [" + sp.matchSource + "]"
+                        + (sp.ramClamped ? (es ? " · Ajustado ≤6GB" : " · Clamped ≤6GB") : ""));
+        mContentContainer.addView(sysCard);
+
+        populateGraphicsCheckerCard(mContentContainer, sp, false, () -> refreshSettingsDetailPane(true));
     }
 
     // ==================== TAB 5 DETAIL CATEGORIES ====================
@@ -5652,8 +7462,8 @@ public class LauncherActivity extends Activity {
 
         TextView authorLine = new TextView(this);
         authorLine.setText(es
-                ? "Port Android por xGowther2102 \u00B7 Basado en dod3-recomp de soyjxck"
-                : "Android port by xGowther2102 \u00B7 Based on dod3-recomp by soyjxck");
+                ? "Port Android por xGowther2102 \u00B7 PDG3Android"
+                : "Android port by xGowther2102 \u00B7 PDG3Android");
         authorLine.setTextColor(COL_ACCENT2);
         authorLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         authorLine.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
@@ -6013,6 +7823,26 @@ public class LauncherActivity extends Activity {
         });
         updRow2.addView(btnRel);
         updCard.addView(updRow2);
+
+        if (Build.VERSION.SDK_INT >= 33 && !UpdateNotifier.hasPermission(this)) {
+            boolean esUpd = isSpanishUi();
+            LinearLayout updRow3 = new LinearLayout(this);
+            updRow3.setOrientation(LinearLayout.HORIZONTAL);
+            updRow3.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams r3Lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            r3Lp.topMargin = dp(8);
+            TextView btnNotifPerm = makeActionButton(esUpd
+                    ? "Activar notificaciones de actualizaci\u00F3n"
+                    : "Enable update notifications");
+            btnNotifPerm.setSingleLine(true);
+            btnNotifPerm.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_POST_NOTIFICATIONS);
+            });
+            updRow3.addView(btnNotifPerm);
+            updCard.addView(updRow3, r3Lp);
+        }
         mContentContainer.addView(updCard);
     }
 
@@ -6116,43 +7946,6 @@ public class LauncherActivity extends Activity {
                 "https://www.androidports.games/how-to-obtainium", false);
         mContentContainer.addView(teamCard);
 
-        LinearLayout ogCard = makeRowCard();
-        TextView ogT = new TextView(this);
-        ogT.setText(es ? "Proyecto Original y Base de Recompilaci\u00F3n" : "Original Project & Base Recompiler");
-        ogT.setTextColor(COL_TEXT);
-        ogT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        ogT.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        ogT.setPadding(0, 0, 0, dp(2));
-        ogCard.addView(ogT);
-
-        TextView ogSub = new TextView(this);
-        ogSub.setText(es ? "Autor original de dod3-recomp y base t\u00E9cnica sobre la que nace PDG3Android."
-                         : "Original dod3-recomp author and upstream technical foundation behind PDG3Android.");
-        ogSub.setTextColor(COL_MUTED);
-        ogSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        ogSub.setPadding(0, 0, 0, dp(8));
-        ogCard.addView(ogSub);
-
-        addRepoRow(ogCard,
-                es ? "dod3-recomp \u00B7 soyjxck (Repositorio Original)" : "dod3-recomp \u00B7 soyjxck (Original Repository)",
-                es ? "Proyecto original de recompilaci\u00F3n est\u00E1tica de Drakengard 3 creado por soyjxck: lifting PPU/SPU, parches de Unreal Engine 3 y base del port."
-                   : "Original Drakengard 3 static recompilation project by soyjxck: PPU/SPU lifting, Unreal Engine 3 patches, and core foundation.",
-                "https://github.com/soyjxck/dod3-recomp", true);
-        addRepoRow(ogCard,
-                "dod3-decomp \u00B7 soyjxck",
-                es ? "Cuerpos nativos en C++ verificados para acelerar funciones cr\u00EDticas de Drakengard 3."
-                   : "Verified native C++ bodies accelerating hot Drakengard 3 functions.",
-                "https://github.com/soyjxck/dod3-decomp", false);
-        addRepoRow(ogCard,
-                "ps3recomp \u00B7 soyjxck (Runtime Fork)",
-                getString(R.string.repo_ps3fork_d),
-                "https://github.com/soyjxck/ps3recomp", false);
-        addRepoRow(ogCard,
-                es ? "ps3recomp \u00B7 sp00nznet (Proyecto Original)" : "ps3recomp \u00B7 sp00nznet (Upstream Project)",
-                getString(R.string.repo_ps3orig_d),
-                "https://github.com/sp00nznet/ps3recomp", false);
-        mContentContainer.addView(ogCard);
-
         LinearLayout ossCard = makeRowCard();
         TextView rt = new TextView(this);
         rt.setText(es ? "Librer\u00EDas Open-Source Integradas" : "Integrated Open-Source Libraries");
@@ -6246,19 +8039,300 @@ public class LauncherActivity extends Activity {
 
         TextView licBody = new TextView(this);
         licBody.setText(es
-                ? "\u00A9 2026 xGowther2102 \u00B7 PDG3Android (basado en dod3-recomp de soyjxck).\n"
+                ? "\u00A9 2026 xGowther2102 \u00B7 PDG3Android.\n"
                   + "\u2022 La interfaz del launcher, herramientas integradas, efectos de sonido y pistas ambientales del men\u00FA son creaciones originales generadas para este proyecto.\n"
                   + "\u2022 El software se entrega \"tal cual\" (AS IS), sin garant\u00EDa expresa ni impl\u00EDcita.\n"
-                  + "\u2022 Los proyectos base y bibliotecas integradas (dod3-recomp, dod3-decomp, ps3recomp, SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) conservan sus respectivas licencias abiertas."
-                : "\u00A9 2026 xGowther2102 \u00B7 PDG3Android (based on dod3-recomp by soyjxck).\n"
+                  + "\u2022 Las bibliotecas open-source integradas (SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) conservan sus respectivas licencias abiertas."
+                : "\u00A9 2026 xGowther2102 \u00B7 PDG3Android.\n"
                   + "\u2022 The launcher interface, built-in utilities, UI sound effects, and launcher menu ambient tracks are original creations produced for this project.\n"
                   + "\u2022 Provided \"AS IS\", without warranty of any kind.\n"
-                  + "\u2022 Upstream base projects and integrated third-party libraries (dod3-recomp, dod3-decomp, ps3recomp, SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) remain under their respective open licenses.");
+                  + "\u2022 Integrated third-party open-source libraries (SDL2, glslang, SPIRV-Tools, SPIRV-Cross, zlib, minimp3) remain under their respective open licenses.");
         licBody.setTextColor(COL_MUTED);
         licBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         licBody.setLineSpacing(dp(2), 1.12f);
         licCard.addView(licBody);
         mContentContainer.addView(licCard);
+    }
+
+    private void addGlossaryShortcutRow(final int category) {
+        final boolean es = isSpanishUi();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rLp.bottomMargin = dp(8);
+
+        TextView hint = new TextView(this);
+        hint.setText(es ? "\u00BFDudas sobre alguna opci\u00F3n o su impacto en FPS?"
+                        : "Unsure what an option does or its FPS cost?");
+        hint.setTextColor(COL_MUTED);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        row.addView(hint, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btn = makeActionButton(es ? "? Glosario" : "? Glossary");
+        btn.setSingleLine(true);
+        btn.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            showGlossaryDialog(category);
+        });
+        row.addView(btn);
+        mContentContainer.addView(row, rLp);
+    }
+
+    private void buildInfoGlossaryCategory() {
+        final boolean es = isSpanishUi();
+        addSectionHeader(es ? "Glosario de Gr\u00E1ficos y Escena" : "Graphics & Scene Glossary",
+                es ? "Explicaci\u00F3n de cada ajuste y su impacto real en GPU, CPU, RAM y t\u00E9rmica."
+                   : "What every option does and its real impact on GPU, CPU, RAM, and thermals.");
+
+        LinearLayout pills = new LinearLayout(this);
+        pills.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pLp.bottomMargin = dp(10);
+
+        String[] labels = {
+            es ? "Gr\u00E1ficos" : "Graphics",
+            es ? "Escena UE3" : "UE3 Scene",
+            es ? "Drivers/Shaders" : "Drivers/Shaders",
+            es ? "Controles/Tools" : "Controls/Tools"
+        };
+        for (int i = 0; i < 4; i++) {
+            final int cat = i;
+            TextView p = new TextView(this);
+            configureTogglePill(p, labels[i], mGlossaryCatFilter == cat);
+            p.setPadding(dp(8), dp(6), dp(8), dp(6));
+            p.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            p.setSingleLine(true);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < 3) blp.rightMargin = dp(6);
+            p.setOnClickListener(v -> {
+                if (mGlossaryCatFilter != cat) {
+                    mGlossaryCatFilter = cat;
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                    selectTabInternal(TAB_INFO, false);
+                }
+            });
+            pills.addView(p, blp);
+        }
+        mContentContainer.addView(pills, pLp);
+        mContentContainer.addView(GraphicsGlossary.buildGlossaryContent(this, mTheme, es, mGlossaryCatFilter));
+    }
+
+    private void showGlossaryDialog(final int initialCat) {
+        final boolean es = isSpanishUi();
+        final int[] curCat = { initialCat };
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "GLOSARIO T\u00C9CNICO" : "SETTINGS GLOSSARY",
+                GraphicsGlossary.categoryTitle(initialCat, es)));
+
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.setPadding(dp(12), dp(8), dp(12), dp(6));
+        filterRow.setBackgroundColor(mTheme.rowBg);
+
+        final ScrollView sv = new ScrollView(this);
+        sv.setPadding(dp(12), dp(8), dp(12), dp(8));
+        final TextView[] fBtns = new TextView[4];
+        String[] labels = {
+            es ? "Gr\u00E1ficos" : "Graphics",
+            es ? "Escena UE3" : "UE3 Scene",
+            es ? "Drivers/Shaders" : "Drivers/Shaders",
+            es ? "Controles/Tools" : "Controls/Tools"
+        };
+        final Runnable refreshBody = () -> {
+            sv.removeAllViews();
+            View content = GraphicsGlossary.buildGlossaryContent(this, mTheme, es, curCat[0]);
+            applyLauncherFont(content);
+            sv.addView(content);
+            sv.scrollTo(0, 0);
+        };
+        for (int i = 0; i < 4; i++) {
+            final int cat = i;
+            TextView b = new TextView(this);
+            configureTogglePill(b, labels[i], curCat[0] == cat);
+            b.setPadding(dp(6), dp(6), dp(6), dp(6));
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            b.setSingleLine(true);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < 3) blp.rightMargin = dp(5);
+            b.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+                curCat[0] = cat;
+                for (int k = 0; k < 4; k++) stylePill(fBtns[k], k == cat);
+                refreshBody.run();
+            });
+            filterRow.addView(b, blp);
+            fBtns[i] = b;
+        }
+        box.addView(filterRow);
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        box.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        refreshBody.run();
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.END);
+        foot.setPadding(dp(12), dp(8), dp(12), dp(8));
+        foot.setBackgroundColor(mTheme.panel);
+        TextView btnClose = makeAccentButton(es ? "Cerrar" : "Close");
+        foot.addView(btnClose);
+        box.addView(foot);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        applyLauncherFont(box);
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dlg.dismiss();
+        });
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            dlg.getWindow().setLayout(
+                    Math.min(dp(640), (int) (dm.widthPixels * 0.92f)),
+                    Math.min(dp(440), (int) (dm.heightPixels * 0.88f)));
+        }
+    }
+
+    private void showQuickBackupsDialog() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        final boolean es = isSpanishUi();
+        final File[] backups = SaveBackupHelper.listQuickBackups(mBaseDir);
+        if (backups.length == 0) {
+            Toast.makeText(this,
+                    es ? "No hay backups r\u00E1pidos en /sdcard/Drakengard3/backups todav\u00EDa."
+                       : "No quick backups in /sdcard/Drakengard3/backups yet.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "BACKUPS R\u00C1PIDOS" : "QUICK BACKUPS",
+                backups.length + (es ? " guardados" : " snapshots")));
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        final AlertDialog[] dlgRef = { null };
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault());
+        for (final File bk : backups) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), dp(8), dp(10), dp(8));
+            row.setBackground(ConsoleTheme.sharpRect(mTheme.rowBg, COL_BORDER, dp(1), 0));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = dp(6);
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            TextView nTv = new TextView(this);
+            nTv.setText(bk.getName());
+            nTv.setTextColor(COL_TEXT);
+            nTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            nTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            info.addView(nTv);
+
+            TextView dTv = new TextView(this);
+            dTv.setText(fmt.format(new Date(bk.lastModified())) + " \u00B7 " + formatBytes(bk.length()));
+            dTv.setTextColor(COL_MUTED);
+            dTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            info.addView(dTv);
+            row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView btnRest = makeAccentButton(es ? "Restaurar" : "Restore");
+            btnRest.setOnClickListener(v -> {
+                UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                if (SaveBackupHelper.isGameProcessRunning(this)) {
+                    Toast.makeText(this, getString(R.string.saves_import_running), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                mBgExec.execute(() -> {
+                    SaveBackupHelper.Result res = SaveBackupHelper.restoreQuickBackup(this, mBaseDir, bk);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        if (res.ok) {
+                            selectTab(mActiveTab);
+                            Toast.makeText(this, getString(R.string.saves_import_ok, res.fileCount), Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this, getString(R.string.saves_import_err), Toast.LENGTH_LONG).show();
+                        }
+                    });
+                });
+            });
+            row.addView(btnRest);
+            list.addView(row, rlp);
+        }
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.END);
+        foot.setPadding(dp(12), dp(8), dp(12), dp(8));
+        foot.setBackgroundColor(mTheme.panel);
+        TextView btnClose = makeActionButton(es ? "Cerrar" : "Close");
+        foot.addView(btnClose);
+        box.addView(foot);
+
+        AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
+        dlgRef[0] = dlg;
+        applyLauncherFont(box);
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dlg.dismiss();
+        });
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            dlg.getWindow().setLayout(
+                    Math.min(dp(560), (int) (dm.widthPixels * 0.90f)),
+                    Math.min(dp(390), (int) (dm.heightPixels * 0.85f)));
+        }
+    }
+
+    private void openProfileExportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        String ts = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "PDG3-Profile-" + ts + ".ini");
+        startActivityForResult(intent, REQ_EXPORT_PROFILE);
+    }
+
+    private void openProfileImportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQ_IMPORT_PROFILE);
     }
 
     private void addRepoRow(LinearLayout parent, String title, String desc, final String url, boolean primary) {
@@ -6338,6 +8412,28 @@ public class LauncherActivity extends Activity {
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/zip");
         startActivityForResult(intent, REQ_IMPORT_SAVES);
+    }
+
+    private void openShaderExportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        String ts = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "PDG3Android-Shaders-" + ts + ".zip");
+        startActivityForResult(intent, REQ_EXPORT_SHADERS);
+    }
+
+    private void openShaderImportPicker() {
+        if (!hasStoragePermission()) { requestStoragePermission(); return; }
+        if (SaveBackupHelper.isGameProcessRunning(this)) {
+            Toast.makeText(this, getString(R.string.sys_cache_game_running), Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        startActivityForResult(intent, REQ_IMPORT_SHADERS);
     }
 
     private void showTrophiesDialog(TrophyPackReader.PackSummary pack) {
@@ -6446,6 +8542,7 @@ public class LauncherActivity extends Activity {
                 filter[0] = idx;
                 for (int k = 0; k < 3; k++) stylePill(fBtns[k], k == idx);
                 rebuildList.run();
+                applyGamepadFocusTree(listBox);
                 sv.scrollTo(0, 0);
             });
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
@@ -6462,11 +8559,13 @@ public class LauncherActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, listH));
         rebuildList.run();
 
-        new AlertDialog.Builder(this)
+        AlertDialog trpDlg = new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.trophy_dlg_title))
                 .setView(root)
                 .setPositiveButton(android.R.string.ok, null)
-                .show();
+                .create();
+        wireDialogGamepadFocus(trpDlg);
+        trpDlg.show();
     }
 
     // ==================== FILE PICKER ====================
@@ -6527,6 +8626,169 @@ public class LauncherActivity extends Activity {
                                 : "invalid".equals(fin.errorKey) ? R.string.saves_import_invalid
                                 : R.string.saves_import_err;
                         Toast.makeText(this, getString(msgId), Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_EXPORT_SHADERS) {
+            final boolean es = isSpanishUi();
+            mBgExec.execute(() -> {
+                int count = 0;
+                boolean ok = false;
+                try (OutputStream os = getContentResolver().openOutputStream(uri);
+                     ZipOutputStream zos = os != null ? new ZipOutputStream(os) : null) {
+                    if (zos != null) {
+                        byte[] buf = new byte[16384];
+                        File[] roots = {
+                            new File(mBaseDir, "cache/guest"),
+                            new File(mBaseDir, "cache/spirv")
+                        };
+                        String[] prefixes = { "guest/", "spirv/" };
+                        for (int ri = 0; ri < roots.length; ri++) {
+                            File dir = roots[ri];
+                            File[] files = dir.isDirectory() ? dir.listFiles() : null;
+                            if (files == null) continue;
+                            for (File f : files) {
+                                if (!f.isFile() || f.length() <= 0L) continue;
+                                zos.putNextEntry(new ZipEntry(prefixes[ri] + f.getName()));
+                                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                                    int n;
+                                    while ((n = fis.read(buf)) > 0) zos.write(buf, 0, n);
+                                }
+                                zos.closeEntry();
+                                count++;
+                            }
+                        }
+                        ok = count > 0;
+                    }
+                } catch (Throwable ignored) { ok = false; }
+                final int fc = count;
+                final boolean fOk = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this,
+                            fOk ? (es ? ("Pack de shaders exportado (" + fc + " archivos)") : ("Shader pack exported (" + fc + " files)"))
+                                : (es ? "No hay shaders portables para exportar todavía." : "No portable shaders available to export yet."),
+                            Toast.LENGTH_LONG).show();
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_SHADERS) {
+            final boolean es = isSpanishUi();
+            mBgExec.execute(() -> {
+                int count = 0;
+                boolean ok = false;
+                File cacheRoot = new File(mBaseDir, "cache");
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     ZipInputStream zis = is != null ? new ZipInputStream(is) : null) {
+                    if (zis != null) {
+                        byte[] buf = new byte[16384];
+                        ZipEntry ze;
+                        while ((ze = zis.getNextEntry()) != null) {
+                            String name = ze.getName().replace('\\', '/');
+                            if (ze.isDirectory() || name.contains("..")) continue;
+                            if (!name.startsWith("guest/") && !name.startsWith("spirv/")) continue;
+                            File out = new File(cacheRoot, name);
+                            File parent = out.getParentFile();
+                            if (parent != null && !parent.exists()) parent.mkdirs();
+                            try (FileOutputStream fos = new FileOutputStream(out)) {
+                                int n;
+                                while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                            }
+                            count++;
+                        }
+                        ok = count > 0;
+                    }
+                } catch (Throwable ignored) { ok = false; }
+                final int fc = count;
+                final boolean fOk = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (fOk) {
+                        mIni.set("DOD3_SHADER_PREWARM", "1");
+                        refreshSettingsDetailPane(true);
+                        Toast.makeText(this,
+                                es ? ("Importados " + fc + " archivos de shaders (Pre-calentamiento activado)")
+                                   : ("Imported " + fc + " shader files (Boot prewarm enabled)"),
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this,
+                                es ? "ZIP inválido: debe contener guest/ o spirv/." : "Invalid ZIP: expected guest/ or spirv/ entries.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_EXPORT_PROFILE) {
+            final boolean es = isSpanishUi();
+            mBgExec.execute(() -> {
+                boolean ok = false;
+                File iniFile = new File(mBaseDir, "dod3.ini");
+                if (iniFile.isFile()) {
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(iniFile);
+                         OutputStream os = getContentResolver().openOutputStream(uri)) {
+                        if (os != null) {
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = fis.read(buf)) > 0) os.write(buf, 0, n);
+                            ok = true;
+                        }
+                    } catch (Throwable ignored) { ok = false; }
+                }
+                final boolean fOk = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this,
+                            fOk ? (es ? "Perfil dod3.ini exportado." : "Profile dod3.ini exported.")
+                                : (es ? "No se pudo exportar dod3.ini." : "Could not export dod3.ini."),
+                            Toast.LENGTH_LONG).show();
+                });
+            });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_PROFILE) {
+            final boolean es = isSpanishUi();
+            mBgExec.execute(() -> {
+                boolean ok = false;
+                File iniFile = new File(mBaseDir, "dod3.ini");
+                File tmp = new File(mBaseDir, "dod3.ini.import.tmp");
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is != null) {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n, total = 0;
+                        while ((n = is.read(buf)) > 0) {
+                            total += n;
+                            if (total > 512 * 1024) break;
+                            baos.write(buf, 0, n);
+                        }
+                        String text = baos.toString("UTF-8");
+                        if (text.contains("=") || text.contains("[") || text.contains("RSX_") || text.contains("DOD3_")) {
+                            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                                fos.write(baos.toByteArray());
+                            }
+                            if (iniFile.exists()) iniFile.delete();
+                            ok = tmp.renameTo(iniFile);
+                        }
+                    }
+                } catch (Throwable ignored) { ok = false; }
+                if (!ok && tmp.exists()) tmp.delete();
+                final boolean fOk = ok;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (fOk) {
+                        if (mIni != null) mIni.load();
+                        selectTab(mActiveTab);
+                        Toast.makeText(this,
+                                es ? "Perfil importado correctamente." : "Profile imported successfully.",
+                                Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(this,
+                                es ? "Archivo de perfil (.ini) inv\u00E1lido." : "Invalid profile (.ini) file.",
+                                Toast.LENGTH_LONG).show();
                     }
                 });
             });
@@ -6640,6 +8902,191 @@ public class LauncherActivity extends Activity {
     // ==================== UI HELPERS ====================
     private static void applyLauncherFont(View root) {
         ConsoleTheme.applyConsoleTypography(root);
+    }
+
+    private StateListDrawable makeFocusRingDrawable() {
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(0x24FFFFFF);
+        focused.setStroke(dp(2), COL_ACCENT2);
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[] { android.R.attr.state_focused }, focused);
+        sld.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+        return sld;
+    }
+
+    private boolean hasClickableDescendant(ViewGroup vg) {
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View c = vg.getChildAt(i);
+            if (Boolean.TRUE.equals(c.getTag(TAG_NO_PAD_FOCUS))) continue;
+            if (c.isClickable() || c instanceof CompoundButton || c instanceof SeekBar) {
+                return true;
+            }
+            if (c instanceof ViewGroup && hasClickableDescendant((ViewGroup) c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void applyGamepadFocusTree(View root) {
+        if (root == null) return;
+        if (Boolean.TRUE.equals(root.getTag(TAG_NO_PAD_FOCUS))) {
+            root.setFocusable(false);
+            if (root instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) root;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    applyGamepadFocusTree(vg.getChildAt(i));
+                }
+            }
+            return;
+        }
+        boolean isLeafInteractive = (root instanceof CompoundButton || root instanceof SeekBar)
+                || (root.isClickable() && (!(root instanceof ViewGroup) || !hasClickableDescendant((ViewGroup) root)));
+        if (isLeafInteractive && !Boolean.TRUE.equals(root.getTag(TAG_PAD_WIRED))) {
+            root.setTag(TAG_PAD_WIRED, Boolean.TRUE);
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && root.getForeground() == null) {
+                root.setForeground(makeFocusRingDrawable());
+            }
+            final View.OnFocusChangeListener prev = root.getOnFocusChangeListener();
+            root.setOnFocusChangeListener((v, hasFocus) -> {
+                if (prev != null) prev.onFocusChange(v, hasFocus);
+                if (hasFocus) {
+                    long now = SystemClock.uptimeMillis();
+                    if (!mSuppressFocusSfx && (now - mLastFocusSfxMs) > 70L) {
+                        mLastFocusSfxMs = now;
+                        UiSfxPlayer.play(LauncherActivity.this, UiSfxPlayer.Sfx.MOVE);
+                    }
+                    Rect r = new Rect(0, -dp(24), Math.max(1, v.getWidth()), Math.max(1, v.getHeight()) + dp(24));
+                    v.requestRectangleOnScreen(r, false);
+                    if (!(v instanceof SeekBar)) {
+                        v.animate().scaleX(1.02f).scaleY(1.02f).setDuration(85L).start();
+                    }
+                } else if (!(v instanceof SeekBar)) {
+                    v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(85L).start();
+                }
+            });
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                applyGamepadFocusTree(vg.getChildAt(i));
+            }
+        }
+    }
+
+    private View findFirstFocusable(View root) {
+        if (root == null || root.getVisibility() != View.VISIBLE || !root.isEnabled()) return null;
+        if (root.isFocusable()
+                && !Boolean.TRUE.equals(root.getTag(TAG_NO_PAD_FOCUS))
+                && !(root instanceof ScrollView)
+                && !(root instanceof HorizontalScrollView)
+                && (root.isClickable() || root instanceof CompoundButton || root instanceof SeekBar)) {
+            return root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View found = findFirstFocusable(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void focusFirstIn(final View root) {
+        if (root == null) return;
+        View target = findFirstFocusable(root);
+        if (target != null) {
+            mSuppressFocusSfx = true;
+            target.requestFocus();
+            mSuppressFocusSfx = false;
+        }
+    }
+
+    private boolean isDescendantOf(View child, View ancestor) {
+        if (child == null || ancestor == null) return false;
+        if (child == ancestor) return true;
+        ViewParent p = child.getParent();
+        while (p != null) {
+            if (p == ancestor) return true;
+            p = p.getParent();
+        }
+        return false;
+    }
+
+    private ScrollView findFirstVisibleScrollView(View root) {
+        if (root == null || root.getVisibility() != View.VISIBLE) return null;
+        if (root instanceof ScrollView) return (ScrollView) root;
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                ScrollView sv = findFirstVisibleScrollView(vg.getChildAt(i));
+                if (sv != null) return sv;
+            }
+        }
+        return null;
+    }
+
+    private void scrollActivePaneBy(int dy) {
+        if (dy == 0) return;
+        View activeOverlay = getActiveOverlayView();
+        ScrollView sv = null;
+        if (activeOverlay != null) {
+            sv = findFirstVisibleScrollView(activeOverlay);
+        } else if (mActiveTab == TAB_SETTINGS && mSettingsDetailScroll != null) {
+            sv = mSettingsDetailScroll;
+        } else if (mCurrentSceneView != null) {
+            sv = findFirstVisibleScrollView(mCurrentSceneView);
+        }
+        if (sv != null) {
+            sv.smoothScrollBy(0, dy);
+        }
+    }
+
+    private void wireDialogGamepadFocus(final AlertDialog dlg) {
+        if (dlg == null) return;
+        final Runnable initFocus = () -> {
+            if (dlg.getWindow() == null) return;
+            final View decor = dlg.getWindow().getDecorView();
+            applyGamepadFocusTree(decor);
+            if (mLastInputFromGamepad || !listConnectedControllers().isEmpty()) {
+                decor.post(() -> focusFirstIn(decor));
+            }
+        };
+        dlg.setOnShowListener(d -> initFocus.run());
+        dlg.setOnKeyListener((d, keyCode, ev) -> {
+            if (ev == null || ev.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (isGamepadOrDpadKey(keyCode)) mLastInputFromGamepad = true;
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                UiSfxPlayer.play(LauncherActivity.this, UiSfxPlayer.Sfx.BACK);
+                d.dismiss();
+                return true;
+            }
+            View decor = dlg.getWindow() != null ? dlg.getWindow().getDecorView() : null;
+            if (keyCode == KeyEvent.KEYCODE_BUTTON_A || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                View f = dlg.getCurrentFocus();
+                if (f != null) {
+                    f.performClick();
+                    return true;
+                }
+                if (decor != null) {
+                    focusFirstIn(decor);
+                    return true;
+                }
+            }
+            if ((keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                    || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && dlg.getCurrentFocus() == null && decor != null) {
+                focusFirstIn(decor);
+                return true;
+            }
+            return false;
+        });
+        if (dlg.isShowing()) {
+            initFocus.run();
+        }
     }
 
     private void addSectionHeader(String title, String sub) {
@@ -6901,6 +9348,7 @@ public class LauncherActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (mActiveTab == TAB_INFO) selectTabInternal(TAB_INFO, false);
                 if (res.ok && res.updateAvailable) {
+                    UpdateNotifier.postUpdateNotification(this, res, mPrefs);
                     if (!mUpdateDialogShowing && (manual || !mCrashDialogShowing)) {
                         showUpdateAvailableDialog(res);
                     }
@@ -7027,6 +9475,7 @@ public class LauncherActivity extends Activity {
             startApkDownloadAndInstall(res);
         });
         dialog.setOnDismissListener(d -> mUpdateDialogShowing = false);
+        wireDialogGamepadFocus(dialog);
         dialog.show();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -7110,6 +9559,7 @@ public class LauncherActivity extends Activity {
 
         box.addView(btns);
         applyLauncherFont(box);
+        wireDialogGamepadFocus(dialog);
         dialog.show();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -7211,6 +9661,7 @@ public class LauncherActivity extends Activity {
             btnCancel.setEnabled(false);
             progressTv.setText(R.string.upd_dl_cancelling);
         });
+        wireDialogGamepadFocus(dlg);
         dlg.show();
         if (dlg.getWindow() != null) {
             dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
@@ -7407,6 +9858,7 @@ public class LauncherActivity extends Activity {
             mCrashDialogShowing = false;
             if (requireAck) CrashReporter.acknowledgeCrash(this, exitTs);
         });
+        wireDialogGamepadFocus(dialog);
         dialog.show();
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);

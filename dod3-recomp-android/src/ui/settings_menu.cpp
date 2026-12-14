@@ -1125,6 +1125,12 @@ void dod3_setting_rows(std::vector<Dod3RowSpec>& rows)
     std::erase_if(rows, [](const Dod3RowSpec& r) { return r.page == PAGE_QUIT; });   /* the settings alone */
 }
 
+extern "C" {
+extern int g_audio_low_latency;
+extern int g_dod3_final_d_mode;
+void rsx_present_pace_enable(int on);
+}
+
 void dod3_settings_apply_live(const char* key, const char* v)
 {
     if (!key) return;
@@ -1150,6 +1156,7 @@ void dod3_settings_apply_live(const char* key, const char* v)
         g_rsx_fsr = (!v || !*v) ? 0
                   : (!strcmp(v, "1") || !strcmp(v, "fsr1") || !strcmp(v, "easu")) ? 1
                   : (!strcmp(v, "2") || !strcmp(v, "rcas") || !strcmp(v, "sharpen")) ? 2
+                  : (!strcmp(v, "3") || !strcmp(v, "sgsr2") || !strcmp(v, "sgsr")) ? 3
                   : 0;
     } else if (!strcmp(key, "RSX_FSR_SHARP")) {
         extern float g_rsx_fsr_sharp;
@@ -1157,6 +1164,33 @@ void dod3_settings_apply_live(const char* key, const char* v)
         if (fv < 0.0f) fv = 0.0f;
         if (fv > 1.0f) fv = 1.0f;
         g_rsx_fsr_sharp = fv;
+    } else if (!strcmp(key, "DOD3_SHADER_WAIT")) {
+        extern int g_dod3_shader_wait;
+        g_dod3_shader_wait = (!v || !*v) ? 0
+                           : (!strcmp(v, "2") || !strcmp(v, "sync") || !strcmp(v, "all")) ? 2
+                           : (!strcmp(v, "1") || !strcmp(v, "opaque") || !strcmp(v, "wait")) ? 1
+                           : 0;
+    } else if (!strcmp(key, "RSX_DYN_RES")) {
+        extern int g_rsx_dyn_res;
+        extern volatile float g_rsx_dyn_scale_req;
+        int en = (v && (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "auto"))) ? 1 : 0;
+        g_rsx_dyn_res = en;
+        if (!en) {
+            g_rsx_dyn_scale_req = 0.0f;
+            g_rsx_display_reload = 1;
+        }
+    } else if (!strcmp(key, "RSX_DYN_RES_MIN")) {
+        extern float g_rsx_dyn_res_min;
+        float fv = (v && *v) ? (float)atof(v) : 0.60f;
+        if (fv < 0.50f) fv = 0.50f;
+        if (fv > 0.90f) fv = 0.90f;
+        g_rsx_dyn_res_min = fv;
+    } else if (!strcmp(key, "DOD3_FINAL_D_MODE")) {
+        const int on = (v && (!strcmp(v, "1") || !strcmp(v, "on"))) ? 1 : 0;
+        g_audio_low_latency = on;
+        g_dod3_final_d_mode = on;
+        rsx_present_pace_enable(on);
+        dod3_sysset_set_live("DOD3_LOW_LATENCY", on ? "1" : "");
     } else if (!strcmp(key, "RSX_DISPLAY") || !strcmp(key, "RSX_VSYNC") || !strcmp(key, "RSX_SCALE") ||
                !strcmp(key, "RSX_HDR") || !strcmp(key, "RSX_HDR_WHITE") ||
                !strcmp(key, "RSX_HDR_PEAK") || !strcmp(key, "RSX_HDR_HUE")) {

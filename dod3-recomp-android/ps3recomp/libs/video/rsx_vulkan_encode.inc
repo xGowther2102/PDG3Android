@@ -1484,6 +1484,17 @@ static void eng_pso_cache_init(void)
     if (r == VK_SUCCESS) {
         fprintf(stderr, "[rsx engine/vulkan] pipeline cache ready (%zu bytes loaded from %s)\n",
                 blob_sz, (path && *path) ? path : "(memory)");
+#ifdef __ANDROID__
+        if (dod3_boot_set_stage) {
+            char detail[144];
+            if (blob_sz > 0) {
+                snprintf(detail, sizeof detail, "%.72s · %.1f MB", s_props.deviceName, (double)blob_sz / (1024.0 * 1024.0));
+            } else {
+                snprintf(detail, sizeof detail, "%.72s · Nueva caché", s_props.deviceName);
+            }
+            dod3_boot_set_stage(85, detail);
+        }
+#endif
     } else {
         s_pso_cache = VK_NULL_HANDLE;
         fprintf(stderr, "[rsx engine/vulkan] vkCreatePipelineCache failed (%d)\n", (int)r);
@@ -1549,7 +1560,7 @@ static void eng_pso_cache_save(int force)
     const ULONGLONG now_ms = GetTickCount64();
 #ifdef __ANDROID__
     if (!force && ((s_pso_last_save_ms && (now_ms - s_pso_last_save_ms) < 45000ull) ||
-                   __atomic_load_n(&s_pso_built_since_save, __ATOMIC_RELAXED) < 8)) return;
+                   __atomic_load_n(&s_pso_built_since_save, __ATOMIC_RELAXED) < 24)) return;
     if (!force && __atomic_exchange_n(&s_pso_save_busy, 1, __ATOMIC_ACQ_REL) != 0) return;
     if (force) {
         for (int w = 0; w < 100 && __atomic_load_n(&s_pso_save_busy, __ATOMIC_ACQUIRE) != 0; w++) {
@@ -1895,6 +1906,10 @@ static void eng_submit(u32 present_surface, int wait)
                 atomic_store_explicit(&s_android_surface_dirty, 0, memory_order_release);
                 atomic_store_explicit(&s_android_swapchain_dirty, 0, memory_order_release);
                 s_android_swap_retry_ms = 0;
+                if (atomic_exchange_explicit(&s_fg_turbo_pending, 0, memory_order_acq_rel) &&
+                    dod3_android_on_foreground) {
+                    dod3_android_on_foreground();
+                }
             } else {
                 eng_android_drop_surface();
                 s_android_swap_retry_ms = GetTickCount64() + 100ull;
@@ -1911,6 +1926,10 @@ static void eng_submit(u32 present_surface, int wait)
         }
     }
     if (present_surface && !s_headless && s_swap && !atomic_load_explicit(&s_android_bg, memory_order_acquire)) {
+        if (atomic_exchange_explicit(&s_fg_turbo_pending, 0, memory_order_acq_rel) &&
+            dod3_android_on_foreground) {
+            dod3_android_on_foreground();
+        }
 #else
     if (present_surface && !s_headless && s_swap) {
 #endif
@@ -1982,8 +2001,10 @@ static void eng_submit(u32 present_surface, int wait)
                         static u32 s_fsr_logged_sw, s_fsr_logged_sh, s_fsr_logged_dw, s_fsr_logged_dh;
                         if (fsr_m > 0 && (fsr_m != s_fsr_logged_m || src->w != s_fsr_logged_sw ||
                                           src->h != s_fsr_logged_sh || vw != s_fsr_logged_dw || vh != s_fsr_logged_dh)) {
-                            fprintf(stderr, "[rsx engine/vulkan] FSR 1.0 active: mode=%d (%s) %ux%u -> %ux%u (sharp=%.2f)\n",
-                                    fsr_m, (fsr_m == 1 && (src->w < vw || src->h < vh)) ? "EASU+RCAS" : "RCAS",
+                            const char* label = (fsr_m == 3) ? "SGSR2"
+                                              : (fsr_m == 1 && (src->w < vw || src->h < vh)) ? "EASU+RCAS" : "RCAS";
+                            fprintf(stderr, "[rsx engine/vulkan] Upscaler active: mode=%d (%s) %ux%u -> %ux%u (sharp=%.2f)\n",
+                                    fsr_m, label,
                                     src->w, src->h, vw, vh, rsx_fsr_sharpness());
                             s_fsr_logged_m = fsr_m;
                             s_fsr_logged_sw = src->w; s_fsr_logged_sh = src->h;
@@ -1993,11 +2014,20 @@ static void eng_submit(u32 present_surface, int wait)
                     if (s_area_pso && (src->w > vw + vw / 4 || src->h > vh + vh / 4)) {
                         const u32 ar2 = eng_present_target(&s_area_obj, vw, vh);
                         if (ar2) { eng_present_pass(s_area_pso, shown, ar2); shown = ar2; }
+                    } else if (fsr_m == 3 && s_sgsr2_pso && (src->w < vw || src->h < vh)) {
+                        const u32 sgsr_t = eng_present_target_2slot(s_fsr_easu_obj, vw, vh);
+                        if (sgsr_t) {
+                            const float k[8] = { rsx_fsr_sharpness(), 1.0f / (float)src->w, 1.0f / (float)src->h,
+                                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+                            eng_helper_constants(k, 8);
+                            eng_present_pass(s_sgsr2_pso, shown, sgsr_t);
+                            shown = sgsr_t;
+                        }
                     } else if (fsr_m == 1 && s_fsr_easu_pso && (src->w < vw || src->h < vh)) {
                         const u32 easu = eng_present_target_2slot(s_fsr_easu_obj, vw, vh);
                         if (easu) { eng_present_pass(s_fsr_easu_pso, shown, easu); shown = easu; }
                     }
-                    if (fsr_m > 0 && s_fsr_rcas_pso) {
+                    if ((fsr_m == 1 || fsr_m == 2) && s_fsr_rcas_pso) {
                         EngObj* cur = eng_owner(shown);
                         if (cur && cur->w <= 16384 && cur->h <= 16384) {
                             const float sharp = rsx_fsr_sharpness();
@@ -2132,6 +2162,10 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
         const VkResult pr = vkQueuePresentKHR(s_queue, &pi);
 #ifdef __ANDROID__
+        if ((pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) && !s_boot_presented_sent) {
+            s_boot_presented_sent = 1;
+            if (dod3_boot_set_stage) dod3_boot_set_stage(100, NULL);
+        }
         if ((pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) && !s_probe_cleared && ++s_present_frames >= 3) {
             s_probe_cleared = 1;
             if (dod3_vk_clear_probe_lock) dod3_vk_clear_probe_lock();
@@ -2891,6 +2925,9 @@ static int eng_init_device_once(int try_custom)
     vkGetPhysicalDeviceMemoryProperties(s_phys, &s_memprops);
     fprintf(stderr, "[rsx engine/vulkan] device: %s (Vulkan %u.%u.%u)\n", s_props.deviceName,
             VK_API_VERSION_MAJOR(s_props.apiVersion), VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion));
+#ifdef __ANDROID__
+    if (dod3_boot_set_stage) dod3_boot_set_stage(75, s_props.deviceName);
+#endif
     {
 #ifdef __ANDROID__
         const VkFormat pref_d = VK_FORMAT_D24_UNORM_S8_UINT;
@@ -3056,6 +3093,9 @@ static int eng_init_device_once(int try_custom)
     s_pending.depth_bounds_max = 1.0f;
     vkGetDeviceQueue(s_dev, s_qfam, 0, &s_queue);
     eng_pso_cache_init();
+#ifdef __ANDROID__
+    if (dod3_boot_set_stage) dod3_boot_set_stage(90, NULL);
+#endif
 
     /* The timeline (Vulkan 1.2+) or VkFence ring (Vulkan 1.1), per-slot pools, query pools and semaphores. */
     memset(s_slot_fence, 0, sizeof s_slot_fence);
@@ -3243,8 +3283,12 @@ static int eng_init_device_once(int try_custom)
                                     VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT);
     s_fsr_rcas_pso = eng_helper_pso(eng_module(kPresentFsrRcasHLSL, RSX_SPV_STAGE_FRAGMENT, "present fsr rcas"),
                                     VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT);
-    fprintf(stderr, "[rsx engine/vulkan] FSR 1.0 pipelines: easu=%s rcas=%s\n",
-            s_fsr_easu_pso ? "ready" : "FAILED", s_fsr_rcas_pso ? "ready" : "FAILED");
+    s_sgsr2_pso = eng_helper_pso(eng_module(kPresentSgsr2HLSL, RSX_SPV_STAGE_FRAGMENT, "present sgsr2"),
+                                 VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT);
+    fprintf(stderr, "[rsx engine/vulkan] Upscaler pipelines: easu=%s rcas=%s sgsr2=%s\n",
+            s_fsr_easu_pso ? "ready" : "FAILED",
+            s_fsr_rcas_pso ? "ready" : "FAILED",
+            s_sgsr2_pso ? "ready" : "FAILED");
     /* RSX_HDR's present pass (kPresentHdrHLSL): its entry renamed main, its
      * sampler at s0 and its constants at b1, the fragment stage's buffer. Its
      * pipeline is made for the swap chain's format (eng_hdr_pso). */
@@ -3279,6 +3323,7 @@ static int eng_init_device(void)
         if (dod3_vk_write_probe_lock) dod3_vk_write_probe_lock();
         if (eng_init_device_once(1) == 0) {
             if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+            if (dod3_vk_set_device_id) dod3_vk_set_device_id(s_props.deviceID);
             if (dod3_vk_set_active_info) {
                 dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 1, NULL);
             }
@@ -3291,6 +3336,7 @@ static int eng_init_device(void)
         if (dod3_vk_force_system_pipeline_cache) dod3_vk_force_system_pipeline_cache();
         if (eng_init_device_once(0) != 0) return -1;
         if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+        if (dod3_vk_set_device_id) dod3_vk_set_device_id(s_props.deviceID);
         if (dod3_vk_set_active_info) {
             dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 0, "init_failed");
         }
@@ -3300,6 +3346,7 @@ static int eng_init_device(void)
     }
     if (eng_init_device_once(0) != 0) return -1;
     if (dod3_vk_apply_turbo_if_wanted) dod3_vk_apply_turbo_if_wanted();
+    if (dod3_vk_set_device_id) dod3_vk_set_device_id(s_props.deviceID);
     if (dod3_vk_set_active_info) {
         dod3_vk_set_active_info(s_props.deviceName, s_props.vendorID, s_props.driverVersion, 0, NULL);
     }
@@ -3359,6 +3406,7 @@ static void eng_release_device_inner(int destroy_window)
             if (s_area_pso) { vkDestroyPipeline(s_dev, s_area_pso, NULL); s_area_pso = VK_NULL_HANDLE; }
             if (s_fsr_easu_pso) { vkDestroyPipeline(s_dev, s_fsr_easu_pso, NULL); s_fsr_easu_pso = VK_NULL_HANDLE; }
             if (s_fsr_rcas_pso) { vkDestroyPipeline(s_dev, s_fsr_rcas_pso, NULL); s_fsr_rcas_pso = VK_NULL_HANDLE; }
+            if (s_sgsr2_pso) { vkDestroyPipeline(s_dev, s_sgsr2_pso, NULL); s_sgsr2_pso = VK_NULL_HANDLE; }
             if (s_present_hdr_pso) { vkDestroyPipeline(s_dev, s_present_hdr_pso, NULL); s_present_hdr_pso = VK_NULL_HANDLE; }
             s_present_hdr_ps = VK_NULL_HANDLE;
             if (s_swap_pso) { vkDestroyPipeline(s_dev, s_swap_pso, NULL); s_swap_pso = VK_NULL_HANDLE; }
@@ -3433,7 +3481,14 @@ static void eng_release_device_inner(int destroy_window)
 #ifdef _WIN32
         if (s_hwnd) { DestroyWindow(s_hwnd); s_hwnd = NULL; }
 #else
-        if (s_hwnd) { SDL_DestroyWindow(s_hwnd); s_hwnd = NULL; }
+        if (s_hwnd) {
+#ifdef __ANDROID__
+            SDL_DelEventWatch(eng_sdl_lifecycle_watch, NULL);
+            atomic_store_explicit(&s_fg_turbo_pending, 0, memory_order_release);
+#endif
+            SDL_DestroyWindow(s_hwnd);
+            s_hwnd = NULL;
+        }
 #endif
     }
 }
@@ -3730,11 +3785,15 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetB
     atomic_store_explicit(&s_android_surface_dirty, 1, memory_order_release);
     atomic_store_explicit(&s_android_bg, bg ? 1 : 0, memory_order_release);
     if (bg) {
+        atomic_store_explicit(&s_fg_turbo_pending, 0, memory_order_release);
+        if (dod3_android_on_background) dod3_android_on_background();
         for (int i = 0; i < 80 && atomic_load_explicit(&s_android_in_present, memory_order_acquire); i++) {
             struct timespec ts = { 0, 1000000L };
             nanosleep(&ts, NULL);
         }
         if (s_pso_built_since_save > 0) eng_pso_cache_save(1);
+    } else {
+        atomic_store_explicit(&s_fg_turbo_pending, 1, memory_order_release);
     }
 }
 #endif

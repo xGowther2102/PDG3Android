@@ -43,6 +43,8 @@
 
 #define VFS_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "DOD3VFS", __VA_ARGS__)
 #define VFS_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "DOD3VFS", __VA_ARGS__)
+
+extern "C" void dod3_boot_set_stage(int stage, const char* detail) __attribute__((weak));
 #define VFS_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "DOD3VFS", __VA_ARGS__)
 
 extern "C" {
@@ -683,6 +685,7 @@ bool mount_pkg(const fs::path& pkg_path, const fs::path& cache_dir, bool allow_m
         std::error_code ec;
         uintmax_t sz = fs::exists(eboot_dst, ec) ? fs::file_size(eboot_dst, ec) : 0;
         if (sz < 20000000) {
+            if (dod3_boot_set_stage) dod3_boot_set_stage(35, "EBOOT.BIN -> EBOOT_101.ELF");
             VFS_LOGI("Decrypting Update 1.01 EBOOT.BIN -> %s ...", eboot_dst.c_str());
             std::vector<uint8_t> self_bytes, elf_bytes;
             std::string derr;
@@ -1105,6 +1108,7 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
              base_dir, isos.size(), pkgs.size(), zips.size(), undub_dirs.size(), allow_mods ? "ON" : "OFF");
 
     bool iso_ok = false;
+    if (dod3_boot_set_stage) dod3_boot_set_stage(20, "ISO · Update 1.01");
     for (const auto& p : isos) {
         if (mount_iso(p, cache_dir)) {
             iso_ok = true;
@@ -1161,6 +1165,14 @@ extern "C" bool dod3_android_vfs_init(const char* base_dir)
         ps3_vfs_virtual_opendir = vfs_hook_opendir;
         ps3_vfs_virtual_readdir = vfs_hook_readdir;
         ps3_vfs_virtual_closedir = vfs_hook_closedir;
+        if (dod3_boot_set_stage) {
+            char vbuf[96];
+            snprintf(vbuf, sizeof vbuf, "%zu archivos%s%s",
+                     g_vfs.files.size(),
+                     g_vfs.spanish_active ? " · ES" : "",
+                     g_vfs.undub_active ? " · Undub" : "");
+            dod3_boot_set_stage(45, vbuf);
+        }
         VFS_LOGI("Direct-Archive VFS READY: %zu virtual files, %zu virtual dirs, spanish=%d, eboot=%s",
                  g_vfs.files.size(), g_vfs.dirs.size(), g_vfs.spanish_active ? 1 : 0,
                  g_vfs.eboot_path.empty() ? "(missing)" : g_vfs.eboot_path.c_str());

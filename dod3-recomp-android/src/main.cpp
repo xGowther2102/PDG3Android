@@ -58,6 +58,8 @@
 #include "ps3recomp/libs/network/trophy_host.h" /* ps3recomp: trophy pack folder */
 #ifdef __ANDROID__
 #include <android/log.h>
+#include "kernel/android_adpf.h"
+#include "kernel/android_vk_driver.h"
 #endif
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -83,6 +85,9 @@
 #endif
 #ifdef __linux__
 #include <sys/prctl.h>                   /* PR_SET_TIMERSLACK */
+#ifdef __ANDROID__
+#include <sys/syscall.h>                 /* SYS_gettid */
+#endif
 #endif
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -274,10 +279,16 @@ extern "C" unsigned ppu_boot_frames_presented(void) { return (unsigned)g_frames_
 
 static void frame_cpu_tick(void);
 static void trace(uint32_t type, uint32_t a, uint32_t b);
+#ifdef __ANDROID__
+static void adpf_on_present(void);
+#endif
 static void present_guest_frame(void)
 {
     trace(4, 0, 0);
     rsx_backend_present();
+#ifdef __ANDROID__
+    adpf_on_present();
+#endif
     frame_cpu_tick();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
@@ -500,6 +511,15 @@ static void usleep_site_report(double secs)
 static int guest_usleep_hook(uint32_t lr, uint64_t usec)
 {
     slack_apply();
+#ifdef __ANDROID__
+    {
+        thread_local bool s_adpf_guest_reg = false;
+        if (!s_adpf_guest_reg) {
+            s_adpf_guest_reg = true;
+            dod3_adpf_register_thread((int32_t)syscall(SYS_gettid));
+        }
+    }
+#endif
     if (s_usleep_sites < 0) s_usleep_sites = getenv("DOD3_USLEEP_SITES") ? 1 : 0;
     if (s_usleep_sites) usleep_site_note(lr, usec);
     if (s_trace) trace(1, lr, (uint32_t)usec);
@@ -668,7 +688,8 @@ static void apply_fps_unlock(void)
     const char* e = getenv("DOD3_FPS");
 #ifdef __ANDROID__
     const char* pp = getenv("RSX_PRESENT_PACE");
-    const int pace_on = (pp && pp[0] == '1') ? 1 : 0;
+    const char* fd = getenv("DOD3_FINAL_D_MODE");
+    const int pace_on = ((pp && pp[0] == '1') || (fd && (!strcmp(fd, "1") || !strcmp(fd, "on")))) ? 1 : 0;
 #else
     const int pace_on = 1;
 #endif
@@ -711,6 +732,46 @@ static void apply_fps_unlock(void)
         fprintf(stderr, "[fps] frame rate %s (smoothing off, vblank %u Hz)\n", adaptive ? "adaptive" : "uncapped",
                 s_vblank_mult * s_fps_target);
 }
+
+#ifdef __ANDROID__
+static void adpf_on_present(void)
+{
+    thread_local bool s_reg = false;
+    if (!s_reg) {
+        s_reg = true;
+        dod3_adpf_register_thread((int32_t)syscall(SYS_gettid));
+    }
+    static uint64_t s_adpf_last_us = 0;
+    const uint64_t now_us = dod3_now_us();
+    if (s_adpf_last_us != 0 && now_us > s_adpf_last_us) {
+        const uint64_t delta_us = now_us - s_adpf_last_us;
+        if (delta_us <= 250000ULL) {
+            const int64_t target_ns = (s_fps_lock > 0)
+                    ? (1000000000LL / (int64_t)s_fps_lock)
+                    : (s_fps_lock == 0 ? 16666667LL : 33333333LL);
+            dod3_adpf_frame(target_ns, (int64_t)delta_us * 1000LL);
+        }
+    }
+    s_adpf_last_us = now_us;
+}
+
+extern "C" void dod3_android_on_background(void)
+{
+    dod3_vk_suspend_turbo();
+    dod3_adpf_reset_clock();
+}
+
+extern "C" void dod3_android_on_foreground(void)
+{
+    dod3_vk_apply_turbo_if_wanted();
+    dod3_adpf_reset_clock();
+}
+
+extern "C" void dod3_android_on_focus_gained(void)
+{
+    dod3_vk_boost_turbo_reapply();
+}
+#endif
 
 /* The rendering thread's idle tick. With no render commands to run -- a
  * movie playing, a loading screen up while the game thread loads -- Unreal's
@@ -1539,6 +1600,38 @@ Java_com_pdg3android_xgowther2102_Dod3Activity_nativeRunPhotoAction(JNIEnv*, jcl
     run_photo_action((int)action);
 }
 
+static std::atomic<int> s_boot_stage{ 5 };
+static std::mutex s_boot_mu;
+static char s_boot_detail[160] = "";
+
+extern "C" void dod3_boot_set_stage(int stage, const char* detail)
+{
+    std::lock_guard<std::mutex> lk(s_boot_mu);
+    const int cur = s_boot_stage.load(std::memory_order_relaxed);
+    if (stage < cur && stage != 75) return;
+    s_boot_stage.store(stage, std::memory_order_relaxed);
+    if (detail && *detail) {
+        snprintf(s_boot_detail, sizeof s_boot_detail, "%s", detail);
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetBootStage(JNIEnv*, jclass)
+{
+    return (jint)s_boot_stage.load(std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetBootDetail(JNIEnv* env, jclass)
+{
+    char copy[160];
+    {
+        std::lock_guard<std::mutex> lk(s_boot_mu);
+        snprintf(copy, sizeof copy, "%s", s_boot_detail);
+    }
+    return env->NewStringUTF(copy);
+}
+
 #ifdef DOD3_A_VIEWPORT_EXEC
 static bool is_buggy_show_camfrustums(uint32_t cmd_ea)
 {
@@ -1649,6 +1742,10 @@ void dod3_quit()
     fprintf(stderr, "[rsx] window closed -- exiting\n");
     fflush(stdout);
     fflush(stderr);
+#ifdef __ANDROID__
+    dod3_adpf_shutdown();
+    dod3_vk_release_turbo();
+#endif
     pgo_write();
 #ifdef _WIN32
     TerminateProcess(GetCurrentProcess(), 0);
@@ -2541,6 +2638,9 @@ static DWORD WINAPI frame_clock(LPVOID)
             const uint64_t pump_now = dod3_now_us();
             if (pump_now - last_pump >= 2000) {
                 last_pump = pump_now;
+#ifdef __ANDROID__
+                dod3_vk_tick_turbo(pump_now);
+#endif
                 s_walker_phase.store(4, std::memory_order_relaxed);
                 if (rsx_backend_pump() != 0) window_closed_exit();
                 if (s_quit_asked.load(std::memory_order_relaxed) && !ps3_savedata_busy()) window_closed_exit();
@@ -2945,6 +3045,18 @@ int main(int argc, char** argv)
             setenv("PS3RECOMP_VK_PIPELINE_CACHE", pc.c_str(), 1);
         }
     }
+    if (!getenv("PS3RECOMP_GUEST_DIR")) {
+        const char* base = getenv("DOD3_INSTALL_BASE");
+        if (base && *base) {
+            std::string gd = std::string(base) + "/cache/guest";
+            std::error_code ec;
+            std::filesystem::create_directories(gd, ec);
+            setenv("PS3RECOMP_GUEST_DIR", gd.c_str(), 1);
+        }
+    }
+    if (const char* fd = getenv("DOD3_FINAL_D_MODE"); fd && (!strcmp(fd, "1") || !strcmp(fd, "on"))) {
+        setenv("DOD3_LOW_LATENCY", "1", 0);
+    }
     if (!getenv("PAD_MAPPINGS")) {
         const char* base = getenv("DOD3_INSTALL_BASE");
         if (base && *base) {
@@ -3072,6 +3184,7 @@ int main(int argc, char** argv)
         /* dod3.ini is the data folder's from here (the executable's may be read-only) */
         s_exe_path = std::string(data) + "/dod3";
 #ifdef __ANDROID__
+        dod3_boot_set_stage(15, nullptr);
         if (dod3_android_vfs_init(data)) {
             snprintf(s_release_elf, sizeof s_release_elf, "%s", dod3_android_vfs_eboot_path());
             static std::string s_trophy_pack_dir = std::string(data) + "/cache";
@@ -3324,6 +3437,9 @@ int main(int argc, char** argv)
     }
 
     dod3_boot_mark("the guest address space");
+#ifdef __ANDROID__
+    dod3_boot_set_stage(55, "EBOOT_101.ELF");
+#endif
     uint32_t entry = ppu_load_elf(argv[1]);
     dod3_boot_mark("the ELF loaded");
     if (!entry) {
@@ -3390,6 +3506,9 @@ int main(int argc, char** argv)
 #ifdef DOD3_DECOMP
     dod3_decomp_init();
 #endif
+#ifdef __ANDROID__
+    dod3_boot_set_stage(65, "799 funciones ARM64");
+#endif
     dod3_boot_mark("the function table registered");
     dod3_load_log_start();   /* DOD3_LOAD_LOG: patches/load_idle.cpp */
     dod3_settings_menu_install();   /* the Graphics Settings page's two natives */
@@ -3430,6 +3549,9 @@ int main(int argc, char** argv)
 
     dod3_boot_mark("HLE modules and syscalls registered");
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n", entry, STACK_TOP);
+#ifdef __ANDROID__
+    dod3_boot_set_stage(70, nullptr);
+#endif
 
 #if defined(__APPLE__) || defined(__linux__)
     /* AppKit only creates windows on the main thread, and the Metal backend's
