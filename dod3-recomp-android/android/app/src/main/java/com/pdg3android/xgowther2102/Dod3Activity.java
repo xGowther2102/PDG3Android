@@ -75,13 +75,20 @@ public class Dod3Activity extends SDLActivity {
     public static final int PERF_POS_CENTER = 1;
     public static final int PERF_POS_RIGHT  = 2;
 
+    public static final String EXTRA_RESTART_GAME = "com.pdg3android.EXTRA_RESTART_GAME";
+
     private VirtualPadView mPadView;
     private TextView mFpsView;
     private FrameLayout mExitOverlay;
     private LinearLayout mBackBarCard;
+    private TextView mBackRestartBtn;
     private LinearLayout mExitConfirmCard;
     private LinearLayout mQuickMenuCard;
+    private TextView mQmRestartHdrBtn;
+    private LinearLayout mQmRestartBanner;
     private int mQmActiveTab = 0;
+    private boolean mPendingRestartNotice = false;
+    private boolean mRestartAfterExit = false;
     private LinearLayout mTrophyToastView;
     private LinearLayout mPhotoBarView;
     private LinearLayout mPhotoLegendRow;
@@ -171,6 +178,7 @@ public class Dod3Activity extends SDLActivity {
             String driverId, String driverLabel,
             String probeLockPath, boolean turbo, boolean turnipSysmem);
     private static native String nativeGetVulkanDriverInfo();
+    private static native void nativeSetAdrenoTurbo(boolean enabled);
     private static native int nativeGetBootStage();
     private static native String nativeGetBootDetail();
 
@@ -1116,6 +1124,7 @@ public class Dod3Activity extends SDLActivity {
             if (mPadView != null) mPadView.resetTouches();
             UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
             if (mBackBarCard != null) {
+                refreshBackRestartStyle(ConsoleTheme.currentPalette(this), getResources().getDisplayMetrics().density);
                 mBackBarCard.setVisibility(View.VISIBLE);
                 float d = getResources().getDisplayMetrics().density;
                 mBackBarCard.setAlpha(0f);
@@ -1125,13 +1134,17 @@ public class Dod3Activity extends SDLActivity {
             }
             if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.GONE);
             if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
+            mExitOverlay.setBackgroundColor(0xB8060609);
             mExitOverlay.setVisibility(View.VISIBLE);
             mExitOverlay.bringToFront();
         }
     }
 
     private void hideExitOverlay() {
-        if (mExitOverlay != null) mExitOverlay.setVisibility(View.GONE);
+        if (mExitOverlay != null) {
+            mExitOverlay.setBackgroundColor(0xB8060609);
+            mExitOverlay.setVisibility(View.GONE);
+        }
         if (mBackBarCard != null) mBackBarCard.setVisibility(View.VISIBLE);
         if (mExitConfirmCard != null) mExitConfirmCard.setVisibility(View.GONE);
         if (mQuickMenuCard != null) mQuickMenuCard.setVisibility(View.GONE);
@@ -1228,6 +1241,16 @@ public class Dod3Activity extends SDLActivity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         cLp2.rightMargin = Math.round(7 * d);
         btnRow.addView(btnCam, cLp2);
+
+        mBackRestartBtn = makeBarBtn(pal, d, "\u21BB", false);
+        mBackRestartBtn.setContentDescription(es ? "Reiniciar juego" : "Restart game");
+        mBackRestartBtn.setPadding(Math.round(11 * d), Math.round(8 * d), Math.round(11 * d), Math.round(8 * d));
+        refreshBackRestartStyle(pal, d);
+        mBackRestartBtn.setOnClickListener(v -> confirmAndRestartGame());
+        LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rsLp.rightMargin = Math.round(7 * d);
+        btnRow.addView(mBackRestartBtn, rsLp);
 
         TextView btnResume = makeBarBtn(pal, d, getString(R.string.exit_overlay_resume), true);
         btnResume.setOnClickListener(v -> {
@@ -1352,6 +1375,29 @@ public class Dod3Activity extends SDLActivity {
         mLayout.addView(mExitOverlay, oLp);
     }
 
+    private void applyQuickMenuStyle(ConsoleTheme.Palette pal, float d) {
+        if (mQuickMenuCard == null) return;
+        SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+        boolean rightSide = "right".equals(prefs.getString("qm_side", "left"));
+        int opPct = clampInt(prefs.getInt("qm_opacity", 95), 45, 100);
+        android.view.ViewGroup.LayoutParams rawLp = mQuickMenuCard.getLayoutParams();
+        if (rawLp instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams qlp = (FrameLayout.LayoutParams) rawLp;
+            int wantGrav = rightSide ? Gravity.END : Gravity.START;
+            if (qlp.gravity != wantGrav) {
+                qlp.gravity = wantGrav;
+                mQuickMenuCard.setLayoutParams(qlp);
+            }
+        }
+        int alpha = Math.max(100, Math.min(255, Math.round(255f * opPct / 100f)));
+        int bgCol = Color.argb(alpha, Color.red(pal.panelSolid), Color.green(pal.panelSolid), Color.blue(pal.panelSolid));
+        mQuickMenuCard.setBackground(ConsoleTheme.sharpRect(bgCol, pal.border, Math.round(1 * d), 0));
+        if (mExitOverlay != null) {
+            int scrimAlpha = Math.max(24, Math.min(184, Math.round(135f * opPct / 100f)));
+            mExitOverlay.setBackgroundColor(Color.argb(scrimAlpha, 6, 6, 10));
+        }
+    }
+
     private void showQuickMenuPanel() {
         showQuickMenuPanel(false);
     }
@@ -1361,11 +1407,49 @@ public class Dod3Activity extends SDLActivity {
         final float d = getResources().getDisplayMetrics().density;
         final ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
         final boolean es = isSpanishUi();
+        final SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
         IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
         mQuickMenuCard.removeAllViews();
+        applyQuickMenuStyle(pal, d);
 
         LinearLayout hdrBar = ConsoleTheme.buildIvoryHeader(
                 this, pal, getString(R.string.qm_title).toUpperCase(Locale.ROOT), null);
+
+        mQmRestartHdrBtn = new TextView(this);
+        mQmRestartHdrBtn.setText("\u21BB");
+        mQmRestartHdrBtn.setContentDescription(es ? "Reiniciar juego" : "Restart game");
+        mQmRestartHdrBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        mQmRestartHdrBtn.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        mQmRestartHdrBtn.setPadding(Math.round(8 * d), Math.round(3 * d), Math.round(8 * d), Math.round(3 * d));
+        refreshQmRestartHeaderStyle(pal, d);
+        LinearLayout.LayoutParams qmRsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qmRsLp.rightMargin = Math.round(6 * d);
+        mQmRestartHdrBtn.setOnClickListener(v -> confirmAndRestartGame());
+        hdrBar.addView(mQmRestartHdrBtn, qmRsLp);
+
+        final TextView btnSide = new TextView(this);
+        boolean curRight = "right".equals(prefs.getString("qm_side", "left"));
+        btnSide.setText(curRight ? (es ? "⇄ Izq" : "⇄ L") : (es ? "⇄ Der" : "⇄ R"));
+        btnSide.setTextColor(pal.ink);
+        btnSide.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        btnSide.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        btnSide.setPadding(Math.round(8 * d), Math.round(4 * d), Math.round(8 * d), Math.round(4 * d));
+        btnSide.setBackground(ConsoleTheme.rippleSharp(0x22000000, pal.borderStrong, Math.round(1 * d), 0));
+        LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sideLp.rightMargin = Math.round(6 * d);
+        btnSide.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.MOVE);
+            boolean wasRight = "right".equals(prefs.getString("qm_side", "left"));
+            String nextSide = wasRight ? "left" : "right";
+            prefs.edit().putString("qm_side", nextSide).apply();
+            btnSide.setText("right".equals(nextSide) ? (es ? "⇄ Izq" : "⇄ L") : (es ? "⇄ Der" : "⇄ R"));
+            applyQuickMenuStyle(pal, d);
+            if (mQmActiveTab == 1) showQuickMenuPanel(false);
+        });
+        hdrBar.addView(btnSide, sideLp);
+
         TextView btnClose = new TextView(this);
         btnClose.setText(getString(R.string.exit_overlay_resume));
         btnClose.setTextColor(Color.WHITE);
@@ -1393,25 +1477,27 @@ public class Dod3Activity extends SDLActivity {
             }
         } catch (Throwable ignored) {}
 
-        // 3 sharp sub-tabs: AJUSTES | TRUCOS | EBOOT 1.01
+        // 4 sharp sub-tabs: GRÁFICOS | AJUSTES | TRUCOS | EBOOT 1.01
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
         tabRow.setBackgroundColor(0xE80A0A0E);
         String[] tabNames = {
+            es ? "GR\u00C1FICOS" : "GRAPHICS",
             es ? "AJUSTES" : "SETTINGS",
             es ? "TRUCOS" : "CHEATS",
             "EBOOT 1.01"
         };
-        if (mQmActiveTab < 0 || mQmActiveTab > 2) mQmActiveTab = 0;
-        for (int i = 0; i < 3; i++) {
+        if (mQmActiveTab < 0 || mQmActiveTab > 3) mQmActiveTab = 0;
+        for (int i = 0; i < 4; i++) {
             final int ti = i;
             boolean sel = (i == mQmActiveTab);
             TextView tb = new TextView(this);
             tb.setText(tabNames[i]);
             tb.setGravity(Gravity.CENTER);
-            tb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tb.setSingleLine(true);
+            tb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.8f);
             tb.setTypeface(Typeface.SERIF, Typeface.BOLD);
-            tb.setPadding(Math.round(6 * d), Math.round(8 * d), Math.round(6 * d), Math.round(8 * d));
+            tb.setPadding(Math.round(4 * d), Math.round(8 * d), Math.round(4 * d), Math.round(8 * d));
             tb.setTextColor(sel ? pal.ink : pal.muted);
             tb.setBackground(sel
                     ? ConsoleTheme.topAccentRect(pal.ivory, pal.accentBright, Color.TRANSPARENT, Math.round(2 * d), 0)
@@ -1433,6 +1519,33 @@ public class Dod3Activity extends SDLActivity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(Math.round(12 * d), Math.round(8 * d), Math.round(12 * d), Math.round(14 * d));
+
+        final boolean qmEs = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
+        mQmRestartBanner = new LinearLayout(this);
+        mQmRestartBanner.setOrientation(LinearLayout.HORIZONTAL);
+        mQmRestartBanner.setGravity(Gravity.CENTER_VERTICAL);
+        mQmRestartBanner.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+        mQmRestartBanner.setBackground(ConsoleTheme.topAccentRect(
+                pal.rowBg, pal.accentBright, pal.borderStrong, Math.round(2 * d), Math.max(1, Math.round(d))));
+        TextView rbTxt = new TextView(this);
+        rbTxt.setText(qmEs
+                ? "\u21BB Reinicio necesario para aplicar los cambios"
+                : "\u21BB Restart required to apply pending changes");
+        rbTxt.setTextColor(pal.text);
+        rbTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        rbTxt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        LinearLayout.LayoutParams rbTxtLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rbTxtLp.rightMargin = Math.round(8 * d);
+        mQmRestartBanner.addView(rbTxt, rbTxtLp);
+        TextView rbBtn = makeQmToolPill(d, qmEs ? "\u21BB Reiniciar" : "\u21BB Restart", true);
+        rbBtn.setOnClickListener(v -> confirmAndRestartGame());
+        mQmRestartBanner.addView(rbBtn);
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rbLp.bottomMargin = Math.round(8 * d);
+        mQmRestartBanner.setVisibility((mPendingRestartNotice && (mQmActiveTab == 0 || mQmActiveTab == 1))
+                ? View.VISIBLE : View.GONE);
+        body.addView(mQmRestartBanner, rbLp);
 
         if (mQmActiveTab == 0) {
             final SocProfileDb.Profile sp = SocProfileDb.resolve(this, new File("/sdcard/Drakengard3"));
@@ -1496,6 +1609,7 @@ public class Dod3Activity extends SDLActivity {
                 TextView btnApplyRec = makeQmToolPill(d, es ? "Aplicar Recomendado" : "Apply Recommended", true);
                 btnApplyRec.setOnClickListener(v -> {
                     UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                    boolean lowRamChanged = ini.getBool("DOD3_LOW_RAM", false) != sp.lowRam;
                     applyLiveIni(ini, "RSX_SCALE", sp.scale);
                     applyLiveIni(ini, "RSX_DYN_RES", "1");
                     applyLiveIni(ini, "RSX_DYN_RES_MIN", sp.dynMin);
@@ -1507,6 +1621,7 @@ public class Dod3Activity extends SDLActivity {
                     applyLiveIni(ini, "DOD3_SHADOWS", sp.shadows);
                     applyLiveIni(ini, "DOD3_TEX_QUALITY", sp.texQuality);
                     applyLiveIni(ini, "DOD3_LOW_RAM", sp.lowRam ? "1" : "");
+                    if (lowRamChanged) markRestartRequired();
                     showQuickMenuPanel(false);
                 });
                 recHdr.addView(btnApplyRec);
@@ -1514,6 +1629,8 @@ public class Dod3Activity extends SDLActivity {
             recBox.addView(recHdr);
             body.addView(recBox, rblp);
 
+            final boolean qmAdreno = (sp.hw.vendorId == 0x5143)
+                    || (sp.hw.gpuName != null && sp.hw.gpuName.toLowerCase(Locale.ROOT).contains("adreno"));
             boolean qmEsTop = "es".equalsIgnoreCase(Locale.getDefault().getLanguage());
             LinearLayout presetBar = new LinearLayout(this);
             presetBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1550,26 +1667,67 @@ public class Dod3Activity extends SDLActivity {
                 applyLiveIni(ini, "RSX_SCALE", "1");
                 applyLiveIni(ini, "DOD3_FPS", "60");
                 applyLiveIni(ini, "RSX_DYN_RES", "1");
-                applyLiveIni(ini, "RSX_FSR", "3");
+                applyLiveIni(ini, "RSX_FSR", qmAdreno ? "3" : "1");
                 showQuickMenuPanel(false);
             });
             presetBar.addView(pillSmooth, pillLp2);
 
-            TextView pillShot = makeQmToolPill(d, qmEsTop ? "Captura PNG" : "Screenshot", false);
+            TextView pillShot = makeQmToolPill(d, qmEs ? "Captura PNG" : "Screenshot", false);
             pillShot.setGravity(Gravity.CENTER);
             pillShot.setOnClickListener(v -> captureCleanScreenshot());
             presetBar.addView(pillShot, pillLp3);
             body.addView(presetBar, pbLp);
 
+            addQmLabel(body, d, qmEs ? "PANTALLA Y ESCALADO" : "DISPLAY & UPSCALING");
             addQmChoice(body, d, getString(R.string.gfx_res_title),
-                    new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x" },
-                    new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5" },
+                    new String[]{ "0.5x", "0.67x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x" },
+                    new String[]{ "0.5", "0.67", "0.75", "1", "1.25", "1.5", "2" },
                     rawScale, v -> applyLiveIni(ini, "RSX_SCALE", v));
+
+            addQmSwitch(body, d, qmEs ? "Resoluci\u00F3n Din\u00E1mica" : "Dynamic Resolution",
+                    ini.getBool("RSX_DYN_RES", false),
+                    on -> applyLiveIni(ini, "RSX_DYN_RES", on ? "1" : ""));
+
+            addQmChoice(body, d, qmEs ? "Piso Din\u00E1mico" : "Dynamic Floor",
+                    new String[]{ "50%", "60%", "75%" },
+                    new String[]{ "0.5", "0.6", "0.75" },
+                    ini.get("RSX_DYN_RES_MIN", "0.6"), v -> applyLiveIni(ini, "RSX_DYN_RES_MIN", v));
 
             addQmChoice(body, d, getString(R.string.gfx_fps_title),
                     new String[]{ "30", "40", "45", "60", "90", "120", getString(R.string.home_fps_adaptive), getString(R.string.home_fps_uncapped) },
                     new String[]{ "", "40", "45", "60", "90", "120", "adaptive", "uncapped" },
                     ini.get("DOD3_FPS", ""), v -> applyLiveIni(ini, "DOD3_FPS", v));
+
+            addQmSwitch(body, d, getString(R.string.gfx_vsync_title),
+                    ini.getBool("RSX_VSYNC", true),
+                    on -> applyLiveIni(ini, "RSX_VSYNC", on ? "1" : "0"));
+
+            addQmSwitch(body, d, getString(R.string.gfx_pace_title),
+                    ini.getBool("RSX_PRESENT_PACE", false),
+                    on -> applyLiveIni(ini, "RSX_PRESENT_PACE", on ? "1" : "0"));
+
+            addQmSwitch(body, d, qmEs ? "Omitir Oclusi\u00F3n (Reinicio)" : "Skip Occlusion (Restart)",
+                    ini.getBool("RSX_SKIP_OCCLUSION", true),
+                    on -> {
+                        applyLiveIni(ini, "RSX_SKIP_OCCLUSION", on ? "1" : "0");
+                        markRestartRequired();
+                    });
+
+            String qmFsrVal = ini.get("RSX_FSR", "").toLowerCase(Locale.ROOT);
+            if (!qmAdreno && "3".equals(qmFsrVal)) qmFsrVal = "1";
+            addQmChoice(body, d, getString(R.string.gfx_fsr_title),
+                    qmAdreno
+                            ? new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS", "SGSR2" }
+                            : new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS" },
+                    qmAdreno
+                            ? new String[]{ "", "1", "2", "3" }
+                            : new String[]{ "", "1", "2" },
+                    qmFsrVal, v -> applyLiveIni(ini, "RSX_FSR", v));
+
+            addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
+                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
+                    ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
 
             addQmChoice(body, d, getString(R.string.gfx_aspect_title),
                     new String[]{ "16:9", "16:10", getString(R.string.opt_auto), "20:9", "21:9" },
@@ -1581,52 +1739,158 @@ public class Dod3Activity extends SDLActivity {
                     new String[]{ "", "5", "10", "15", "20", "25", "30" },
                     ini.get("DOD3_FOV", ""), v -> applyLiveIni(ini, "DOD3_FOV", v));
 
-            addQmChoice(body, d, getString(R.string.gfx_fsr_title),
-                    new String[]{ getString(R.string.opt_off), "FSR 1.0", "RCAS", "SGSR2" },
-                    new String[]{ "", "1", "2", "3" },
-                    ini.get("RSX_FSR", "").toLowerCase(), v -> applyLiveIni(ini, "RSX_FSR", v));
-
-            addQmChoice(body, d, getString(R.string.gfx_fsr_sharp_title),
-                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
-                    new String[]{ "0.3", "0.5", "0.7", "0.9" },
-                    ini.get("RSX_FSR_SHARP", "0.7"), v -> applyLiveIni(ini, "RSX_FSR_SHARP", v));
-
-            boolean qmEs = "es".equalsIgnoreCase(java.util.Locale.getDefault().getLanguage());
-            addQmSwitch(body, d, qmEs ? "Resolución Dinámica" : "Dynamic Resolution",
-                    ini.getBool("RSX_DYN_RES", false),
-                    on -> applyLiveIni(ini, "RSX_DYN_RES", on ? "1" : ""));
-
-            addQmChoice(body, d, qmEs ? "Espera Shaders" : "Shader Wait",
-                    new String[]{ "Async", qmEs ? "Opacos" : "Opaque", "Sync" },
-                    new String[]{ "", "1", "2" },
-                    ini.get("DOD3_SHADER_WAIT", ""), v -> applyLiveIni(ini, "DOD3_SHADER_WAIT", v));
-
-            addQmSwitch(body, d, qmEs ? "Modo Final D (Baja Latencia)" : "Final D Mode (Low Latency)",
-                    ini.getBool("DOD3_FINAL_D_MODE", false),
-                    on -> applyLiveIni(ini, "DOD3_FINAL_D_MODE", on ? "1" : ""));
+            addQmSwitch(body, d, getString(R.string.gfx_aa_title),
+                    "fxaa".equalsIgnoreCase(ini.get("RSX_AA", "")),
+                    on -> applyLiveIni(ini, "RSX_AA", on ? "fxaa" : ""));
 
             addQmChoice(body, d, getString(R.string.gfx_af_title),
-                    new String[]{ "1x", "4x", "8x", "16x" },
-                    new String[]{ "1", "4", "8", "16" },
+                    new String[]{ "1x", "2x", "4x", "8x", "16x" },
+                    new String[]{ "1", "2", "4", "8", "16" },
                     ini.get("RSX_ANISO", "4"), v -> applyLiveIni(ini, "RSX_ANISO", v));
+
+            addQmLabel(body, d, qmEs ? "ESCENA Y MOTOR UE3" : "SCENE & UE3 ENGINE");
+            addQmChoice(body, d, getString(R.string.gfx_shadows_title),
+                    new String[]{ getString(R.string.opt_off), getString(R.string.opt_low), getString(R.string.opt_original), getString(R.string.opt_high), getString(R.string.opt_ultra) },
+                    new String[]{ "off", "low", "", "high", "ultra" },
+                    ini.get("DOD3_SHADOWS", "").toLowerCase(Locale.ROOT),
+                    v -> applyLiveIni(ini, "DOD3_SHADOWS", v));
+
+            addQmChoice(body, d, getString(R.string.gfx_tex_qual_title),
+                    new String[]{ getString(R.string.opt_original), getString(R.string.gfx_tex_qual_med), getString(R.string.gfx_tex_qual_low) },
+                    new String[]{ "", "medium", "low" },
+                    ini.get("DOD3_TEX_QUALITY", "").toLowerCase(Locale.ROOT),
+                    v -> applyLiveIni(ini, "DOD3_TEX_QUALITY", v));
+
+            addQmChoice(body, d, getString(R.string.gfx_draw_title),
+                    new String[]{ "0.5x", "0.7x", getString(R.string.opt_original), "2x", "3x", "5x", "10x" },
+                    new String[]{ "0.5", "0.7", "", "2", "3", "5", "10" },
+                    ini.get("DOD3_DRAW_DISTANCE", ""), v -> applyLiveIni(ini, "DOD3_DRAW_DISTANCE", v));
+
+            addQmChoice(body, d, getString(R.string.gfx_tree_title),
+                    new String[]{ "0.4x", "0.6x", getString(R.string.opt_original), "2x", "3x", "5x", "10x" },
+                    new String[]{ "0.4", "0.6", "", "2", "3", "5", "10" },
+                    ini.get("DOD3_TREE_LOD", ""), v -> applyLiveIni(ini, "DOD3_TREE_LOD", v));
+
+            addQmChoice(body, d, getString(R.string.gfx_particles_title),
+                    new String[]{ getString(R.string.opt_low), getString(R.string.opt_medium), getString(R.string.opt_original) },
+                    new String[]{ "low", "medium", "" },
+                    ini.get("DOD3_PARTICLES", "").toLowerCase(Locale.ROOT),
+                    v -> applyLiveIni(ini, "DOD3_PARTICLES", v));
+
+            addQmSwitch(body, d, getString(R.string.gfx_postfx_title), ini.getBool("DOD3_POSTFX", true),
+                    on -> applyLiveIni(ini, "DOD3_POSTFX", on ? "" : "0"));
+
+            String pqCur = "high".equalsIgnoreCase(ini.get("DOD3_POSTFX_QUALITY", "")) ? "high" : "original";
+            addQmChoice(body, d, getString(R.string.gfx_postfx_quality_title),
+                    new String[]{ getString(R.string.opt_original), getString(R.string.gfx_postfx_quality_high) },
+                    new String[]{ "original", "high" },
+                    pqCur, v -> applyLiveIni(ini, "DOD3_POSTFX_QUALITY", v));
+
+            addQmSwitch(body, d, getString(R.string.gfx_dof_title), ini.getBool("DOD3_DOF", true),
+                    on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
+                    on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_distort_title), ini.getBool("DOD3_DISTORTION", true),
+                    on -> applyLiveIni(ini, "DOD3_DISTORTION", on ? "" : "0"));
 
             addQmChoice(body, d, getString(R.string.gfx_blood_title),
                     new String[]{ getString(R.string.opt_original), getString(R.string.gfx_blood_border), getString(R.string.opt_off) },
                     new String[]{ "", "border", "0" },
                     ini.get("DOD3_SCREEN_BLOOD", ""), v -> applyLiveIni(ini, "DOD3_SCREEN_BLOOD", v));
 
-            addQmSwitch(body, d, getString(R.string.gfx_aa_title), "fxaa".equalsIgnoreCase(ini.get("RSX_AA", "")),
-                    on -> applyLiveIni(ini, "RSX_AA", on ? "fxaa" : ""));
-            addQmSwitch(body, d, getString(R.string.gfx_postfx_title), ini.getBool("DOD3_POSTFX", true),
-                    on -> applyLiveIni(ini, "DOD3_POSTFX", on ? "" : "0"));
-            addQmSwitch(body, d, getString(R.string.gfx_dof_title), ini.getBool("DOD3_DOF", true),
-                    on -> applyLiveIni(ini, "DOD3_DOF", on ? "" : "0"));
-            addQmSwitch(body, d, getString(R.string.gfx_mblur_title), ini.getBool("DOD3_MOTION_BLUR", true),
-                    on -> applyLiveIni(ini, "DOD3_MOTION_BLUR", on ? "" : "0"));
+            addQmSwitch(body, d, getString(R.string.gfx_low_qual_title), ini.getBool("DOD3_LOW_QUALITY", false),
+                    on -> applyLiveIni(ini, "DOD3_LOW_QUALITY", on ? "1" : ""));
             addQmSwitch(body, d, getString(R.string.gfx_low_latency_title), ini.getBool("DOD3_LOW_LATENCY", false),
                     on -> applyLiveIni(ini, "DOD3_LOW_LATENCY", on ? "1" : ""));
 
-            SharedPreferences prefs = getSharedPreferences("dod3_android", MODE_PRIVATE);
+            addQmSwitch(body, d, qmEs ? "Modo Baja RAM (Reinicio)" : "Low-RAM Mode (Restart)",
+                    ini.getBool("DOD3_LOW_RAM", false),
+                    on -> {
+                        applyLiveIni(ini, "DOD3_LOW_RAM", on ? "1" : "");
+                        markRestartRequired();
+                    });
+
+            addQmChoice(body, d, qmEs ? "Espera Shaders" : "Shader Wait",
+                    new String[]{ "Async", qmEs ? "Opacos" : "Opaque", "Sync" },
+                    new String[]{ "", "1", "2" },
+                    ini.get("DOD3_SHADER_WAIT", ""), v -> applyLiveIni(ini, "DOD3_SHADER_WAIT", v));
+
+            addQmSwitch(body, d, qmEs ? "Pre-calentamiento Shaders (Reinicio)" : "Boot Shader Prewarm (Restart)",
+                    ini.getBool("DOD3_SHADER_PREWARM", false),
+                    on -> {
+                        applyLiveIni(ini, "DOD3_SHADER_PREWARM", on ? "1" : "");
+                        markRestartRequired();
+                    });
+
+            addQmSwitch(body, d, qmEs ? "Compilaci\u00F3n Sync Shaders (Reinicio)" : "Sync Shader Compile (Restart)",
+                    "0".equals(ini.get("RSX_ASYNC_SHADERS", "")),
+                    on -> {
+                        applyLiveIni(ini, "RSX_ASYNC_SHADERS", on ? "0" : "");
+                        markRestartRequired();
+                    });
+
+            addQmLabel(body, d, qmEs ? "GPU Y RENDIMIENTO" : "GPU & PERFORMANCE");
+            addQmSwitch(body, d, "Adreno Turbo (KGSL)",
+                    prefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false),
+                    on -> {
+                        prefs.edit().putBoolean(DriverManager.PREF_ADRENO_TURBO, on).apply();
+                        try { nativeSetAdrenoTurbo(on); } catch (UnsatisfiedLinkError ignored) {}
+                    });
+            addQmSwitch(body, d, "ADPF (Android 13+)",
+                    ini.getBool("DOD3_ADPF", true),
+                    on -> applyLiveIni(ini, "DOD3_ADPF", on ? "" : "0"));
+            addQmSwitch(body, d, qmEs ? "Turnip Sysmem (Reinicio)" : "Turnip Sysmem (Restart)",
+                    prefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false),
+                    on -> {
+                        prefs.edit().putBoolean(DriverManager.PREF_TURNIP_SYSMEM, on).apply();
+                        markRestartRequired();
+                    });
+        } else if (mQmActiveTab == 1) {
+            addQmLabel(body, d, qmEs ? "MEN\u00DA R\u00C1PIDO" : "QUICK MENU");
+            addQmChoice(body, d, qmEs ? "Posici\u00F3n del men\u00FA" : "Menu Position",
+                    new String[]{ qmEs ? "Izquierda" : "Left", qmEs ? "Derecha" : "Right" },
+                    new String[]{ "left", "right" },
+                    prefs.getString("qm_side", "left"), v -> {
+                        prefs.edit().putString("qm_side", v).apply();
+                        btnSide.setText("right".equals(v) ? (es ? "⇄ Izq" : "⇄ L") : (es ? "⇄ Der" : "⇄ R"));
+                        applyQuickMenuStyle(pal, d);
+                    });
+            addQmChoice(body, d, qmEs ? "Opacidad del men\u00FA" : "Menu Opacity",
+                    new String[]{ "55%", "70%", "85%", "95%", "100%" },
+                    new String[]{ "55", "70", "85", "95", "100" },
+                    String.valueOf(clampInt(prefs.getInt("qm_opacity", 95), 45, 100)), v -> {
+                        int op = 95;
+                        try { op = Integer.parseInt(v); } catch (Throwable ignored) {}
+                        prefs.edit().putInt("qm_opacity", op).apply();
+                        applyQuickMenuStyle(pal, d);
+                    });
+
+            addQmLabel(body, d, qmEs ? "RENDIMIENTO Y MODOS" : "PERFORMANCE & MODES");
+            addQmSwitch(body, d, qmEs ? "Modo Final D (Baja Latencia)" : "Final D Mode (Low Latency)",
+                    ini.getBool("DOD3_FINAL_D_MODE", false),
+                    on -> applyLiveIni(ini, "DOD3_FINAL_D_MODE", on ? "1" : ""));
+            addQmSwitch(body, d, qmEs ? "Thermal Guard (Auto)" : "Thermal Guard (Auto)",
+                    prefs.getBoolean("thermal_guard", true), on -> {
+                        prefs.edit().putBoolean("thermal_guard", on).apply();
+                        if (!on && mThermalGuardActive) {
+                            restoreThermalGuardSettings();
+                        }
+                    });
+            addQmSwitch(body, d, qmEs ? "Cargas en espera (Reinicio)" : "Load Idle Yield (Restart)",
+                    "2".equals(ini.get("DOD3_LOAD_IDLE", "")),
+                    on -> {
+                        applyLiveIni(ini, "DOD3_LOAD_IDLE", on ? "2" : "");
+                        markRestartRequired();
+                    });
+            addQmSwitch(body, d, qmEs ? "Notificaciones de Trofeos" : "Trophy Popups",
+                    ini.getBool("DOD3_TROPHY_POPUPS", true),
+                    on -> applyLiveIni(ini, "DOD3_TROPHY_POPUPS", on ? "" : "0"));
+            addQmSwitch(body, d, qmEs ? "Saltar Intro (Reinicio)" : "Skip Intro (Restart)",
+                    ini.getBool("DOD3_SKIP_INTRO", true),
+                    on -> {
+                        applyLiveIni(ini, "DOD3_SKIP_INTRO", on ? "1" : "0");
+                        markRestartRequired();
+                    });
             addQmSwitch(body, d, getString(R.string.perf_show_title), mHudEnabled, on -> {
                 mHudEnabled = on;
                 prefs.edit().putBoolean("fps_hud", on).apply();
@@ -1642,6 +1906,8 @@ public class Dod3Activity extends SDLActivity {
                 }
                 syncPadHudAvoidance();
             });
+
+            addQmLabel(body, d, qmEs ? "CONTROLES Y BOTONES" : "CONTROLS & PROMPTS");
             addQmSwitch(body, d, getString(R.string.sys_pad_vis_title), prefs.getBoolean("pad_visible", true), on -> {
                 prefs.edit().putBoolean("pad_visible", on).apply();
                 syncPadGamepadAutoHide(false);
@@ -1651,6 +1917,20 @@ public class Dod3Activity extends SDLActivity {
                         prefs.edit().putBoolean("pad_auto_hide_gamepad", on).apply();
                         syncPadGamepadAutoHide(false);
                     });
+            addQmChoice(body, d, qmEs ? "Opacidad del pad t\u00E1ctil" : "Touch Pad Opacity",
+                    new String[]{ "25%", "45%", "65%", "75%", "90%", "100%" },
+                    new String[]{ "25", "45", "65", "75", "90", "100" },
+                    String.valueOf(prefs.getInt("pad_opacity", 75)), v -> {
+                        int op = 75;
+                        try { op = Integer.parseInt(v); } catch (Throwable ignored) {}
+                        prefs.edit().putInt("pad_opacity", op).apply();
+                        syncPadGamepadAutoHide(false);
+                    });
+            addQmChoice(body, d, qmEs ? "Velocidad de c\u00E1mara (Juego)" : "In-Game Camera Speed",
+                    new String[]{ getString(R.string.sys_cam_console), getString(R.string.opt_original) },
+                    new String[]{ "", "original" },
+                    ini.get("DOD3_CAMERA_SPEED", ""),
+                    v -> applyLiveIni(ini, "DOD3_CAMERA_SPEED", v));
             addQmChoice(body, d, qmEs ? "Sensibilidad C\u00E1mara" : "Camera Sensitivity",
                     new String[]{ "0.6x", "0.8x", "1.0x", "1.3x", "1.6x" },
                     new String[]{ "60", "80", "100", "130", "160" },
@@ -1691,14 +1971,7 @@ public class Dod3Activity extends SDLActivity {
                             mPadView.setPadTemplate(eff);
                         }
                     });
-            addQmSwitch(body, d, qmEs ? "Thermal Guard (Auto)" : "Thermal Guard (Auto)",
-                    prefs.getBoolean("thermal_guard", true), on -> {
-                        prefs.edit().putBoolean("thermal_guard", on).apply();
-                        if (!on && mThermalGuardActive) {
-                            restoreThermalGuardSettings();
-                        }
-                    });
-        } else if (mQmActiveTab == 1) {
+        } else if (mQmActiveTab == 2) {
             addQmLabel(body, d, getString(R.string.cheats_sec_title));
             addQmSwitch(body, d, getString(R.string.cheat_health_title), ini.getBool("DOD3_CHEAT_HEALTH", false),
                     on -> applyLiveIni(ini, "DOD3_CHEAT_HEALTH", on ? "1" : ""));
@@ -1740,8 +2013,9 @@ public class Dod3Activity extends SDLActivity {
         mQuickMenuCard.setVisibility(View.VISIBLE);
 
         if (animateSlide) {
+            boolean slideRight = "right".equals(prefs.getString("qm_side", "left"));
             mQuickMenuCard.setAlpha(0f);
-            mQuickMenuCard.setTranslationX(-48 * d);
+            mQuickMenuCard.setTranslationX(slideRight ? (48 * d) : (-48 * d));
             mQuickMenuCard.animate().alpha(1f).translationX(0f)
                     .setDuration(185L).setInterpolator(new DecelerateInterpolator()).start();
         }
@@ -2660,9 +2934,69 @@ public class Dod3Activity extends SDLActivity {
         finishExitProcess();
     }
 
+    private void refreshBackRestartStyle(ConsoleTheme.Palette pal, float d) {
+        if (mBackRestartBtn == null) return;
+        if (mPendingRestartNotice) {
+            mBackRestartBtn.setTextColor(Color.WHITE);
+            mBackRestartBtn.setBackground(ConsoleTheme.rippleSharp(
+                    pal.accent, pal.accentBright, Math.round(1 * d), 0));
+        } else {
+            mBackRestartBtn.setTextColor(pal.text);
+            mBackRestartBtn.setBackground(ConsoleTheme.rippleSharp(
+                    0xCC1E1E28, pal.border, Math.round(1 * d), 0));
+        }
+    }
+
+    private void refreshQmRestartHeaderStyle(ConsoleTheme.Palette pal, float d) {
+        if (mQmRestartHdrBtn == null) return;
+        if (mPendingRestartNotice) {
+            mQmRestartHdrBtn.setTextColor(Color.WHITE);
+            mQmRestartHdrBtn.setBackground(ConsoleTheme.rippleSharp(
+                    pal.accent, pal.accentBright, Math.round(1 * d), 0));
+        } else {
+            mQmRestartHdrBtn.setTextColor(pal.ink);
+            mQmRestartHdrBtn.setBackground(ConsoleTheme.rippleSharp(
+                    0x22000000, pal.borderStrong, Math.round(1 * d), 0));
+        }
+    }
+
+    private void markRestartRequired() {
+        mPendingRestartNotice = true;
+        ConsoleTheme.Palette pal = ConsoleTheme.currentPalette(this);
+        float d = getResources().getDisplayMetrics().density;
+        refreshBackRestartStyle(pal, d);
+        refreshQmRestartHeaderStyle(pal, d);
+        if (mQmRestartBanner != null && (mQmActiveTab == 0 || mQmActiveTab == 1)) {
+            mQmRestartBanner.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void confirmAndRestartGame() {
+        UiSfxPlayer.play(this, UiSfxPlayer.Sfx.ALERT);
+        boolean es = isSpanishUi();
+        String msg = mPendingRestartNotice
+                ? (es ? "Se cerrar\u00E1 y volver\u00E1 a iniciar el juego para aplicar los cambios pendientes. El progreso no guardado en el juego se perder\u00E1."
+                      : "The game will close and relaunch to apply pending settings. Any unsaved in-game progress will be lost.")
+                : (es ? "\u00BFReiniciar el juego ahora? El progreso no guardado se perder\u00E1."
+                      : "Restart the game now? Any unsaved progress will be lost.");
+        new AlertDialog.Builder(this, R.style.PDG3DialogTheme)
+                .setTitle(es ? "Reiniciar juego" : "Restart game")
+                .setMessage(msg)
+                .setPositiveButton(es ? "Reiniciar" : "Restart", (dlg, w) -> {
+                    UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+                    mRestartAfterExit = true;
+                    exitToLauncher();
+                })
+                .setNegativeButton(getString(R.string.btn_cancel), null)
+                .show();
+    }
+
     private void finishExitProcess() {
         Intent back = new Intent(this, LauncherActivity.class);
         back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (mRestartAfterExit) {
+            back.putExtra(EXTRA_RESTART_GAME, true);
+        }
         startActivity(back);
         finish();
         mUiHandler.postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 180);

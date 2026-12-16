@@ -38,9 +38,11 @@
  * among the frame's draws and shows that frame whole.)
  */
 #include <math.h>
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 #include "ppu_recomp.h"
 #include "ppu_vm_page.h"
 #include "cpu/eboot.h"   /* the EBOOT version's addresses */
@@ -48,6 +50,7 @@
 #include "patches/hud_aspect.h"
 
 extern "C" void rsx_present_set_content_aspect(float aspect);   /* rsx_draw_engine.h */
+extern "C" int rsx_present_movie_band(float* top, float* bottom);
 extern "C" void rsx_canvas_remap_set(uint32_t mark, float k, float x, float y);
 
 namespace {
@@ -98,6 +101,7 @@ struct Fit {
     bool radar;                  /* the radar's: the 16:9 HUD's, marked */
     bool pause;                  /* the pause screen's: clipped at the HUD's sides */
     uint32_t canvas;             /* the HUD's UCanvas */
+    uint32_t fc;                 /* its FCanvas */
     uint32_t stack;              /* its FCanvas's TransformStack: a TArray (data, num, max) */
     int num;                     /* the stack's depth at the begin */
     uint32_t orig[kEntrySize / 4];
@@ -291,6 +295,7 @@ void begin(uint32_t canvas)
         return;
     }
     s.canvas = canvas;
+    s.fc = fc;
     const uint32_t e = top();
     for (uint32_t i = 0; i < kEntrySize / 4; i++) s.orig[i] = vm_read32(e + 4 * i);
     s.bx = bx;
@@ -301,6 +306,18 @@ void begin(uint32_t canvas)
         s.k = s.bh / 720.0f;
         s.ox = bx + (s.bw - 1280.0f * s.k) / 2;
         s.oy = by;
+        float top, bottom;
+        if (rsx_present_movie_band(&top, &bottom)) {
+            const float mh = bottom - top;
+            if (mh > 64.0f && mh < s.bh) {
+                s.k = mh / 720.0f;
+                s.oy = top;
+                s.ox = s.bx + (s.bw - 1280.0f * s.k) * 0.5f;
+            } else if (mh > 64.0f) {
+                if (s.oy < top) s.oy = top;
+                if (s.oy + s.bh > bottom) s.oy = bottom - s.bh;
+            }
+        }
     } else {         /* narrower: as wide */
         s.k = s.bw / 1280.0f;
         s.ox = bx;
@@ -324,9 +341,218 @@ void begin(uint32_t canvas)
     told_k = s.k;
 }
 
+constexpr uint32_t kTrianglesVt = 0x016C70B0, kTilesVt = 0x016C70E8;
+
+bool guest_ok(uint32_t p) { return p >= 0x10000u && p < 0xF0000000u && !(p & 3u); }
+
+bool fit_transform(uint32_t m)
+{
+    const float b0 = s.base[0], b5 = s.base[5], k = s.k;
+    if (!(b0 != 0.0f && b5 != 0.0f && k > 0.0f)) return false;
+    const float mx = rdf(m), my = rdf(m + 20);
+    if (!(mx != 0.0f && my != 0.0f)) return false;
+    if (!(fabsf(fabsf(mx / (b0 * k)) - 1.0f) < 0.01f) ||
+        !(fabsf(fabsf(my / (b5 * k)) - 1.0f) < 0.01f)) return false;
+    return fabsf(rdf(m + 4)) <= 0.02f * fabsf(mx) && fabsf(rdf(m + 16)) <= 0.02f * fabsf(my);
+}
+
+struct BatchXform {
+    float ax, tx;
+    float ay, ty;
+    float l, r;
+    float hud_x(float lx) const { return (ax * lx + tx - s.ox) / s.k; }
+    float hud_y(float ly) const { return (ay * ly + ty - s.oy) / s.k; }
+    float remap_hud_x(float hx) const { return l + (hx / 1280.0f) * (r - l); }
+};
+
+bool view_edges(uint32_t m, BatchXform* xf)
+{
+    if (!fit_transform(m)) return false;
+    const float b0 = s.base[0], b5 = s.base[5];
+    const float ax = rdf(m) / b0, tx = (rdf(m + 48) - s.base[12]) / b0;
+    const float ay = rdf(m + 20) / b5, ty = (rdf(m + 52) - s.base[13]) / b5;
+    if (ax == 0.0f || ay == 0.0f) return false;
+    const float hl = (s.bx - s.ox) / s.k;
+    const float hr = (s.bx + s.bw - s.ox) / s.k;
+    if (!(hl < 0.0f && hr > 1280.0f)) return false;
+    xf->ax = ax;
+    xf->tx = tx;
+    xf->ay = ay;
+    xf->ty = ty;
+    xf->l = (s.bx - tx) / ax;
+    xf->r = (s.bx + s.bw - tx) / ax;
+    return true;
+}
+
+void unclip_x(uint32_t m)
+{
+    if (rdf(m + 8) == s.base[2] && rdf(m + 40) == s.base[10]) return;
+    wrf(m + 8, s.base[2]);
+    wrf(m + 24, s.base[6]);
+    wrf(m + 40, s.base[10]);
+    wrf(m + 56, s.base[14]);
+}
+
+struct StripPrim {
+    enum Kind : uint8_t { QUAD, TILE } kind;
+    uint32_t addr;
+    uint32_t mat;
+    BatchXform xf;
+    float hx0, hx1;
+    float hy0, hy1;
+    float w;
+    bool widened;
+};
+
+void write_prim_x(const StripPrim& p, float lx0, float lx1)
+{
+    if (p.kind == StripPrim::QUAD) {
+        wrf(p.addr, lx0 * p.w);
+        wrf(p.addr + 96, lx0 * p.w);
+        wrf(p.addr + 48, lx1 * p.w);
+        wrf(p.addr + 144, lx1 * p.w);
+    } else {
+        wrf(p.addr, lx0);
+        wrf(p.addr + 8, lx1 - lx0);
+    }
+    unclip_x(p.mat);
+}
+
+bool handle_or_collect(const StripPrim& p, std::vector<StripPrim>& partials)
+{
+    const float lo = fminf(p.hx0, p.hx1), hi = fmaxf(p.hx0, p.hx1);
+    if (lo <= 0.5f && hi >= 1279.5f) {
+        const bool forward = p.hx0 < p.hx1;
+        write_prim_x(p, forward ? p.xf.l : p.xf.r, forward ? p.xf.r : p.xf.l);
+        return true;
+    }
+    if (hi > 0.0f && lo < 1280.0f) partials.push_back(p);
+    return false;
+}
+
+unsigned widen_triangles(uint32_t b, std::vector<StripPrim>& partials)
+{
+    if (!guest_ok(b) || vm_read32(b + 0x19C) != 1) return 0;
+    const uint32_t n = vm_read32(b + 0x170), p = vm_read32(b + 0x160);
+    if (n < 4 || n > 0x10000u || (n & 3u)) return 0;
+    const uint32_t v = p ? p : b + 0xA0;
+    if (p ? (!guest_ok(p) || n > (0xF0000000u - p) / 48u) : n != 4) return 0;
+    const uint32_t mat = b + 0x1A0;
+    BatchXform xf;
+    if (!view_edges(mat, &xf)) return 0;
+    unsigned widened = 0;
+    for (uint32_t q = 0; q < n; q += 4) {
+        const uint32_t a = v + q * 48;
+        const float w = rdf(a + 12), x0 = rdf(a), x1 = rdf(a + 48), y0 = rdf(a + 4), y1 = rdf(a + 96 + 4);
+        if (!(w > 0.0f) || rdf(a + 48 + 12) != w || rdf(a + 96 + 12) != w || rdf(a + 144 + 12) != w) continue;
+        if (rdf(a + 96) != x0 || rdf(a + 144) != x1 || rdf(a + 52) != y0 || rdf(a + 144 + 4) != y1) continue;
+        const float hx0 = xf.hud_x(x0 / w), hx1 = xf.hud_x(x1 / w);
+        const float hya = xf.hud_y(y0 / w), hyb = xf.hud_y(y1 / w);
+        const float hy0 = fminf(hya, hyb), hy1 = fmaxf(hya, hyb);
+        if (!(fabsf(hx1 - hx0) > 0.0f && hy1 > hy0)) continue;
+        const StripPrim prim{ StripPrim::QUAD, a, mat, xf, hx0, hx1, hy0, hy1, w, false };
+        if (handle_or_collect(prim, partials)) widened++;
+    }
+    return widened;
+}
+
+unsigned widen_tiles(uint32_t b, std::vector<StripPrim>& partials)
+{
+    if (!guest_ok(b)) return 0;
+    const uint32_t n = vm_read32(b + 0x64), p = vm_read32(b + 0x60);
+    if (!n || n > 0x10000u || !guest_ok(p) || n > (0xF0000000u - p) / 36u) return 0;
+    const uint32_t mat = b + 0x10;
+    BatchXform xf;
+    if (!view_edges(mat, &xf)) return 0;
+    unsigned widened = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t t = p + i * 36;
+        const float lx0 = rdf(t), ly0 = rdf(t + 4), sx = rdf(t + 8), sy = rdf(t + 12);
+        if (sx == 0.0f || sy == 0.0f) continue;
+        const float hx0 = xf.hud_x(lx0), hx1 = xf.hud_x(lx0 + sx);
+        const float hya = xf.hud_y(ly0), hyb = xf.hud_y(ly0 + sy);
+        const float hy0 = fminf(hya, hyb), hy1 = fmaxf(hya, hyb);
+        if (!(fabsf(hx1 - hx0) > 0.0f && hy1 > hy0)) continue;
+        const StripPrim prim{ StripPrim::TILE, t, mat, xf, hx0, hx1, hy0, hy1, 0.0f, false };
+        if (handle_or_collect(prim, partials)) widened++;
+    }
+    return widened;
+}
+
+void widen_fullwidth()
+{
+    if (!guest_ok(s.fc)) return;
+    const uint32_t data = vm_read32(s.fc + 0x44), n = vm_read32(s.fc + 0x48);
+    if (!n || n > 4096u || !guest_ok(data) || n > (0xF0000000u - data) / 16u) return;
+    unsigned tri = 0, tiles = 0, batches = 0;
+    std::vector<StripPrim> partials;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t list = data + i * 16, items = vm_read32(list + 4), cnt = vm_read32(list + 8);
+        if (!cnt || cnt > 0x10000u || !guest_ok(items) || cnt > (0xF0000000u - items) / 4u) continue;
+        for (uint32_t j = 0; j < cnt; j++) {
+            const uint32_t item = vm_read32(items + j * 4);
+            if (!guest_ok(item)) continue;
+            const uint32_t vt = vm_read32(item), b = vm_read32(item + 4);
+            const unsigned got = vt == kTrianglesVt ? widen_triangles(b, partials)
+                               : vt == kTilesVt     ? widen_tiles(b, partials)
+                                                    : 0;
+            if (got) { batches++; if (vt == kTrianglesVt) tri += got; else tiles += got; }
+        }
+    }
+    std::vector<size_t> band, strip;
+    for (size_t i = 0; i < partials.size(); i++) {
+        if (partials[i].widened || fminf(partials[i].hx0, partials[i].hx1) > 0.5f ||
+            fmaxf(partials[i].hx0, partials[i].hx1) <= 0.5f) continue;
+        band.clear();
+        for (size_t j = 0; j < partials.size(); j++) {
+            if (partials[j].widened) continue;
+            if (fabsf(partials[j].hy0 - partials[i].hy0) <= 2.5f &&
+                fabsf(partials[j].hy1 - partials[i].hy1) <= 2.5f) {
+                band.push_back(j);
+            }
+        }
+        if (band.size() < 2) continue;
+        std::sort(band.begin(), band.end(), [&](size_t a, size_t b) {
+            return fminf(partials[a].hx0, partials[a].hx1) < fminf(partials[b].hx0, partials[b].hx1);
+        });
+        bool started = false;
+        float reach = 0.0f;
+        strip.clear();
+        for (size_t idx : band) {
+            const float lo = fminf(partials[idx].hx0, partials[idx].hx1);
+            const float hi = fmaxf(partials[idx].hx0, partials[idx].hx1);
+            if (!started) {
+                if (lo <= 0.5f && hi > 0.5f) {
+                    started = true;
+                    reach = hi;
+                    strip.push_back(idx);
+                }
+            } else if (lo <= reach + 1.0f) {
+                if (hi > reach) reach = hi;
+                strip.push_back(idx);
+            }
+        }
+        if (!started || reach < 1279.5f || strip.size() < 2) continue;
+        for (size_t idx : strip) {
+            StripPrim& p = partials[idx];
+            write_prim_x(p, p.xf.remap_hud_x(p.hx0), p.xf.remap_hud_x(p.hx1));
+            p.widened = true;
+            if (p.kind == StripPrim::QUAD) tri++; else tiles++;
+            batches++;
+        }
+    }
+    static const bool log = getenv("DOD3_HUD_WIDEN_LOG") != nullptr;
+    static unsigned last_t, last_b;
+    if (log && (tri != last_t || batches != last_b)) {
+        last_t = tri; last_b = batches;
+        fprintf(stderr, "[hud] widened %u quads, %u tiles in %u batches\n", tri, tiles, batches);
+    }
+}
+
 void end()
 {
     if (!s.on) return;
+    if (s.ox > s.bx + 0.5f) widen_fullwidth();
     s.on = s.full = s.radar = s.pause = false;
     if (const uint32_t e = top())
         for (uint32_t i = 0; i < kEntrySize / 4; i++) vm_write32(e + 4 * i, s.orig[i]);

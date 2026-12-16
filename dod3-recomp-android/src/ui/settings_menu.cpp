@@ -1129,6 +1129,9 @@ extern "C" {
 extern int g_audio_low_latency;
 extern int g_dod3_final_d_mode;
 void rsx_present_pace_enable(int on);
+#ifdef __ANDROID__
+void dod3_adpf_shutdown(void);
+#endif
 }
 
 void dod3_settings_apply_live(const char* key, const char* v)
@@ -1191,6 +1194,12 @@ void dod3_settings_apply_live(const char* key, const char* v)
         g_dod3_final_d_mode = on;
         rsx_present_pace_enable(on);
         dod3_sysset_set_live("DOD3_LOW_LATENCY", on ? "1" : "");
+    } else if (!strcmp(key, "RSX_PRESENT_PACE")) {
+        rsx_present_pace_enable((v && !strcmp(v, "1")) ? 1 : 0);
+#ifdef __ANDROID__
+    } else if (!strcmp(key, "DOD3_ADPF")) {
+        if (v && !strcmp(v, "0")) dod3_adpf_shutdown();
+#endif
     } else if (!strcmp(key, "RSX_DISPLAY") || !strcmp(key, "RSX_VSYNC") || !strcmp(key, "RSX_SCALE") ||
                !strcmp(key, "RSX_HDR") || !strcmp(key, "RSX_HDR_WHITE") ||
                !strcmp(key, "RSX_HDR_PEAK") || !strcmp(key, "RSX_HDR_HUE")) {

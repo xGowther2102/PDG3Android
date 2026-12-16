@@ -815,10 +815,62 @@ static void pad_sdl_note_unmapped(int d)
     fflush(stdout);
 }
 
+static int pad_sdl_is_ignored_oem(int d)
+{
+    const char* name = SDL_JoystickNameForIndex(d);
+    const Uint16 vid = SDL_JoystickGetDeviceVendor(d);
+    const Uint16 pid = SDL_JoystickGetDeviceProduct(d);
+    if (name && strcmp(name, "DOD3 Virtual Pad") == 0) return 0;
+
+    int known = (vid == 0x045Eu || vid == 0x054Cu || vid == 0x057Eu ||
+                 vid == 0x1532u || vid == 0x2DC8u || vid == 0x3537u || vid == 0x358Au);
+    if (!known && name) {
+        static const char* const kKnown[] = {
+            "xbox", "x-box", "xinput", "playstation", "dualshock", "dualsense",
+            "nintendo", "razer", "kishi", "gamesir", "8bitdo", "backbone",
+            "flydigi", "gulikit"
+        };
+        for (size_t i = 0; i < sizeof(kKnown) / sizeof(kKnown[0]); i++) {
+            if (pad_strcasestr(name, kKnown[i])) { known = 1; break; }
+        }
+    }
+    if (known) return 0;
+
+    int ignore = (vid == 0x0666u && pid == 0x0888u);
+    if (!ignore && name) {
+        static const char* const kIgnore[] = {
+            "uinput", "fpc", "fingerprint", "goodix", "xiaomi-touch", "xiaomi_touch",
+            "focal", "gpio-keys", "gpio_keys", "qpnp", "pmic", "pwrkey", "headset",
+            "accdet", "avrcp", "touchscreen", "synaptics", "novatek", "fts_ts",
+            "hall_sensor", "lid_switch", "accelerometer", "gyroscope"
+        };
+        for (size_t i = 0; i < sizeof(kIgnore) / sizeof(kIgnore[0]); i++) {
+            if (pad_strcasestr(name, kIgnore[i])) { ignore = 1; break; }
+        }
+    }
+    if (!ignore) return 0;
+
+    static SDL_JoystickID logged[16];
+    static int logged_n;
+    const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
+    int seen = 0;
+    for (int i = 0; i < logged_n; i++) {
+        if (logged[i] == id) { seen = 1; break; }
+    }
+    if (!seen) {
+        if (logged_n < (int)(sizeof(logged) / sizeof(logged[0]))) logged[logged_n++] = id;
+        printf("[cellPad] ignoring internal OEM device: %s [%04x:%04x]\n",
+               name ? name : "unknown", vid, pid);
+        fflush(stdout);
+    }
+    return 1;
+}
+
 static void pad_sdl_open_new(void)
 {
     const int num = SDL_NumJoysticks();
     for (int d = 0; d < num; d++) {
+        if (pad_sdl_is_ignored_oem(d)) continue;
         if (!SDL_IsGameController(d)) { pad_sdl_note_unmapped(d); continue; }
         const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(d);
         if (id < 0) continue;
@@ -837,7 +889,14 @@ static void pad_sdl_open_new(void)
             }
         SDL_GameController* gc = SDL_GameControllerOpen(d);
         if (!gc) continue;
-        if (!pad_sdl_is_virtual(gc) && s_sdl_controllers[0] && pad_sdl_is_virtual(s_sdl_controllers[0])) {
+        int promote_port0 = (!pad_sdl_is_virtual(gc) && s_sdl_controllers[0] && pad_sdl_is_virtual(s_sdl_controllers[0]));
+#ifdef __ANDROID__
+        if (!promote_port0 && !pad_sdl_is_virtual(gc) && s_sdl_controllers[0] &&
+            pad_sdl_kind(gc) != CELL_PAD_HOST_OTHER && s_host_kind[0] == CELL_PAD_HOST_OTHER) {
+            promote_port0 = 1;
+        }
+#endif
+        if (promote_port0) {
             int free_slot = -1;
             for (int k = 1; k < PAD_MAX_HOST_PORTS; k++) {
                 if (!s_sdl_controllers[k]) { free_slot = k; break; }
@@ -939,10 +998,19 @@ static void pad_sdl_read(PadHostState* st)
         hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
     }
 
-    if (s_sdl_controllers[0] && !pad_sdl_is_virtual(s_sdl_controllers[0])) {
-        for (int v = 1; v < PAD_MAX_HOST_PORTS; v++) {
-            if (!s_sdl_controllers[v] || !pad_sdl_is_virtual(s_sdl_controllers[v]) || !st[v].connected)
+    if (s_sdl_controllers[0]) {
+#ifdef __ANDROID__
+        const int merge_all_ports = 1;
+#else
+        const int merge_all_ports = !pad_sdl_is_virtual(s_sdl_controllers[0]);
+#endif
+        for (int v = 1; v < PAD_MAX_HOST_PORTS && merge_all_ports; v++) {
+            if (!s_sdl_controllers[v] || !st[v].connected)
                 continue;
+#ifndef __ANDROID__
+            if (!pad_sdl_is_virtual(s_sdl_controllers[v]))
+                continue;
+#endif
             PadHostState* p0 = &st[0];
             const PadHostState* pv = &st[v];
             p0->buttons |= pv->buttons;

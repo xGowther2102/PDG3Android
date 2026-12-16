@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.7.3` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.4` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -225,19 +225,17 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Historial de versiones
 
-* **`v0.7.3` (Actual):**
+* **`v0.7.4` (Actual):**
+  * **Menú Rápido ampliado y Reinicio en 1 clic:** nueva pestaña **`GRÁFICOS`** con presets, Auto-Checador y ajustes de escena (`0.5x–2.0x`, distancia de dibujado y LOD hasta `10x`, oclusión, `Low RAM`, pre-calentamiento y shaders asíncronos, `Adreno Turbo`, `ADPF`, `Present Pace` y `Turnip Sysmem`), además de opacidad y lado (`Izquierda` / `Derecha`) del Menú Rápido, botón de reinicio rápido (`↻`) y aviso automático con el tema activo cuando un ajuste requiere reiniciar.
+  * **Rendimiento nativo ARM64 y Vulkan:** optimización **PGO ARM64** en `libdod3.so`, afinidad de hilos a núcleos Big/Prime + **ADPF**, estados dinámicos Vulkan (`VK_EXT_extended_dynamic_state` + stencil masks), vectorización **ARM64 NEON** en decodificación de vértices e índices RSX y corrección de sincronización monotónica de fences en Vulkan.
+  * **Cinemáticas panorámicas y HUD:** recorte automático de barras negras en cinemáticas CGI/Bink para pantallas `>16:9` preservando subtítulos, sin saltos de escala ni parpadeos al iniciar, y ensanchamiento limpio del HUD.
+  * **Mandos, OTA y compatibilidad GPU:** filtro de sensores internos OEM (p. ej. huellas Xiaomi) que desplazaban mandos **Razer / Xbox / PlayStation** fuera del puerto 0, verificación **SHA-256** y tamaño exacto en actualizaciones OTA, catálogo ampliado a **14 repositorios de drivers GPU** (12 Adreno + 2 Mali PanVK) y guarda automática de **SGSR2** en GPUs no Adreno (evita compilar su shader al arranque en Mali/PanVK y usa `FSR 1.0`).
+* **`v0.7.3`:**
   * **Gráficos Vulkan y estabilidad sostenida:** añadidos **Resolución Dinámica** (`RSX_DYN_RES`), upscaler móvil 1-pass **SGSR2** (`RSX_FSR=3`), `DOD3_SHADER_WAIT` + pre-calentamiento y packs portables `.zip` de shaders, **ADPF**, **Adreno Turbo keep-alive**, **Thermal Guard** automático y **Modo Final D** (audio ~10.6 ms + pacing).
   * **Launcher 100% con mando, Glosario y Auto-Checador (Exp.):** navegación completa con mando, **Glosario técnico de 42 fichas**, **Información del Dispositivo**, **Auto-Checador de Gráficos (Experimental)** y notificaciones opcionales del sistema para nuevas versiones.
   * **Archivos, DLCs, Verificador y Menú Rápido:** pestaña *Archivos* en 2 columnas + **DLCs por cuadros** con filtro y activar/desactivar (`.pkg`/`.disabled`), verificador *Original (BLUS31197 US)* vs. *No original*, **Backup rápido** con fecha/hora, exportar/importar `.ini`, presets 1-toque (*Batería* / *Fluido 60*), **Captura PNG limpia**, auto-ocultar pad con mando, sensibilidad táctil/háptica y cambio en vivo de **Botones del juego (`Zero`/PS/Xbox/Switch)** y **Botones táctiles**.
-* **`v0.7.1`:**
-  * **Corrección de físicas, cajas y botín:** restaurado el comportamiento correcto de gravedad, destrucción de cajas y suelta de ítems de enemigos y escenarios.
-  * **Bloqueos en puertas rojas y estabilidad general:** corregido el bloqueo en lecturas interrumpidas (`EINTR`) del VFS, liberadas correctamente las páginas vigiladas al descargar texturas/memoria y eliminadas esperas bloqueantes en recuperación de superficie Vulkan y guardado del caché de pipelines.
-  * **Controles táctiles (`L2` / `R2`) y mandos USB-C:** corregido el funcionamiento de `L2` y `R2` en todas las plantillas táctiles (cambio de arma) y desactivado HIDAPI en Android para que mandos USB-C como **Razer Kishi V2** funcionen dentro del juego igual que en el launcher.
-  * **Visibilidad de escenarios en combate (p. ej. Cerbero):** corregido el conteo de consultas de oclusión en Vulkan móvil para evitar que el suelo o las paredes desaparezcan durante el combate.
-  * **Traducción al español sin DLCs oficiales:** montaje en dos pasadas en el VFS para omitir carpetas de traducción de DLCs cuando no están instalados los DLCs oficiales correspondientes, evitando cierres al iniciar partida.
-  * **Estabilidad en Vulkan (incluyendo Adreno 840):** sincronización segura del anillo de fences, manejo protegido ante errores de envío/presentación, preservación de precisión flotante (`SignedZeroInfNanPreserve`) en shaders y registro automático de diagnóstico ante congelamientos en `dod3.log`.
 
-*Para consultar los cambios de `v0.7.0` y versiones anteriores, revisa el **[Historial completo (CHANGELOG.md)](CHANGELOG.md)** y la sección de **[Releases](../../releases)**.*
+*Para consultar los cambios de `v0.7.1` y versiones anteriores, revisa el **[Historial completo (CHANGELOG.md)](CHANGELOG.md)** y la sección de **[Releases](../../releases)**.*
 
 ---
 
@@ -261,7 +259,7 @@ Gracias a **[Yougplat](https://github.com/yugplat)** por apoyar el proyecto y co
 
 ## Apoyar el proyecto
 
-Si **PDG3Android** te ha resultado útil y quieres apoyar de forma opcional el desarrollo continuo y las pruebas en dispositivos Android:
+Si **PDG3Android** te está gustando y deseas apoyar el desarrollo continuo y las pruebas en dispositivos Android de forma opcional, una ⭐ en el repositorio o un café en Ko-fi ayudan muchísimo:
 
 <p align="center">
   <a href="https://ko-fi.com/xGowther2102"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Apoyar en Ko-fi" /></a>

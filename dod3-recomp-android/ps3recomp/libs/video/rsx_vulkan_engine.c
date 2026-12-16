@@ -232,6 +232,7 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdBindPipeline) \
     X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetStencilReference) \
+    X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) \
     X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
     X(vkCmdCopyQueryPoolResults)
 
@@ -245,6 +246,11 @@ static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 VK_GLOBAL_FNS(VK_DECL) VK_INSTANCE_FNS(VK_DECL) VK_DEVICE_FNS(VK_DECL)
 static PFN_vkCreateDebugUtilsMessengerEXT vkCreateDebugUtilsMessengerEXT;
 static PFN_vkDestroyDebugUtilsMessengerEXT vkDestroyDebugUtilsMessengerEXT;
+static PFN_vkCmdSetCullModeEXT s_vkCmdSetCullMode;
+static PFN_vkCmdSetFrontFaceEXT s_vkCmdSetFrontFace;
+static PFN_vkCmdSetDepthTestEnableEXT s_vkCmdSetDepthTestEnable;
+static PFN_vkCmdSetDepthWriteEnableEXT s_vkCmdSetDepthWriteEnable;
+static PFN_vkCmdSetDepthCompareOpEXT s_vkCmdSetDepthCompareOp;
 
 /* ---- internal resolution (as rsx_d3d12_engine.c) ---------------------------- */
 
@@ -376,6 +382,7 @@ typedef struct {
     float vp[4];
     u32   sc[4];
     u32   stencil_ref;
+    u8    s_func_mask, s_write_mask, eds_cull, eds_front, eds_depth_test, eds_depth_write, eds_depth_func;
     float depth_bounds_min, depth_bounds_max;
     float clear_rgba[4];
     u32   clear_flags;
@@ -464,7 +471,7 @@ static SRWLOCK s_mem_lock = SRWLOCK_INIT;
 static SRWLOCK s_rp_lock = SRWLOCK_INIT;
 static SRWLOCK s_pso_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
-static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds;
+static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds, s_has_eds;
 static int s_has_independent_blend = 1, s_has_r16_unorm = 1, s_has_r16g16_unorm = 1;
 
 /* Vulkan 1.1 fallback caches (used when !s_has_dyn_rendering) */
@@ -2113,13 +2120,22 @@ static VkPipeline eng_build_pso(const EngPipeline* p, int cls, VkShaderModule fs
     VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     cb.attachmentCount = natt; cb.pAttachments = bas;
 
-    VkDynamicState dyn[5];
+    VkDynamicState dyn[12];
     u32 ndyn = 0;
     dyn[ndyn++] = VK_DYNAMIC_STATE_VIEWPORT;
     dyn[ndyn++] = VK_DYNAMIC_STATE_SCISSOR;
     dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
+    dyn[ndyn++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
     if (s_has_dyn_topo) dyn[ndyn++] = VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY;
     if (s_has_depth_bounds && rs->depth_bounds_test) dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
+    if (s_has_eds) {
+        dyn[ndyn++] = VK_DYNAMIC_STATE_CULL_MODE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_FRONT_FACE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT;
+        dyn[ndyn++] = VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT;
+    }
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     dy.dynamicStateCount = ndyn; dy.pDynamicStates = dyn;
 
@@ -3191,6 +3207,28 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
 static void eng_set_stencil_ref(void* user, u32 ref) { (void)user; s_pending.stencil_ref = ref; }
 static void eng_set_depth_bounds(void* user, float mn, float mx)
 { (void)user; s_pending.depth_bounds_min = mn; s_pending.depth_bounds_max = mx; }
+static void eng_set_dynamic_state(void* user, const rsx_be_render_state* rs)
+{
+    (void)user;
+    if (rs->stencil_enable) {
+        s_pending.s_func_mask = (u8)(rs->s_func_mask & 0xFFu);
+        s_pending.s_write_mask = (u8)(rs->s_write_mask & 0xFFu);
+    } else {
+        s_pending.s_func_mask = 0xFFu;
+        s_pending.s_write_mask = 0xFFu;
+    }
+    u8 cull = (u8)VK_CULL_MODE_NONE;
+    if (rs->cull_enable && rs->cull_face) {
+        cull = (u8)(rs->cull_face == 0x0404u ? VK_CULL_MODE_FRONT_BIT
+                  : rs->cull_face == 0x0405u ? VK_CULL_MODE_BACK_BIT
+                  : rs->cull_face == 0x0408u ? VK_CULL_MODE_FRONT_AND_BACK : VK_CULL_MODE_NONE);
+    }
+    s_pending.eds_cull = cull;
+    s_pending.eds_front = (u8)(rs->front_face == 0x0901u ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+    s_pending.eds_depth_test = rs->depth_test ? 1u : 0u;
+    s_pending.eds_depth_write = (rs->depth_test && rs->depth_write) ? 1u : 0u;
+    s_pending.eds_depth_func = (u8)(rs->depth_test ? gcm_cmp(rs->depth_func) : VK_COMPARE_OP_ALWAYS);
+}
 
 static void eng_draw(void* user, rsx_topology topology, const void* vertices, u32 vertex_count,
                      u32 stride, const u32* indices, u32 index_count)

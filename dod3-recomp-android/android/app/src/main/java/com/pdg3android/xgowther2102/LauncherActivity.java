@@ -633,6 +633,7 @@ public class LauncherActivity extends Activity {
         buildRootUI();
         selectTabInternal(initialTab, false);
         if (needsMandatorySetup(getScan())) {
+            if (mPrefs != null) mPrefs.edit().putBoolean("support_notice_v074_shown", true).apply();
             showSetupGuide(false);
         } else if (savedInstanceState != null && savedInstanceState.getBoolean("quick_new_open", false)) {
             showQuickNewVersionOverlay(savedInstanceState.getBoolean("quick_new_manual", false));
@@ -648,6 +649,7 @@ public class LauncherActivity extends Activity {
             getWindow().getDecorView().postDelayed(this::maybeShowNotificationOptInDialog, 450);
         }
         refreshTrophiesAsync();
+        handleAutoRestartIntent(launchIntent);
     }
 
     @Override
@@ -659,6 +661,16 @@ public class LauncherActivity extends Activity {
             selectTabInternal(TAB_INFO, false);
             checkUpdatesAsync(true);
         }
+        handleAutoRestartIntent(intent);
+    }
+
+    private void handleAutoRestartIntent(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra(Dod3Activity.EXTRA_RESTART_GAME, false)) return;
+        intent.removeExtra(Dod3Activity.EXTRA_RESTART_GAME);
+        Toast.makeText(this,
+                isSpanishUi() ? "Reiniciando juego..." : "Restarting game...",
+                Toast.LENGTH_SHORT).show();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::launchGame, 450L);
     }
 
     @Override
@@ -682,10 +694,13 @@ public class LauncherActivity extends Activity {
 
     private void maybeShowNotificationOptInDialog() {
         if (isFinishing() || isDestroyed()) return;
-        if (Build.VERSION.SDK_INT < 33 || UpdateNotifier.hasPermission(this)) return;
-        if (mPrefs == null || mPrefs.getBoolean("notif_prompt_shown", false)) return;
         if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) return;
         if (mUpdateDialogShowing || mCrashDialogShowing) return;
+        if (Build.VERSION.SDK_INT < 33 || UpdateNotifier.hasPermission(this)
+                || mPrefs == null || mPrefs.getBoolean("notif_prompt_shown", false)) {
+            maybeShowSupportNoticeDialog();
+            return;
+        }
 
         mPrefs.edit().putBoolean("notif_prompt_shown", true).apply();
         final boolean es = isSpanishUi();
@@ -747,6 +762,77 @@ public class LauncherActivity extends Activity {
             dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
             int dlgW = Math.min(dp(500), (int) (dm.widthPixels * 0.86f));
+            dlg.getWindow().setLayout(dlgW, LinearLayout.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private void maybeShowSupportNoticeDialog() {
+        if (isFinishing() || isDestroyed() || mPrefs == null) return;
+        if (mPrefs.getBoolean("support_notice_v074_shown", false)) return;
+        if (mSetupOverlay != null && mSetupOverlay.getVisibility() == View.VISIBLE) return;
+        if (mUpdateDialogShowing || mCrashDialogShowing) return;
+
+        mPrefs.edit().putBoolean("support_notice_v074_shown", true).apply();
+        final boolean es = isSpanishUi();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(ConsoleTheme.sharpRect(mTheme.panelSolid, mTheme.borderStrong, dp(1), 0));
+
+        box.addView(ConsoleTheme.buildIvoryHeader(
+                this, mTheme,
+                es ? "GRACIAS POR JUGAR" : "THANK YOU FOR PLAYING",
+                "PDG3ANDROID v0.7.4"));
+
+        TextView body = new TextView(this);
+        body.setText(es
+                ? "Gracias por probar y acompa\u00F1ar el desarrollo de PDG3Android. Si el port te est\u00E1 gustando y deseas apoyar el proyecto de forma opcional, puedes dejar una \u2B50 en GitHub o visitar la secci\u00F3n Info (Ko-fi / PayPal)."
+                : "Thank you for trying and following the development of PDG3Android. If you're enjoying the port and would like to optionally support the project, you can leave a \u2B50 on GitHub or check the Info tab (Ko-fi / PayPal).");
+        body.setTextColor(COL_TEXT);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        body.setLineSpacing(dp(2), 1.15f);
+        body.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.addView(body);
+
+        box.addView(ConsoleTheme.hairline(this, COL_BORDER),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.setPadding(dp(14), dp(10), dp(14), dp(10));
+        btns.setBackgroundColor(mTheme.panel);
+
+        TextView btnClose = makeActionButton(es ? "Cerrar" : "Close");
+        btnClose.setSingleLine(true);
+        ((LinearLayout.LayoutParams) btnClose.getLayoutParams()).rightMargin = dp(8);
+        btns.addView(btnClose);
+
+        TextView btnInfo = makeAccentButton(es ? "Ir a Info" : "Open Info");
+        btnInfo.setSingleLine(true);
+        btns.addView(btnInfo);
+        box.addView(btns);
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(box)
+                .create();
+        applyLauncherFont(box);
+        btnClose.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.BACK);
+            dlg.dismiss();
+        });
+        btnInfo.setOnClickListener(v -> {
+            UiSfxPlayer.play(this, UiSfxPlayer.Sfx.CONFIRM);
+            dlg.dismiss();
+            mInfoCategory = 0;
+            selectTabInternal(TAB_INFO, false);
+        });
+        wireDialogGamepadFocus(dlg);
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int dlgW = Math.min(dp(520), (int) (dm.widthPixels * 0.88f));
             dlg.getWindow().setLayout(dlgW, LinearLayout.LayoutParams.WRAP_CONTENT);
         }
     }
@@ -3894,10 +3980,17 @@ public class LauncherActivity extends Activity {
                 mIni.get("RSX_AA", ""),
                 val -> { mIni.set("RSX_AA", val); refreshPresetBanner(); });
 
+        final boolean isAdrenoGpu = DriverManager.detectGpuEnvironment(mBaseDir).isAdreno;
+        String curFsr = mIni.get("RSX_FSR", "").toLowerCase(Locale.ROOT);
+        if (!isAdrenoGpu && "3".equals(curFsr)) curFsr = "1";
         addChoiceRow(getString(R.string.gfx_fsr_title), getString(R.string.gfx_fsr_desc),
-                new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas), "SGSR2" },
-                new String[] { "", "1", "2", "3" },
-                mIni.get("RSX_FSR", "").toLowerCase(),
+                isAdrenoGpu
+                        ? new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas), "SGSR2" }
+                        : new String[] { getString(R.string.opt_off), getString(R.string.gfx_fsr_on), getString(R.string.gfx_fsr_rcas) },
+                isAdrenoGpu
+                        ? new String[] { "", "1", "2", "3" }
+                        : new String[] { "", "1", "2" },
+                curFsr,
                 val -> { mIni.set("RSX_FSR", val); refreshPresetBanner(); });
 
         addChoiceRow(getString(R.string.gfx_fsr_sharp_title), getString(R.string.gfx_fsr_sharp_desc),
@@ -9673,7 +9766,10 @@ public class LauncherActivity extends Activity {
         final File destFile = new File(ApkFileProvider.getUpdatesDir(this), safeName);
         mNetExec.execute(() -> {
             try {
-                File downloaded = UpdateChecker.downloadApk(this, res.downloadUrl, destFile, new UpdateChecker.DownloadListener() {
+                File downloaded = UpdateChecker.downloadApk(
+                        this, res.downloadUrl, destFile,
+                        res.apkSizeBytes, res.apkSha256,
+                        new UpdateChecker.DownloadListener() {
                     @Override
                     public void onProgress(long downloadedBytes, long totalBytes) {
                         runOnUiThread(() -> {

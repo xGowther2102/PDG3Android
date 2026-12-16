@@ -8,6 +8,14 @@ Archive of previous releases of the Android port of *Drakengard 3* (for the curr
 
 ---
 
+* **`v0.7.1`:**
+  * **Physics, Crates & Enemy Drops Fix:** restored proper gravity, breakable crate destruction, and item/material drops from enemies and props.
+  * **Red-Door Freezes & General Stability:** fixed VFS interrupted-read (`EINTR`) stalls, properly unarmed memory write-watch pages on evicted textures and freed memory, and removed blocking waits during Vulkan surface recovery and pipeline cache saving.
+  * **Touch Triggers (`L2` / `R2`) & USB-C Controllers:** fixed on-screen `L2` and `R2` triggers across all touch templates (weapon switching) and disabled Android HIDAPI override so USB-C controllers like **Razer Kishi V2** work in-game just like in the launcher.
+  * **Arena Floor/Wall Visibility in Combat (e.g. Cerberus):** fixed mobile Vulkan non-precise occlusion query handling so ground and wall geometry no longer gets falsely hidden mid-fight.
+  * **Spanish Translation Without Official DLCs:** added two-pass VFS mounting to skip DLC translation folders when the matching official DLCs are not installed, preventing startup/level crashes.
+  * **Vulkan Stability (Including Adreno 840):** added monotonic fence-ring tracking, safe handling on failed submits/presents, shader `SignedZeroInfNanPreserve` support, and automatic freeze watchdog diagnostics in `dod3.log`.
+
 * **`v0.7.0`:**
   * **ARMv8.0-A Stability & Native ARM64 Performance:**
     * Enforced strict **ARMv8.0-A** ISA compatibility, eliminating `SIGILL` crashes on older ARM64 devices without LSE/ARMv8.1+ instructions.

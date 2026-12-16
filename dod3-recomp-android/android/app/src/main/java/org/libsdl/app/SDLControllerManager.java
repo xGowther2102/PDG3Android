@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 import android.content.Context;
 import android.os.Build;
@@ -97,28 +98,84 @@ public class SDLControllerManager
         InputDevice device = InputDevice.getDevice(deviceId);
         // We cannot use InputDevice.isVirtual before API 16, so let's accept
         // only nonnegative device ids (VIRTUAL_KEYBOARD equals -1)
-        if ((device == null) || (deviceId < 0)) {
+        if ((device == null) || (deviceId < 0) || device.isVirtual()) {
             return false;
         }
         int sources = device.getSources();
+        boolean hasJoyOrPad = (sources & InputDevice.SOURCE_CLASS_JOYSTICK) != 0
+                || (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+        boolean hasDpadOnly = !hasJoyOrPad
+                && (sources & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
+        if (!hasJoyOrPad && !hasDpadOnly) {
+            return false;
+        }
 
-        /* This is called for every button press, so let's not spam the logs */
-        /*
-        if ((sources & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
-            Log.v(TAG, "Input device " + device.getName() + " has class joystick.");
-        }
-        if ((sources & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) {
-            Log.v(TAG, "Input device " + device.getName() + " is a dpad.");
-        }
-        if ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) {
-            Log.v(TAG, "Input device " + device.getName() + " is a gamepad.");
-        }
-        */
+        String name = device.getName() != null ? device.getName() : "";
+        String lower = name.toLowerCase(Locale.ROOT);
+        int vid = device.getVendorId();
+        int pid = device.getProductId();
 
-        return ((sources & InputDevice.SOURCE_CLASS_JOYSTICK) != 0 ||
-                ((sources & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) ||
-                ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
-        );
+        boolean knownController = (vid == 0x045E || vid == 0x054C || vid == 0x057E
+                || vid == 0x1532 || vid == 0x2DC8 || vid == 0x3537 || vid == 0x358A);
+        if (!knownController) {
+            String[] knownKeywords = {
+                    "xbox", "x-box", "xinput",
+                    "playstation", "dualshock", "dualsense", "wireless controller",
+                    "nintendo", "pro controller", "joy-con",
+                    "gamesir", "8bitdo", "backbone", "kishi", "razer", "gulikit",
+                    "flydigi", "ipega", "mocute", "steelseries", "logitech", "stadia", "luna"
+            };
+            for (String kw : knownKeywords) {
+                if (lower.contains(kw)) {
+                    knownController = true;
+                    break;
+                }
+            }
+        }
+
+        if (!knownController) {
+            if (vid == 0x0666 && pid == 0x0888) {
+                return false;
+            }
+            String[] oemBlacklist = {
+                    "uinput", "fpc", "fingerprint", "goodix",
+                    "xiaomi-touch", "xiaomi_touch", "focal",
+                    "gpio-keys", "gpio_keys", "qpnp", "pmic", "pwrkey", "resin",
+                    "headset", "accdet", "avrcp",
+                    "touchscreen", "touch_mt", "sec_touch", "synaptics", "novatek", "fts_ts",
+                    "sensor", "accelerometer", "gyroscope", "hall_sensor", "lid_switch"
+            };
+            for (String blocked : oemBlacklist) {
+                if (lower.contains(blocked)) {
+                    return false;
+                }
+            }
+        }
+
+        if (hasDpadOnly) {
+            boolean hasAxes = device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                    && device.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null;
+            int keyCount = 0;
+            boolean[] keys = device.hasKeys(
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X,
+                    KeyEvent.KEYCODE_BUTTON_Y,
+                    KeyEvent.KEYCODE_BUTTON_L1,
+                    KeyEvent.KEYCODE_BUTTON_R1,
+                    KeyEvent.KEYCODE_BUTTON_START
+            );
+            if (keys != null) {
+                for (boolean k : keys) {
+                    if (k) keyCount++;
+                }
+            }
+            if (!hasAxes && keyCount < 2) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
 }

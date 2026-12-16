@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.3` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.4` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -211,19 +211,17 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.7.3` (Current):**
+* **`v0.7.4` (Current):**
+  * **Expanded Quick Menu & 1-Click Restart:** new **`GRAPHICS`** tab with presets, Auto-Checker, and scene controls (`0.5x–2.0x`, draw distance & tree LOD up to `10x`, occlusion, `Low RAM`, prewarm & async shaders, `Adreno Turbo`, `ADPF`, `Present Pace`, and `Turnip Sysmem`), plus Quick Menu opacity and side (`Left` / `Right`), a quick restart (`↻`) icon, and a theme-matched restart banner whenever a setting requires restarting.
+  * **Native ARM64 & Vulkan Performance:** **ARM64 PGO** optimization on `libdod3.so`, Big/Prime core thread affinity + **ADPF**, dynamic Vulkan states (`VK_EXT_extended_dynamic_state` + stencil masks), **ARM64 NEON** vectorization for RSX vertex fetch & index decoding, and monotonic Vulkan fence tracking fix.
+  * **Ultrawide Cinematics & HUD:** automatic black-bar cropping for CGI/Bink movies on `>16:9` displays preserving subtitles without startup scale flicker, plus clean HUD element widening.
+  * **Controllers, OTA & GPU Compatibility:** OEM internal-sensor filter (e.g., Xiaomi fingerprint sensors) so **Razer / Xbox / PlayStation** controllers stay on port 0, streaming **SHA-256** & size verification for OTA updates, GPU driver catalog expanded to **14 repositories** (12 Adreno + 2 Mali PanVK), and startup **SGSR2** guard on non-Adreno GPUs (avoids compiling its shader on Mali/PanVK and uses `FSR 1.0`).
+* **`v0.7.3`:**
   * **Vulkan & Sustained Performance:** added **Dynamic Resolution** (`RSX_DYN_RES`), 1-pass mobile **SGSR2** (`RSX_FSR=3`), `DOD3_SHADER_WAIT` + boot prewarm & portable `.zip` shader cache export/import, **ADPF**, **Adreno Turbo keep-alive**, automatic **Thermal Guard**, and live **Final D Mode** (~10.6 ms audio queue + pacing).
   * **Gamepad Launcher, 42-Entry Glossary & Auto-Checker (Exp.):** full controller navigation, 4-tab **Technical Glossary**, **Device Info**, **Graphics Auto-Checker (Experimental)**, and optional system update notifications.
   * **Files, DLCs, Verifier & Quick Menu:** 2-column *Files* layout + bottom **DLC card grid** (in-place filter + `.pkg`/`.disabled` toggle), **Original (BLUS31197 US) vs. Non-original** verifier, timestamped **Quick Backups**, `.ini` profile sharing, 1-tap Quick Menu presets (*Battery* / *Smooth 60*), **Clean PNG Screenshot**, pad auto-hide, touch cam sensitivity & haptics, and live **In-game Prompts (`Zero`/PS/Xbox/Switch)** & **Touch Pad Style** switching.
-* **`v0.7.1`:**
-  * **Physics, Crates & Enemy Drops Fix:** restored proper gravity, breakable crate destruction, and item/material drops from enemies and props.
-  * **Red-Door Freezes & General Stability:** fixed VFS interrupted-read (`EINTR`) stalls, properly unarmed memory write-watch pages on evicted textures and freed memory, and removed blocking waits during Vulkan surface recovery and pipeline cache saving.
-  * **Touch Triggers (`L2` / `R2`) & USB-C Controllers:** fixed on-screen `L2` and `R2` triggers across all touch templates (weapon switching) and disabled Android HIDAPI override so USB-C controllers like **Razer Kishi V2** work in-game just like in the launcher.
-  * **Arena Floor/Wall Visibility in Combat (e.g. Cerberus):** fixed mobile Vulkan non-precise occlusion query handling so ground and wall geometry no longer gets falsely hidden mid-fight.
-  * **Spanish Translation Without Official DLCs:** added two-pass VFS mounting to skip DLC translation folders when the matching official DLCs are not installed, preventing startup/level crashes.
-  * **Vulkan Stability (Including Adreno 840):** added monotonic fence-ring tracking, safe handling on failed submits/presents, shader `SignedZeroInfNanPreserve` support, and automatic freeze watchdog diagnostics in `dod3.log`.
 
-*For `v0.7.0` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
+*For `v0.7.1` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
 ---
 
@@ -247,7 +245,7 @@ Special thanks to **[Yougplat](https://github.com/yugplat)** for supporting the 
 
 ## Support the Project
 
-If you enjoy **PDG3Android** and would like to optionally support ongoing Android development and device testing:
+If you enjoy **PDG3Android** and would like to optionally support ongoing Android development and device testing, leaving a ⭐ on the repository or buying a coffee on Ko-fi helps a lot:
 
 <p align="center">
   <a href="https://ko-fi.com/xGowther2102"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support on Ko-fi" /></a>

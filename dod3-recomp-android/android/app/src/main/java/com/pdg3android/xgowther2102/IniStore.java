@@ -113,16 +113,18 @@ public class IniStore {
                     bw.newLine();
                 }
             }
-            if (mFile.exists()) mFile.delete();
             if (!tmp.renameTo(mFile)) {
-                try (BufferedWriter bw = new BufferedWriter(
-                        new OutputStreamWriter(new FileOutputStream(mFile), StandardCharsets.UTF_8))) {
-                    for (String l : mLines) {
-                        bw.write(l);
-                        bw.newLine();
+                if (mFile.exists()) mFile.delete();
+                if (!tmp.renameTo(mFile)) {
+                    try (BufferedWriter bw = new BufferedWriter(
+                            new OutputStreamWriter(new FileOutputStream(mFile), StandardCharsets.UTF_8))) {
+                        for (String l : mLines) {
+                            bw.write(l);
+                            bw.newLine();
+                        }
                     }
+                    tmp.delete();
                 }
-                tmp.delete();
             }
         } catch (Exception ignored) {}
     }

@@ -37,6 +37,10 @@ static inline int timespec_get(struct timespec* ts, int base) { (void)base; retu
 #include <sys/resource.h>
 #endif
 #include <string.h>
+#include <stddef.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 /* Environment switches are read where they are used, some of them per call:
  * answer from the pointer-keyed cache (ps3emu/env_cache.h). */
@@ -521,14 +525,17 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
         ENG_HASH_FIELD(eq_rgb);
         ENG_HASH_FIELD(eq_a);
     }
-    ENG_HASH_FIELD(depth_test);
-    if (rs->depth_test) {
-        ENG_HASH_FIELD(depth_write);
-        ENG_HASH_FIELD(depth_func);
+    const u32 dyn = g.be ? g.be->dynamic_state_flags : 0u;
+    if (!(dyn & RSX_BE_DYN_CULL_DEPTH)) {
+        ENG_HASH_FIELD(depth_test);
+        if (rs->depth_test) {
+            ENG_HASH_FIELD(depth_write);
+            ENG_HASH_FIELD(depth_func);
+        }
+        ENG_HASH_FIELD(cull_enable);
+        if (rs->cull_enable) ENG_HASH_FIELD(cull_face);
+        ENG_HASH_FIELD(front_face);
     }
-    ENG_HASH_FIELD(cull_enable);
-    if (rs->cull_enable) ENG_HASH_FIELD(cull_face);
-    ENG_HASH_FIELD(front_face);
     ENG_HASH_FIELD(color_mask);
     ENG_HASH_FIELD(color_mask_mrt);
     ENG_HASH_FIELD(blend_mrt);
@@ -537,8 +544,10 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
     if (rs->stencil_enable) {
         ENG_HASH_FIELD(stencil_two_sided);
         ENG_HASH_FIELD(s_func);
-        ENG_HASH_FIELD(s_func_mask);
-        ENG_HASH_FIELD(s_write_mask);
+        if (!(dyn & RSX_BE_DYN_STENCIL_MASKS)) {
+            ENG_HASH_FIELD(s_func_mask);
+            ENG_HASH_FIELD(s_write_mask);
+        }
         ENG_HASH_FIELD(s_fail);
         ENG_HASH_FIELD(s_zfail);
         ENG_HASH_FIELD(s_zpass);
@@ -1414,9 +1423,121 @@ void rsx_canvas_remap_set(u32 mark, float k, float x, float y)
 static volatile float s_content_aspect, s_screen_aspect, s_window_aspect;
 static unsigned s_frame_draws;   /* the frame's so far */
 static int s_frame_video;        /* the frame has drawn a movie's picture */
+static int s_last_present_video; /* the last presented frame was a movie's */
+
+/* Cross-thread snapshot of the committed movie crop (seqlock: odd = writer
+ * updating, even = stable). Only the RSX thread writes s_movie and
+ * s_movie_pub; PPU and encode threads read via eng_movie_snapshot(). */
+typedef struct {
+    u32 valid;
+    u32 x0, y0, x1, y1;     /* float bit-patterns */
+} eng_movie_pub;
+static u32 s_movie_seq;
+static eng_movie_pub s_movie_pub;
+
+static u32 eng_movie_f2u(float f) { u32 u; memcpy(&u, &f, 4); return u; }
+static float eng_movie_u2f(u32 u) { float f; memcpy(&f, &u, 4); return f; }
+
+typedef struct {
+    int have;               /* a luma plane's geometry was seen */
+    int valid;              /* x0..y1 are the picture's rect, fractions of the plane */
+    unsigned n;             /* frames the candidate has held */
+    u32 w, h;               /* luma plane, pixels */
+    u32 top, bot;           /* the crop's bars, rows */
+    u32 ctop, cbot;         /* the candidate's bars */
+    float x0, y0, x1, y1;
+    u32 last_upload;        /* g.frames when the luma plane last uploaded */
+    u32 novideo;            /* presents since a frame drew a movie */
+    u32 nobars;             /* frames in a row with picture at both edges */
+    u32 less;               /* frames in a row with picture where the crop's bars are */
+} eng_movie_crop;
+static eng_movie_crop s_movie;
+
+static void eng_movie_publish(void)
+{
+    const u32 seq = __atomic_load_n(&s_movie_seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_seq, seq + 1u, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __atomic_store_n(&s_movie_pub.valid, (u32)(s_movie.valid ? 1u : 0u), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_pub.x0, eng_movie_f2u(s_movie.x0), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_pub.y0, eng_movie_f2u(s_movie.y0), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_pub.x1, eng_movie_f2u(s_movie.x1), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_pub.y1, eng_movie_f2u(s_movie.y1), __ATOMIC_RELAXED);
+    __atomic_store_n(&s_movie_seq, seq + 2u, __ATOMIC_RELEASE);
+}
+
+static int eng_movie_snapshot(float* x0, float* y0, float* x1, float* y1)
+{
+    for (;;) {
+        const u32 s0 = __atomic_load_n(&s_movie_seq, __ATOMIC_ACQUIRE);
+        if (s0 & 1u) continue;
+        const u32 valid = __atomic_load_n(&s_movie_pub.valid, __ATOMIC_RELAXED);
+        const u32 bx0 = __atomic_load_n(&s_movie_pub.x0, __ATOMIC_RELAXED);
+        const u32 by0 = __atomic_load_n(&s_movie_pub.y0, __ATOMIC_RELAXED);
+        const u32 bx1 = __atomic_load_n(&s_movie_pub.x1, __ATOMIC_RELAXED);
+        const u32 by1 = __atomic_load_n(&s_movie_pub.y1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        const u32 s1 = __atomic_load_n(&s_movie_seq, __ATOMIC_RELAXED);
+        if (s0 == s1) {
+            if (!valid) return 0;
+            *x0 = eng_movie_u2f(bx0);
+            *y0 = eng_movie_u2f(by0);
+            *x1 = eng_movie_u2f(bx1);
+            *y1 = eng_movie_u2f(by1);
+            return 1;
+        }
+    }
+}
+
+/* Effective movie picture bounds in normalized [0, 1] frame coordinates.
+ * Keep bottom subtitle band up to >= 660/720 when cropping asymmetric letterboxes. */
+static int eng_movie_effective_bounds(float* x0, float* y0, float* x1, float* y1)
+{
+    if (!eng_movie_snapshot(x0, y0, x1, y1)) return 0;
+    if (1.0f - *y1 > 0.10f && *y1 < 660.0f / 720.0f)
+        *y1 = 660.0f / 720.0f;
+    return 1;
+}
+
 void rsx_present_set_content_aspect(float aspect) { s_content_aspect = aspect; }
 void rsx_present_set_screen_aspect(float aspect) { s_screen_aspect = aspect; }
 float rsx_present_window_aspect(void) { return s_window_aspect; }
+double rsx_present_content_aspect(void) { return (double)s_content_aspect; }
+
+static float present_screen_aspect(void)
+{
+    return s_screen_aspect > 0.0f ? s_screen_aspect : s_window_aspect;
+}
+
+static int movie_crop_wide(void)
+{
+    return present_screen_aspect() > 16.0f / 9.0f + 0.001f;
+}
+
+int rsx_present_movie_picture(float rect[4])
+{
+    float x0, y0, x1, y1;
+    if (!__atomic_load_n(&s_frame_video, __ATOMIC_ACQUIRE) ||
+        !movie_crop_wide() ||
+        !eng_movie_effective_bounds(&x0, &y0, &x1, &y1))
+        return 0;
+    rect[0] = x0; rect[1] = y0;
+    rect[2] = x1 - x0; rect[3] = y1 - y0;
+    return 1;
+}
+
+int rsx_present_movie_band(float* top, float* bottom)
+{
+    float x0, y0, x1, y1;
+    if (!movie_crop_wide() ||
+        !(__atomic_load_n(&s_frame_video, __ATOMIC_ACQUIRE) ||
+          __atomic_load_n(&s_last_present_video, __ATOMIC_ACQUIRE)) ||
+        !eng_movie_effective_bounds(&x0, &y0, &x1, &y1))
+        return 0;
+    *top = y0 * 720.0f;
+    *bottom = y1 * 720.0f;
+    return 1;
+}
 
 /* the host's overlay (rsx_draw_engine.h) */
 static rsx_overlay_fn volatile s_overlay_fn;
@@ -1456,33 +1577,74 @@ int rsx_present_layout(u32 fw, u32 fh, u32 ww, u32 wh, float vp[4], int rect[4])
     const float sa = s_screen_aspect > 0.0f ? s_screen_aspect : wa;
     float scr[4];
     present_fit(sa, 0.0f, 0.0f, (float)ww, (float)wh, scr);
-    /* The picture: the view the title boxed to the content's shape, its
-     * bars left out, or the whole frame ... */
-    float ca = s_content_aspect;
-    const float cr = ca / fa;
-    if (!(ca > 0.0f) || (cr > 0.99f && cr < 1.01f) || s_frame_video) ca = fa;
-    { /* RSX_PRESENT_LAYOUT_LOG=1: each change of what is shown */
-        static int log = -1;
-        static float last_ca = -1.0f, last_sa = -1.0f;
-        static unsigned n;
-        if (log < 0) log = getenv("RSX_PRESENT_LAYOUT_LOG") ? 1 : 0;
-        n++;
-        if (log && (ca != last_ca || sa != last_sa))
-            fprintf(stderr, "[present] #%u: showing %.4f (content %.4f, movie %d), screen %.4f, window %ux%u\n",
-                    n, ca, s_content_aspect, s_frame_video, sa, ww, wh);
-        last_ca = ca; last_sa = sa;
-    }
     float pic[4], dst[4];
-    present_fit(ca, 0.0f, 0.0f, (float)fw, (float)fh, pic);
-    /* ... as big as the screen takes it, in its middle. */
-    present_fit(ca, scr[0], scr[1], scr[2], scr[3], dst);
-    const float k = dst[2] / pic[2];
-    vp[0] = dst[0] - pic[0] * k; vp[1] = dst[1] - pic[1] * k;
-    vp[2] = (float)fw * k; vp[3] = (float)fh * k;
-    rect[0] = (int)(dst[0] + 0.5f); rect[1] = (int)(dst[1] + 0.5f);
-    rect[2] = (int)(dst[0] + dst[2] + 0.5f) - rect[0]; rect[3] = (int)(dst[1] + dst[3] + 0.5f) - rect[1];
-    if (rect[2] > (int)ww) rect[2] = (int)ww;
-    if (rect[3] > (int)wh) rect[3] = (int)wh;
+    float mx0 = 0.0f, my0 = 0.0f, mx1 = 0.0f, my1 = 0.0f;
+    const int frame_vid = __atomic_load_n(&s_frame_video, __ATOMIC_ACQUIRE) ||
+                          __atomic_load_n(&s_last_present_video, __ATOMIC_ACQUIRE);
+    int mov = frame_vid && movie_crop_wide() &&
+              eng_movie_effective_bounds(&mx0, &my0, &mx1, &my1);
+    if (mov) {
+        pic[0] = mx0 * (float)fw; pic[1] = my0 * (float)fh;
+        pic[2] = (mx1 - mx0) * (float)fw;
+        pic[3] = (my1 - my0) * (float)fh;
+        if (!(pic[2] > 0.0f) || !(pic[3] > 0.0f)) mov = 0;
+    }
+    if (mov) {
+        const float pa = pic[2] / pic[3];
+        dst[3] = scr[3];
+        dst[2] = scr[3] * pa;
+        dst[0] = scr[0] + (scr[2] - dst[2]) * 0.5f;
+        dst[1] = scr[1];
+        {
+            static int log = -1;
+            static float last_pa = -1.0f, last_sa = -1.0f;
+            static unsigned n;
+            if (log < 0) log = getenv("RSX_PRESENT_LAYOUT_LOG") ? 1 : 0;
+            if (log && (pa != last_pa || sa != last_sa))
+                fprintf(stderr, "[present] #%u: movie picture %.4f:1 (rows %.0f..%.0f of %u), screen %.4f, window %ux%u\n",
+                        n++, pa, pic[1], pic[1] + pic[3], fh, sa, ww, wh);
+            last_pa = pa; last_sa = sa;
+        }
+    } else {
+        /* The picture: the view the title boxed to the content's shape, its
+         * bars left out, or the whole frame ... */
+        float ca = s_content_aspect;
+        const float cr = ca / fa;
+        if (!(ca > 0.0f) || (cr > 0.99f && cr < 1.01f) || frame_vid) ca = fa;
+        { /* RSX_PRESENT_LAYOUT_LOG=1: each change of what is shown */
+            static int log = -1;
+            static float last_ca = -1.0f, last_sa = -1.0f;
+            static unsigned n;
+            if (log < 0) log = getenv("RSX_PRESENT_LAYOUT_LOG") ? 1 : 0;
+            n++;
+            if (log && (ca != last_ca || sa != last_sa))
+                fprintf(stderr, "[present] #%u: showing %.4f (content %.4f, movie %d), screen %.4f, window %ux%u\n",
+                        n, ca, s_content_aspect, frame_vid, sa, ww, wh);
+            last_ca = ca; last_sa = sa;
+        }
+        present_fit(ca, 0.0f, 0.0f, (float)fw, (float)fh, pic);
+        /* ... as big as the screen takes it, in its middle. */
+        present_fit(ca, scr[0], scr[1], scr[2], scr[3], dst);
+    }
+    const float kx = dst[2] / pic[2], ky = dst[3] / pic[3];
+    vp[0] = dst[0] - pic[0] * kx; vp[1] = dst[1] - pic[1] * ky;
+    vp[2] = (float)fw * kx; vp[3] = (float)fh * ky;
+    float x0 = dst[0] < 0.0f ? 0.0f : dst[0];
+    float y0 = dst[1] < 0.0f ? 0.0f : dst[1];
+    float x1 = dst[0] + dst[2] > (float)ww ? (float)ww : dst[0] + dst[2];
+    float y1 = dst[1] + dst[3] > (float)wh ? (float)wh : dst[1] + dst[3];
+    if (!(x1 > x0)) x1 = x0;
+    if (!(y1 > y0)) y1 = y0;
+    rect[0] = (int)(x0 + 0.5f); rect[1] = (int)(y0 + 0.5f);
+    rect[2] = (int)(x1 + 0.5f) - rect[0]; rect[3] = (int)(y1 + 0.5f) - rect[1];
+    if (rect[0] < 0) { rect[2] += rect[0]; rect[0] = 0; }
+    if (rect[1] < 0) { rect[3] += rect[1]; rect[1] = 0; }
+    if (rect[0] > (int)ww) rect[0] = (int)ww;
+    if (rect[1] > (int)wh) rect[1] = (int)wh;
+    if (rect[0] + rect[2] > (int)ww) rect[2] = (int)ww - rect[0];
+    if (rect[1] + rect[3] > (int)wh) rect[3] = (int)wh - rect[1];
+    if (rect[2] < 0) rect[2] = 0;
+    if (rect[3] < 0) rect[3] = 0;
     return rect[0] || rect[1] || rect[2] != (int)ww || rect[3] != (int)wh;
 }
 
@@ -1514,6 +1676,112 @@ static int eng_standin_ask(u32 fmt, u32 w, u32 h, u32 levels, const u8* src,
            sub->w <= ENG_MAX_TEX_DIM && sub->h <= ENG_MAX_TEX_DIM;
 }
 
+static int present_crop_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RSX_PRESENT_LAYOUT_LOG") ? 1 : 0;
+    return on;
+}
+
+static unsigned eng_movie_row_max(const u8* row, u32 w)
+{
+    unsigned maxv = 0;
+    for (u32 x = 0; x < w; x++)
+        if (row[x] > maxv) maxv = row[x];
+    return maxv;
+}
+
+static int eng_movie_row_black(const u8* row, u32 w)
+{
+    u32 maxv = 0;
+    u64 sum = 0;
+    for (u32 x = 0; x < w; x++) {
+        const u32 v = row[x];
+        if (v > maxv) maxv = v;
+        sum += v;
+    }
+    /* Allow lifted black bars at Y=30..31 (verified across all 95 .bik files). */
+    return maxv <= 42u && sum <= (u64)33u * w;
+}
+
+static void eng_movie_commit(eng_movie_crop* m, u32 top, u32 bot)
+{
+    m->top = top; m->bot = bot;
+    m->x0 = 0.0f; m->x1 = 1.0f;
+    m->y0 = (float)top / (float)m->h;
+    m->y1 = (float)(m->h - bot) / (float)m->h;
+    m->valid = 1;
+    eng_movie_publish();
+    if (present_crop_log_on())
+        fprintf(stderr, "[present] movie picture: rows %u..%u of %u (%ux%u), %.4f:1\n",
+                top, m->h - bot - 1u, m->h, m->w, m->h,
+                (double)((m->x1 - m->x0) * (float)m->w) / (double)((m->y1 - m->y0) * (float)m->h));
+}
+
+static void eng_movie_plane_sample(u32 w, u32 h, u32 pitch, const u8* src)
+{
+    if (!src || w < 960u || h < 540u || (u64)w * 9u != (u64)h * 16u) return;
+    const u32 row = pitch ? pitch : w;
+    if (row < w) return;
+    eng_movie_crop* m = &s_movie;
+    const int fresh = !m->have || m->w != w || m->h != h ||
+                      g.frames - m->last_upload > 8u || m->novideo >= 4u;
+    if (fresh) {
+        memset(m, 0, sizeof *m);
+        m->have = 1; m->w = w; m->h = h;
+        eng_movie_publish();
+    }
+    m->last_upload = g.frames;
+    m->novideo = 0;
+
+    u32 top = 0;
+    while (top <= h / 3u && top < h && eng_movie_row_black(src + (size_t)top * row, w)) top++;
+    if (top > h / 3u || top >= h) { m->n = 0; return; }
+    u32 bot = 0;
+    while (bot <= h / 3u && bot < h - top && eng_movie_row_black(src + (size_t)(h - 1u - bot) * row, w)) bot++;
+    if (bot > h / 3u || top + bot >= h) { m->n = 0; return; }
+
+    if (m->valid && (top + 8u < m->top || bot + 8u < m->bot)) {
+        if (++m->less >= 2u) {
+            if (present_crop_log_on())
+                fprintf(stderr, "[present] movie picture: cleared crop (picture at rows %u..%u of %u)\n",
+                        top, h - 1u - bot, h);
+            m->valid = 0; m->top = m->bot = 0; m->n = 0;
+            m->less = 0;
+            eng_movie_publish();
+        }
+        return;
+    }
+    m->less = 0;
+
+    if (top == 0 && bot == 0) {
+        m->n = 0;
+        if (++m->nobars >= 2u && m->valid) {
+            if (present_crop_log_on())
+                fprintf(stderr, "[present] movie picture: cleared crop (no bars at rows 0 and %u)\n", h - 1u);
+            m->valid = 0; m->top = m->bot = 0;
+            m->nobars = 0;
+            eng_movie_publish();
+        }
+        return;
+    }
+    m->nobars = 0;
+    if (!top || !bot || top + bot > h / 2u) { m->n = 0; return; }
+    const float pa = (float)w / (float)(h - top - bot);
+    const u32 diff = top > bot ? top - bot : bot - top;
+    const int standard = top >= 48u && top <= 60u && bot >= 118u && bot <= 132u;
+    if (!(pa >= 2.28f && pa <= 2.46f) || !(standard || diff <= 12u)) { m->n = 0; return; }
+    if (eng_movie_row_max(src + (size_t)top * row, w) < 56u ||
+        eng_movie_row_max(src + (size_t)(h - 1u - bot) * row, w) < 56u) { m->n = 0; return; }
+    if (top == m->ctop && bot == m->cbot) { if (m->n < 1000000u) m->n++; }
+    else { m->ctop = top; m->cbot = bot; m->n = 1; }
+    if (m->n < (standard ? 1u : 2u)) return;
+    if (!m->valid || m->top != top || m->bot != bot) {
+        if (!m->valid || m->n >= 30u)
+            eng_movie_commit(m, top, bot);
+    }
+}
+
 static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                               u32 levels, u32 pitch, int cube, u32 remap, u32 depth,
                               u32 into)
@@ -1536,6 +1804,10 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
       } }
     /* A stand-in may have another size and format: never rewritten in place. */
     if (s_upload_standin) into = 0;
+    /* A decoded Bink movie's Y plane: its baked black bars, for the present. */
+    if (!s_upload_standin && (fmt & 0x9Fu) == 0x81u && !cube && depth <= 1 && levels <= 1 &&
+        (u64)(pitch ? pitch : w) * h <= span)
+        eng_movie_plane_sample(w, h, pitch, src);
 
     rsx_tex_level lv[RSX_MAX_TEXTURE_LEVELS];
     const u32 nlv = rsx_texture_mip_chain(fmt, w, h, levels, pitch, lv);
@@ -3796,9 +4068,9 @@ static int dc_reserve_refs(u64 need)
  * and one loop per width and restart mode: inlined into the fetch, the width
  * was tested and each index assembled a byte at a time on every index (after
  * NoahBPeterson's fork of ps3recomp, where it was 11.6% of the RSX thread). */
-#define DC_DECODE(T, BSWAP, RESTART)                                              \
-    for (u32 i = 0; i < count; i++) {                                             \
-        T raw; memcpy(&raw, run + (size_t)i * sizeof(T), sizeof(T));             \
+#define DC_DECODE(T, BSWAP, RESTART, START)                                       \
+    for (u32 _dc_i = (START); _dc_i < count; _dc_i++) {                           \
+        T raw; memcpy(&raw, run + (size_t)_dc_i * sizeof(T), sizeof(T));          \
         const u32 index = (u32)BSWAP(raw);                                        \
         if (RESTART && index == restart_val) {                                    \
             if (!rsx_restart_cut_push(&dc.cuts, &dc.n_cuts, &dc.cap_cuts, n)) {   \
@@ -3816,13 +4088,101 @@ static __attribute__((noinline)) int dc_decode_indices(const u8* run, u32 count,
 {
     rsx_vertex_ref* const out = dc.refs;
     u32 n = dc.n_refs;
+#if defined(__aarch64__)
+    _Static_assert(sizeof(rsx_vertex_ref) == 8 &&
+                   offsetof(rsx_vertex_ref, vertex_id) == 0 &&
+                   offsetof(rsx_vertex_ref, base_index) == 4,
+                   "rsx_vertex_ref layout");
+    const uint32x4_t vbase = vdupq_n_u32(base_index);
+    u32 i = 0;
     if (is_u32) {
-        if (restart_en) { DC_DECODE(u32, __builtin_bswap32, 1) }
-        else            { DC_DECODE(u32, __builtin_bswap32, 0) }
+        if (!restart_en) {
+            for (; i + 4u <= count; i += 4u) {
+                const uint32x4_t idx32 = vreinterpretq_u32_u8(
+                    vrev32q_u8(vld1q_u8(run + (size_t)i * 4u)));
+                const uint32x4x2_t pairs = { { idx32, vbase } };
+                vst2q_u32((u32*)&out[n], pairs);
+                n += 4u;
+            }
+            DC_DECODE(u32, __builtin_bswap32, 0, i)
+        } else {
+            const uint32x4_t vrst = vdupq_n_u32(restart_val);
+            for (; i + 4u <= count; i += 4u) {
+                const uint32x4_t idx32 = vreinterpretq_u32_u8(
+                    vrev32q_u8(vld1q_u8(run + (size_t)i * 4u)));
+                if (vmaxvq_u32(vceqq_u32(idx32, vrst)) == 0u) {
+                    const uint32x4x2_t pairs = { { idx32, vbase } };
+                    vst2q_u32((u32*)&out[n], pairs);
+                    n += 4u;
+                } else {
+                    for (u32 k = 0; k < 4u; k++) {
+                        u32 raw; memcpy(&raw, run + (size_t)(i + k) * 4u, 4u);
+                        const u32 index = __builtin_bswap32(raw);
+                        if (index == restart_val) {
+                            if (!rsx_restart_cut_push(&dc.cuts, &dc.n_cuts, &dc.cap_cuts, n)) {
+                                dc.n_refs = n; return 0;
+                            }
+                            continue;
+                        }
+                        out[n].vertex_id = index;
+                        out[n].base_index = base_index;
+                        n++;
+                    }
+                }
+            }
+            DC_DECODE(u32, __builtin_bswap32, 1, i)
+        }
     } else {
-        if (restart_en) { DC_DECODE(u16, __builtin_bswap16, 1) }
-        else            { DC_DECODE(u16, __builtin_bswap16, 0) }
+        if (!restart_en || restart_val > 0xFFFFu) {
+            for (; i + 8u <= count; i += 8u) {
+                const uint16x8_t idx16 = vreinterpretq_u16_u8(
+                    vrev16q_u8(vld1q_u8(run + (size_t)i * 2u)));
+                const uint32x4x2_t lo = { { vmovl_u16(vget_low_u16(idx16)), vbase } };
+                const uint32x4x2_t hi = { { vmovl_u16(vget_high_u16(idx16)), vbase } };
+                vst2q_u32((u32*)&out[n], lo);
+                vst2q_u32((u32*)&out[n + 4u], hi);
+                n += 8u;
+            }
+            DC_DECODE(u16, __builtin_bswap16, 0, i)
+        } else {
+            const uint16x8_t vrst = vdupq_n_u16((u16)restart_val);
+            for (; i + 8u <= count; i += 8u) {
+                const uint16x8_t idx16 = vreinterpretq_u16_u8(
+                    vrev16q_u8(vld1q_u8(run + (size_t)i * 2u)));
+                if (vmaxvq_u16(vceqq_u16(idx16, vrst)) == 0u) {
+                    const uint32x4x2_t lo = { { vmovl_u16(vget_low_u16(idx16)), vbase } };
+                    const uint32x4x2_t hi = { { vmovl_u16(vget_high_u16(idx16)), vbase } };
+                    vst2q_u32((u32*)&out[n], lo);
+                    vst2q_u32((u32*)&out[n + 4u], hi);
+                    n += 8u;
+                } else {
+                    for (u32 k = 0; k < 8u; k++) {
+                        u16 raw; memcpy(&raw, run + (size_t)(i + k) * 2u, 2u);
+                        const u32 index = (u32)__builtin_bswap16(raw);
+                        if (index == restart_val) {
+                            if (!rsx_restart_cut_push(&dc.cuts, &dc.n_cuts, &dc.cap_cuts, n)) {
+                                dc.n_refs = n; return 0;
+                            }
+                            continue;
+                        }
+                        out[n].vertex_id = index;
+                        out[n].base_index = base_index;
+                        n++;
+                    }
+                }
+            }
+            DC_DECODE(u16, __builtin_bswap16, 1, i)
+        }
     }
+#else
+    if (is_u32) {
+        if (restart_en) { DC_DECODE(u32, __builtin_bswap32, 1, 0) }
+        else            { DC_DECODE(u32, __builtin_bswap32, 0, 0) }
+    } else {
+        if (restart_en) { DC_DECODE(u16, __builtin_bswap16, 1, 0) }
+        else            { DC_DECODE(u16, __builtin_bswap16, 0, 0) }
+    }
+#endif
     dc.n_refs = n;
     return 1;
 }
@@ -5487,7 +5847,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     /* A movie's picture: a quad sampling two or more of its planes (8-bit,
      * 256 wide and up, as g_rsx_video_plane_uploads counts them). The
      * present shows the frame it is in whole (rsx_present_layout). */
-    if (!s_frame_video && tex_mask && dc.n_verts && dc.n_verts <= 8) {
+    if (!__atomic_load_n(&s_frame_video, __ATOMIC_RELAXED) && tex_mask && dc.n_verts && dc.n_verts <= 8) {
         u32 planes = 0;
         for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
             if (!(tex_mask & (1u << u))) continue;
@@ -5495,7 +5855,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
             eng_get_texture(u, &t);
             if ((t.format & 0x9Fu) == 0x81u && t.width >= 256) planes++;
         }
-        if (planes >= 2) s_frame_video = 1;
+        if (planes >= 2) __atomic_store_n(&s_frame_video, 1, __ATOMIC_RELEASE);
     }
 
     /* The guest scissor intersected with the surface (eng_scissor_rect),
@@ -5504,6 +5864,9 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     /* Dynamic, and deliberately outside the pipeline key. */
     g.be->set_stencil_ref(g.be->user,
                           rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF) & 0xFFu);
+    if (g.be->set_dynamic_state) {
+        g.be->set_dynamic_state(g.be->user, &rs);
+    }
     /* The bounds too: a deferred renderer moves them between its light and
      * sky passes without changing anything else. Raw floats, as written. */
     if (g.be->set_depth_bounds) {
@@ -5908,9 +6271,16 @@ static void eng_present(u32 buffer_id)
     }
     g.last_present_surface = target;
     g.surfaces[target].last_use = g.frames;
+    const int saved_frame_video = __atomic_load_n(&s_frame_video, __ATOMIC_RELAXED);
     g.be->present(g.be->user, g.surfaces[target].handle);
     g_rsx_frame_draws = s_frame_draws; s_frame_draws = 0;
-    s_frame_video = 0;
+    {
+        const int was_video = saved_frame_video;
+        __atomic_store_n(&s_last_present_video, was_video, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_frame_video, 0, __ATOMIC_RELEASE);
+        if (was_video) s_movie.novideo = 0;
+        else if (s_movie.novideo < 1000000u) s_movie.novideo++;
+    }
     /* DOD3_STUTTER_MS=<n>: a frame longer than n ms says what the walker did
      * in it -- texture uploads, vertex conversions stored, pipelines built --
      * beside the guest threads' report ([stutter], ppu_hle.cpp). */

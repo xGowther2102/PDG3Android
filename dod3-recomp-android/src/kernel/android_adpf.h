@@ -28,6 +28,9 @@ void dod3_adpf_reset_clock(void);
 /* Close the ADPF hint session idempotently. */
 void dod3_adpf_shutdown(void);
 
+/* Pin the calling thread to non-LITTLE (Big/Prime) CPU cores based on cpuinfo_max_freq. */
+void dod3_android_pin_big_cores(const char* role);
+
 #ifdef __cplusplus
 }
 #endif

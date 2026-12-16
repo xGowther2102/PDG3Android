@@ -130,6 +130,69 @@ public final class DriverRepoClient {
             8
         ),
         new RepoEntry(
+            "droid_deck_drivers",
+            "Droid-Deck/Drivers",
+            "Droid Deck Drivers",
+            FAMILY_ADRENO,
+            "Adreno 6xx / 7xx / 8xx",
+            "Community AdrenoTools & Mesa Turnip packages curated by Droid Deck",
+            10
+        ),
+        new RepoEntry(
+            "the412banner_turnip",
+            "The412Banner/Banners-Turnip",
+            "Banner's Turnip (The412Banner)",
+            FAMILY_ADRENO,
+            "Adreno Turnip",
+            "Turnip builds and tests by The412Banner",
+            10
+        ),
+        new RepoEntry(
+            "nihui_turnip",
+            "nihui/mesa-turnip-android-driver",
+            "nihui Mesa Turnip",
+            FAMILY_ADRENO,
+            "Adreno Turnip",
+            "Mesa Turnip for Android built by nihui",
+            10
+        ),
+        new RepoEntry(
+            "bmdhacks_armsx2_turnip",
+            "bmdhacks/armsx2-turnip",
+            "ARM SX2 Turnip (bmdhacks)",
+            FAMILY_ADRENO,
+            "Adreno Turnip",
+            "AdrenoTools Turnip releases tuned for ARM emulation by bmdhacks",
+            10
+        ),
+        new RepoEntry(
+            "faux123_turnip",
+            "faux123/turnip-faux123-driver",
+            "faux123 Turnip",
+            FAMILY_ADRENO,
+            "Adreno Turnip",
+            "Custom Mesa Turnip builds by faux123",
+            10
+        ),
+        new RepoEntry(
+            "sherft2607_turnip",
+            "sherft2607/turnip-adreno722-duo",
+            "Adreno 722 Duo Turnip (sherft2607)",
+            FAMILY_ADRENO,
+            "Adreno 7xx",
+            "Turnip packages tailored for Adreno 7xx / 722 Duo GPUs",
+            10
+        ),
+        new RepoEntry(
+            "alexsanz0902_turnip",
+            "AlexSanz0902/turnip-sd865-z",
+            "SD865-Z Turnip (AlexSanz0902)",
+            FAMILY_ADRENO,
+            "Adreno 650 / SD865",
+            "Turnip releases tuned for Snapdragon 865 / 870 (Adreno 650)",
+            10
+        ),
+        new RepoEntry(
             "jimvulkan_panvk",
             "JimVulkan/mali-panvk",
             "JimVulkan PanVK (Mesa 27 · Mali / Immortalis)",

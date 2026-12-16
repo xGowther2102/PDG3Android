@@ -10,6 +10,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -223,6 +224,66 @@ void dod3_adpf_shutdown(void) {
     s_init_attempted = false;
     s_cur_target_ns = 0;
     s_last_report_mono_ns = 0;
+}
+
+void dod3_android_pin_big_cores(const char* role) {
+    const char* env = getenv("DOD3_CPU_AFFINITY");
+    if (env && env[0] == '0') return;
+
+    static std::mutex s_aff_mu;
+    static bool s_probed = false;
+    static bool s_has_big = false;
+    static cpu_set_t s_big_mask;
+    static unsigned s_mask_bits = 0;
+    static int s_big_count = 0;
+
+    {
+        std::lock_guard<std::mutex> lk(s_aff_mu);
+        if (!s_probed) {
+            s_probed = true;
+            long ncpu = sysconf(_SC_NPROCESSORS_CONF);
+            if (ncpu > 32) ncpu = 32;
+            long khz[32] = {0};
+            long min_khz = 0, max_khz = 0;
+            int valid = 0;
+            for (int c = 0; c < (int)ncpu; c++) {
+                char path[96];
+                snprintf(path, sizeof(path),
+                         "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
+                FILE* f = fopen(path, "rb");
+                if (!f) continue;
+                long v = 0;
+                if (fscanf(f, "%ld", &v) == 1 && v > 0) {
+                    khz[c] = v;
+                    if (!valid || v < min_khz) min_khz = v;
+                    if (!valid || v > max_khz) max_khz = v;
+                    valid++;
+                }
+                fclose(f);
+            }
+            if (valid >= 2 && max_khz > min_khz) {
+                CPU_ZERO(&s_big_mask);
+                for (int c = 0; c < (int)ncpu; c++) {
+                    if (khz[c] > min_khz) {
+                        CPU_SET(c, &s_big_mask);
+                        s_mask_bits |= (1u << c);
+                        s_big_count++;
+                    }
+                }
+                if (s_big_count >= 2) s_has_big = true;
+            }
+        }
+    }
+
+    if (!s_has_big) return;
+    if (sched_setaffinity(0, sizeof(s_big_mask), &s_big_mask) == 0) {
+        __android_log_print(ANDROID_LOG_INFO, "DOD3_ADPF",
+                            "Pinned %s (tid=%d) to big/prime cores mask=0x%x (n=%d)",
+                            role ? role : "thread",
+                            (int)syscall(SYS_gettid),
+                            s_mask_bits,
+                            s_big_count);
+    }
 }
 
 } // extern "C"

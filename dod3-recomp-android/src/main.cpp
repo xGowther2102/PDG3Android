@@ -517,6 +517,7 @@ static int guest_usleep_hook(uint32_t lr, uint64_t usec)
         if (!s_adpf_guest_reg) {
             s_adpf_guest_reg = true;
             dod3_adpf_register_thread((int32_t)syscall(SYS_gettid));
+            dod3_android_pin_big_cores("guest-ppu");
         }
     }
 #endif
@@ -740,6 +741,7 @@ static void adpf_on_present(void)
     if (!s_reg) {
         s_reg = true;
         dod3_adpf_register_thread((int32_t)syscall(SYS_gettid));
+        dod3_android_pin_big_cores("rsx-walker");
     }
     static uint64_t s_adpf_last_us = 0;
     const uint64_t now_us = dod3_now_us();

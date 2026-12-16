@@ -105,6 +105,12 @@ typedef struct rsx_be_render_state {
     u32 bs_func, bs_fail, bs_zfail, bs_zpass;
 } rsx_be_render_state;
 
+/* backend dynamic_state_flags bitmask: render-state fields omitted from
+ * rsx_draw_engine_hash_render_state() because the backend applies them
+ * dynamically on the command buffer. */
+#define RSX_BE_DYN_STENCIL_MASKS 1u
+#define RSX_BE_DYN_CULL_DEPTH    2u
+
 /* submit_and_wait reasons, for a backend that wants to log or count them. */
 #define RSX_BE_FLUSH_VERTEX_RING     0
 #define RSX_BE_FLUSH_GUEST_REFERENCE 1
@@ -246,6 +252,10 @@ typedef struct rsx_draw_backend {
      * (rsx_be_render_state.depth_bounds_test); a backend that leaves this
      * NULL draws as if the test were off. */
     void (*set_depth_bounds)(void* user, float min, float max);
+    /* Optional: dynamic stencil masks / extended dynamic state (cull, front
+     * face, depth test/write/op) per backend capability flags above. */
+    u32  dynamic_state_flags;
+    void (*set_dynamic_state)(void* user, const rsx_be_render_state* rs);
     /* Optional: the blend constant (SET_BLEND_COLOR, and _COLOR2 on a
      * half-float target) as r, g, b, a in 0..1, called before every draw.
      * It is what the CONSTANT_COLOR / CONSTANT_ALPHA blend factors
@@ -417,6 +427,15 @@ void rsx_canvas_remap_set(u32 mark, float k, float x, float y);
 /* The window's width over its height, as the last present found it; 0 before
  * the first. Any thread. */
 float rsx_present_window_aspect(void);
+/* The content's aspect ratio set by the host (0: same as frame). Any thread. */
+double rsx_present_content_aspect(void);
+/* The movie picture inside the presented frame when the frame is a movie
+ * with baked black bars cut away, as fractions of the frame (x, y, w, h); 0
+ * otherwise. Any thread. */
+int rsx_present_movie_picture(float rect[4]);
+/* Visible movie band in 720-line HUD coordinates, this or the last frame.
+ * Returns zero without writing the bounds if uncropped. Any thread. */
+int rsx_present_movie_band(float* top, float* bottom);
 
 /* A host overlay over each frame presented to the window: the port's own UI
  * (a trophy pop-up, a menu) drawn by the port with the backend's own objects,

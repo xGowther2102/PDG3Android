@@ -348,6 +348,23 @@ JNIEXPORT jstring JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeG
     return env->NewStringUTF(s_active_info.c_str());
 }
 
+JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeSetAdrenoTurbo(
+        JNIEnv* env, jclass cls, jboolean enabled) {
+    (void)env;
+    (void)cls;
+    const bool on = (enabled == JNI_TRUE);
+    {
+        std::lock_guard<std::mutex> lk(s_drv_mu);
+        s_turbo = on;
+    }
+    if (on) {
+        dod3_vk_apply_turbo_if_wanted();
+    } else {
+        dod3_vk_suspend_turbo();
+    }
+    __android_log_print(ANDROID_LOG_INFO, "DOD3_VK", "Adreno Turbo live toggle -> %d", on ? 1 : 0);
+}
+
 } // extern "C"
 
 #endif // __ANDROID__

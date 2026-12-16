@@ -3,6 +3,7 @@
 #include "util.h"
 
 #include <cstdio>
+#include <system_error>
 
 namespace dod3 {
 
@@ -97,13 +98,32 @@ bool ini_write(const std::filesystem::path& path, const std::vector<std::pair<st
         else
             lines.push_back(line);
     }
-    FILE* f = open_file(path, "wb");
+    /* Write to a sibling temp file and rename atomically so concurrent readers
+     * (boot or quick menu saves) never observe a truncated dod3.ini. */
+    std::filesystem::path tmp = path;
+    tmp += ".tmp";
+    FILE* f = open_file(tmp, "wb");
     if (!f) {
         fprintf(stderr, "[settings] could not write %s\n", utf8(path).c_str());
         return false;
     }
     for (const std::string& l : lines) fprintf(f, "%s%s", l.c_str(), crlf ? "\r\n" : "\n");
-    fclose(f);
+    const bool closed = fclose(f) == 0;
+    std::error_code ec;
+    if (closed) std::filesystem::rename(tmp, path, ec);
+#ifdef _WIN32
+    if (ec) {
+        std::filesystem::remove(path, ec);
+        ec.clear();
+        std::filesystem::rename(tmp, path, ec);
+    }
+#endif
+    if (!closed || ec) {
+        std::error_code ignored;
+        std::filesystem::remove(tmp, ignored);
+        fprintf(stderr, "[settings] could not write %s\n", utf8(path).c_str());
+        return false;
+    }
     fprintf(stderr, "[settings] saved %s\n", utf8(path).c_str());
     return true;
 }

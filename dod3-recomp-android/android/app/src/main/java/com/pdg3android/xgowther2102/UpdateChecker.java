@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -38,6 +39,8 @@ public final class UpdateChecker {
         public String notes = "";
         public String apkFileName = "";
         public String downloadUrl = "";
+        public long apkSizeBytes = -1L;
+        public String apkSha256 = "";
         public String pageUrl = RELEASES_URL;
         public String errorMsg = "";
     }
@@ -102,6 +105,8 @@ public final class UpdateChecker {
 
             String apkUrl = "";
             String apkName = "";
+            long apkSize = -1L;
+            String apkSha = "";
             JSONArray assets = obj.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); i++) {
@@ -113,8 +118,22 @@ public final class UpdateChecker {
                     if (aName.endsWith(".apk") && !dl.isEmpty()) {
                         apkUrl = dl;
                         apkName = rawName;
+                        apkSize = a.optLong("size", -1L);
+                        String dg = a.optString("digest", "").trim();
+                        if (dg.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
+                            dg = dg.substring(7).trim();
+                        }
+                        if (dg.matches("[0-9a-fA-F]{64}")) {
+                            apkSha = dg.toLowerCase(Locale.ROOT);
+                        }
                         if (aName.contains("release")) break;
                     }
+                }
+            }
+            if (apkSha.isEmpty() && !body.isEmpty()) {
+                Matcher sm = Pattern.compile("(?i)sha[-_]?256[^0-9a-fA-F]{0,24}([0-9a-fA-F]{64})").matcher(body);
+                if (sm.find()) {
+                    apkSha = sm.group(1).toLowerCase(Locale.ROOT);
                 }
             }
 
@@ -125,6 +144,8 @@ public final class UpdateChecker {
             res.pageUrl = htmlUrl.isEmpty() ? RELEASES_URL : htmlUrl;
             res.hasApkAsset = !apkUrl.isEmpty();
             res.apkFileName = apkName;
+            res.apkSizeBytes = apkSize;
+            res.apkSha256 = apkSha;
             res.downloadUrl = apkUrl.isEmpty() ? res.pageUrl : apkUrl;
             res.updateAvailable = !res.latestTag.isEmpty() && compareVersions(res.latestTag, currentVersion) > 0;
             return res;
@@ -138,6 +159,12 @@ public final class UpdateChecker {
     }
 
     public static File downloadApk(Context ctx, String urlStr, File destFile, DownloadListener listener) throws Exception {
+        return downloadApk(ctx, urlStr, destFile, -1L, "", listener);
+    }
+
+    public static File downloadApk(Context ctx, String urlStr, File destFile,
+                                   long expectedSize, String expectedSha256,
+                                   DownloadListener listener) throws Exception {
         Context r = LocaleHelper.wrap(ctx);
         if (urlStr == null || urlStr.isEmpty() || destFile == null) {
             throw new IllegalArgumentException(msg(r, R.string.upd_err_invalid_target, "Invalid URL or destination path."));
@@ -199,6 +226,7 @@ public final class UpdateChecker {
             long downloaded = 0L;
             long lastNotifyMs = 0L;
 
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
             try (InputStream is = conn.getInputStream();
                  FileOutputStream fos = new FileOutputStream(partFile)) {
                 byte[] buf = new byte[32 * 1024];
@@ -210,6 +238,7 @@ public final class UpdateChecker {
                         return null;
                     }
                     fos.write(buf, 0, read);
+                    sha.update(buf, 0, read);
                     downloaded += read;
                     if (listener != null) {
                         long now = System.currentTimeMillis();
@@ -224,6 +253,23 @@ public final class UpdateChecker {
 
             if (partFile.length() <= 1024L) {
                 throw new IOException(msg(r, R.string.upd_err_empty_file, "Downloaded file is empty or incomplete."));
+            }
+            if (expectedSize > 0L && partFile.length() != expectedSize) {
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+                throw new IOException("APK size mismatch (" + partFile.length() + " != " + expectedSize + " bytes).");
+            }
+            if (expectedSha256 != null && expectedSha256.trim().matches("[0-9a-fA-F]{64}")) {
+                byte[] dig = sha.digest();
+                StringBuilder sb = new StringBuilder(64);
+                for (byte b : dig) {
+                    sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+                }
+                if (!expectedSha256.trim().equalsIgnoreCase(sb.toString())) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    throw new IOException("APK SHA-256 verification failed.");
+                }
             }
             byte[] magic = new byte[4];
             try (FileInputStream fis = new FileInputStream(partFile)) {

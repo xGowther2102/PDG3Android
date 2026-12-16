@@ -8,6 +8,14 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.1`:**
+  * **Corrección de físicas, cajas y botín:** restaurado el comportamiento correcto de gravedad, destrucción de cajas y suelta de ítems de enemigos y escenarios.
+  * **Bloqueos en puertas rojas y estabilidad general:** corregido el bloqueo en lecturas interrumpidas (`EINTR`) del VFS, liberadas correctamente las páginas vigiladas al descargar texturas/memoria y eliminadas esperas bloqueantes en recuperación de superficie Vulkan y guardado del caché de pipelines.
+  * **Controles táctiles (`L2` / `R2`) y mandos USB-C:** corregido el funcionamiento de `L2` y `R2` en todas las plantillas táctiles (cambio de arma) y desactivado HIDAPI en Android para que mandos USB-C como **Razer Kishi V2** funcionen dentro del juego igual que en el launcher.
+  * **Visibilidad de escenarios en combate (p. ej. Cerbero):** corregido el conteo de consultas de oclusión en Vulkan móvil para evitar que el suelo o las paredes desaparezcan durante el combate.
+  * **Traducción al español sin DLCs oficiales:** montaje en dos pasadas en el VFS para omitir carpetas de traducción de DLCs cuando no están instalados los DLCs oficiales correspondientes, evitando cierres al iniciar partida.
+  * **Estabilidad en Vulkan (incluyendo Adreno 840):** sincronización segura del anillo de fences, manejo protegido ante errores de envío/presentación, preservación de precisión flotante (`SignedZeroInfNanPreserve`) en shaders y registro automático de diagnóstico ante congelamientos en `dod3.log`.
+
 * **`v0.7.0`:**
   * **Estabilidad ARMv8.0-A y rendimiento nativo ARM64:**
     * Corrección de compatibilidad estricta con **ARMv8.0-A**, eliminando cierres `SIGILL` en dispositivos sin instrucciones LSE/ARMv8.1+.

@@ -5,6 +5,9 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static float rsx_compact_be_f32(const u8* p)
 {
@@ -461,7 +464,7 @@ int rsx_vertex_fetch_all(
         /* One loop per format. A source that cannot be read, or a format
          * this engine does not decode, gets the attribute's default -- and
          * fails the draw for ATTR0 -- as in rsx_vertex_fetch_one. */
-#define RSX_FA_LOOP(...)                                                       \
+#define RSX_FA_LOOP_RAW(...)                                                   \
         for (u32 i = 0; i < count; i++) {                                      \
             float* v = (float*)(col + (size_t)i * ostride);                    \
             const u8* s = rsx_fa_source(plan, fetch, attr, &refs[i]);          \
@@ -470,10 +473,86 @@ int rsx_vertex_fetch_all(
                 memcpy(v, fetch->default_value, 16);                           \
                 continue;                                                      \
             }                                                                  \
-            v[0] = v[1] = v[2] = 0.0f; v[3] = 1.0f;                            \
             __VA_ARGS__                                                        \
         }
+#define RSX_FA_LOOP(...)                                                       \
+        RSX_FA_LOOP_RAW(v[0] = v[1] = v[2] = 0.0f; v[3] = 1.0f; __VA_ARGS__)
         switch (type) {
+#if defined(__aarch64__)
+        case RSX_VTX_TYPE_FLOAT:
+            if (n == 4) {
+                RSX_FA_LOOP_RAW(vst1q_f32(v, vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(s))));)
+            } else if (n == 3) {
+                RSX_FA_LOOP_RAW(vst1_f32(v, vreinterpret_f32_u8(vrev32_u8(vld1_u8(s))));
+                                v[2] = rsx_fa_f32(rsx_fa_be32(s + 8));
+                                v[3] = 1.0f;)
+            } else if (n == 2) {
+                RSX_FA_LOOP_RAW(vst1_f32(v, vreinterpret_f32_u8(vrev32_u8(vld1_u8(s))));
+                                v[2] = 0.0f;
+                                v[3] = 1.0f;)
+            } else {
+                RSX_FA_LOOP_RAW(v[0] = rsx_fa_f32(rsx_fa_be32(s));
+                                v[1] = 0.0f; v[2] = 0.0f; v[3] = 1.0f;)
+            }
+            break;
+        case RSX_VTX_TYPE_HALF:
+            if (n == 4) {
+                RSX_FA_LOOP_RAW(vst1q_f32(v, vcvt_f32_f16(vreinterpret_f16_u8(vrev16_u8(vld1_u8(s)))));)
+            } else if (n == 3) {
+                RSX_FA_LOOP_RAW(u8 tmp[8] = {0}; memcpy(tmp, s, 6);
+                                float32x4_t f = vcvt_f32_f16(vreinterpret_f16_u8(vrev16_u8(vld1_u8(tmp))));
+                                vst1q_f32(v, f);
+                                v[3] = 1.0f;)
+            } else if (n == 2) {
+                RSX_FA_LOOP_RAW(u32 w; memcpy(&w, s, 4);
+                                float32x4_t f = vcvt_f32_f16(vreinterpret_f16_u8(vrev16_u8(vreinterpret_u8_u32(vdup_n_u32(w)))));
+                                vst1_f32(v, vget_low_f32(f));
+                                v[2] = 0.0f;
+                                v[3] = 1.0f;)
+            } else {
+                RSX_FA_LOOP_RAW(u8 tmp[8] = {0}; memcpy(tmp, s, 2);
+                                float32x4_t f = vcvt_f32_f16(vreinterpret_f16_u8(vrev16_u8(vld1_u8(tmp))));
+                                v[0] = vgetq_lane_f32(f, 0);
+                                v[1] = 0.0f; v[2] = 0.0f; v[3] = 1.0f;)
+            }
+            break;
+        case RSX_VTX_TYPE_UNORM8:
+            if (n == 4) {
+                const float32x4_t inv255 = vdupq_n_f32(1.0f / 255.0f);
+                RSX_FA_LOOP_RAW(u32 w; memcpy(&w, s, 4);
+                                uint16x8_t u16v = vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(w)));
+                                vst1q_f32(v, vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16v))), inv255));)
+            } else {
+                RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = s[c] / 255.0f;)
+            }
+            break;
+        case RSX_VTX_TYPE_UINT8:
+            if (n == 4) {
+                RSX_FA_LOOP_RAW(u32 w; memcpy(&w, s, 4);
+                                uint16x8_t u16v = vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(w)));
+                                vst1q_f32(v, vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16v))));)
+            } else {
+                RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = (float)s[c];)
+            }
+            break;
+        case RSX_VTX_TYPE_SNORM16:
+            if (n == 4) {
+                const float32x4_t inv32767 = vdupq_n_f32(1.0f / 32767.0f);
+                RSX_FA_LOOP_RAW(int16x4_t s16v = vreinterpret_s16_u8(vrev16_u8(vld1_u8(s)));
+                                vst1q_f32(v, vmulq_f32(vcvtq_f32_s32(vmovl_s16(s16v)), inv32767));)
+            } else {
+                RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = (s16)rsx_fa_be16(s + c * 2) / 32767.0f;)
+            }
+            break;
+        case RSX_VTX_TYPE_SINT16:
+            if (n == 4) {
+                RSX_FA_LOOP_RAW(int16x4_t s16v = vreinterpret_s16_u8(vrev16_u8(vld1_u8(s)));
+                                vst1q_f32(v, vcvtq_f32_s32(vmovl_s16(s16v)));)
+            } else {
+                RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = (float)(s16)rsx_fa_be16(s + c * 2);)
+            }
+            break;
+#else
         case RSX_VTX_TYPE_FLOAT:
             RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = rsx_fa_f32(rsx_fa_be32(s + c * 4));)
             break;
@@ -492,6 +571,7 @@ int rsx_vertex_fetch_all(
         case RSX_VTX_TYPE_SINT16:
             RSX_FA_LOOP(for (u32 c = 0; c < n; c++) v[c] = (float)(s16)rsx_fa_be16(s + c * 2);)
             break;
+#endif
         case RSX_VTX_TYPE_CMP32:
             RSX_FA_LOOP({ const u32 word = rsx_fa_be32(s);
                           s32 x = (s32)(word & 0x7FF), y = (s32)((word >> 11) & 0x7FF), z = (s32)((word >> 22) & 0x3FF);
@@ -507,6 +587,7 @@ int rsx_vertex_fetch_all(
             break;
         }
 #undef RSX_FA_LOOP
+#undef RSX_FA_LOOP_RAW
     }
     return 1;
 }
