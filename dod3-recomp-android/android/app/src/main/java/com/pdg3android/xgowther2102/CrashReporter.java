@@ -388,12 +388,66 @@ public final class CrashReporter {
         sb.append(ctx.getString(R.string.crash_label_package, ctx.getPackageName()));
         sb.append(ctx.getString(R.string.crash_label_process, processName));
         sb.append(ctx.getString(R.string.crash_label_system, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, abi));
+        boolean es = Locale.getDefault().getLanguage().startsWith("es");
+        sb.append(es ? "Dispositivo: " : "Device: ").append(buildDeviceSummary()).append('\n');
         String vkInfo = readFileUtf8(new File("/sdcard/Drakengard3/cache/last_vk_driver.txt"), 512).trim();
         if (vkInfo.isEmpty()) {
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             vkInfo = DriverManager.getSelectedDriverId(prefs);
         }
         sb.append(ctx.getString(R.string.crash_label_driver, vkInfo));
+    }
+
+    public static String buildDeviceSummary() {
+        String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
+        String model = Build.MODEL != null ? Build.MODEL.trim() : "";
+        String dev = Build.DEVICE != null ? Build.DEVICE.trim() : "";
+        String hw = Build.HARDWARE != null ? Build.HARDWARE.trim() : "";
+        String soc = "";
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                if (Build.SOC_MODEL != null && !Build.SOC_MODEL.trim().isEmpty()
+                        && !"unknown".equalsIgnoreCase(Build.SOC_MODEL.trim())) {
+                    soc = Build.SOC_MODEL.trim();
+                }
+            } catch (Throwable ignored) {}
+        }
+        String name = (model.toLowerCase(Locale.ROOT).startsWith(mfg.toLowerCase(Locale.ROOT)))
+                ? model
+                : (mfg.isEmpty() ? model : (mfg + " " + model));
+        if (name.isEmpty()) name = "Android Device";
+        List<String> meta = new ArrayList<>();
+        if (!dev.isEmpty()) meta.add(dev);
+        if (!hw.isEmpty()) meta.add(hw);
+        if (!soc.isEmpty()) meta.add(soc);
+        double ramGb = readTotalRamGb();
+        if (ramGb > 0.1) meta.add(String.format(Locale.US, "%.1f GB RAM", ramGb));
+        if (meta.isEmpty()) return name;
+        StringBuilder out = new StringBuilder(name).append(" (");
+        for (int i = 0; i < meta.size(); i++) {
+            if (i > 0) out.append(" \u00B7 ");
+            out.append(meta.get(i));
+        }
+        out.append(')');
+        return out.toString();
+    }
+
+    private static double readTotalRamGb() {
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream("/proc/meminfo"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("MemTotal:")) {
+                    String num = line.replaceAll("[^0-9]", "");
+                    if (!num.isEmpty()) {
+                        long kb = Long.parseLong(num);
+                        return kb / (1024.0 * 1024.0);
+                    }
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0.0;
     }
 
     private static void appendIniSummary(Context ctx, StringBuilder sb, File baseDir) {

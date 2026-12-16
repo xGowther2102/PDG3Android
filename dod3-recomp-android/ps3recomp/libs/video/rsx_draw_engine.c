@@ -3339,7 +3339,29 @@ static double eng_pipe_wait_done(eng_pipe_job* j)
 static u32 eng_pipe_poll(eng_pipeline* p, int wait)
 {
     if (!p->pending) return p->handle;
-    if (wait) eng_pipe_wait_done(p->job);
+    if (wait) {
+        if (rsx_shader_wait_mode() == 1) {
+            static u32 s_wait_frame = 0;
+            static double s_wait_ms = 0.0;
+            static double s_wait_budget = -1.0;
+            if (s_wait_budget < 0.0) {
+                const char* e = getenv("RSX_PIPE_WAIT_MS");
+#ifdef __ANDROID__
+                s_wait_budget = (e && *e) ? atof(e) : 80.0;
+#else
+                s_wait_budget = (e && *e) ? atof(e) : 10000.0;
+#endif
+            }
+            if (s_wait_frame != g.frames) {
+                s_wait_frame = g.frames;
+                s_wait_ms = 0.0;
+            }
+            if (s_wait_ms < s_wait_budget)
+                s_wait_ms += eng_pipe_wait_done(p->job);
+        } else {
+            eng_pipe_wait_done(p->job);
+        }
+    }
     if (!__atomic_load_n(&p->job->done, __ATOMIC_ACQUIRE)) return 0;
     p->handle = p->job->handle;
     p->pending = 0;

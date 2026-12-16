@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.7.4` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.4.1` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -225,7 +225,11 @@ Al pulsar `CAM` se despliega una barra flotante con accesos directos a **Congela
 
 ## Historial de versiones
 
-* **`v0.7.4` (Actual):**
+* **`v0.7.4.1` (Actual):**
+  * **Compatibilidad Adreno 8xx Stock y caché Vulkan:** desactivado `VK_EXT_extended_dynamic_state` (`eds=0`) por defecto en drivers Qualcomm Stock Adreno 8xx (sobrescribible con `RSX_VK_EDS=1`) y separación automática del archivo `vk_pipeline*_eds1.bin` para evitar conflictos al actualizar desde versiones previas.
+  * **Presupuesto de espera en compilación de shaders:** en modo `Espera Shaders = Opacos`, límite acumulativo de `80 ms/frame` (`RSX_PIPE_WAIT_MS`) para evitar tirones largos al cargar múltiples pipelines de golpe.
+  * **Diagnóstico de dispositivo completo:** registro automático de fabricante, modelo, SoC y RAM total en `crash_*.txt` y en `dod3.log`.
+* **`v0.7.4`:**
   * **Menú Rápido ampliado y Reinicio en 1 clic:** nueva pestaña **`GRÁFICOS`** con presets, Auto-Checador y ajustes de escena (`0.5x–2.0x`, distancia de dibujado y LOD hasta `10x`, oclusión, `Low RAM`, pre-calentamiento y shaders asíncronos, `Adreno Turbo`, `ADPF`, `Present Pace` y `Turnip Sysmem`), además de opacidad y lado (`Izquierda` / `Derecha`) del Menú Rápido, botón de reinicio rápido (`↻`) y aviso automático con el tema activo cuando un ajuste requiere reiniciar.
   * **Rendimiento nativo ARM64 y Vulkan:** optimización **PGO ARM64** en `libdod3.so`, afinidad de hilos a núcleos Big/Prime + **ADPF**, estados dinámicos Vulkan (`VK_EXT_extended_dynamic_state` + stencil masks), vectorización **ARM64 NEON** en decodificación de vértices e índices RSX y corrección de sincronización monotónica de fences en Vulkan.
   * **Cinemáticas panorámicas y HUD:** recorte automático de barras negras en cinemáticas CGI/Bink para pantallas `>16:9` preservando subtítulos, sin saltos de escala ni parpadeos al iniciar, y ensanchamiento limpio del HUD.

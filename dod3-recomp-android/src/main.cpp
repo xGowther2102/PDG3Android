@@ -3186,6 +3186,9 @@ int main(int argc, char** argv)
         /* dod3.ini is the data folder's from here (the executable's may be read-only) */
         s_exe_path = std::string(data) + "/dod3";
 #ifdef __ANDROID__
+        if (const char* dev = getenv("DOD3_DEVICE_INFO")) {
+            if (*dev) fprintf(stderr, "[device] %s\n", dev);
+        }
         dod3_boot_set_stage(15, nullptr);
         if (dod3_android_vfs_init(data)) {
             snprintf(s_release_elf, sizeof s_release_elf, "%s", dod3_android_vfs_eboot_path());

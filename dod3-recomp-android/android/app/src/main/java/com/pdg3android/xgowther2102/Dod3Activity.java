@@ -365,6 +365,12 @@ public class Dod3Activity extends SDLActivity {
         super.onCreate(savedInstanceState);
         UiSfxPlayer.init(this);
         configureVulkanDriverFromPrefs();
+        try {
+            android.system.Os.setenv("DOD3_DEVICE_INFO",
+                    CrashReporter.buildDeviceSummary()
+                            + " | Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")",
+                    true);
+        } catch (Throwable ignored) {}
         CrashReporter.install(this);
         CrashReporter.markGameSessionStart(this);
         SDLActivity.mFullscreenModeActive = true;

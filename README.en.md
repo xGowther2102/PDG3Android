@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.4` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.4.1` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -211,7 +211,11 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.7.4` (Current):**
+* **`v0.7.4.1` (Current):**
+  * **Adreno 8xx Stock Compatibility & Pipeline Cache Isolation:** disabled `VK_EXT_extended_dynamic_state` (`eds=0`) by default on Qualcomm Stock Adreno 8xx drivers (overridable via `RSX_VK_EDS=1`) and separated `vk_pipeline*_eds1.bin` caches to prevent stale cache conflicts across updates.
+  * **Per-Frame Shader Compile Wait Budget:** added an `80 ms/frame` cumulative wait budget (`RSX_PIPE_WAIT_MS`) in `Opaque` shader wait mode so simultaneous pipeline builds never cause multi-hundred-millisecond hitches.
+  * **Full Device Identification in Logs:** automatically logs manufacturer, model, SoC, and total RAM in both `crash_*.txt` and `dod3.log`.
+* **`v0.7.4`:**
   * **Expanded Quick Menu & 1-Click Restart:** new **`GRAPHICS`** tab with presets, Auto-Checker, and scene controls (`0.5x–2.0x`, draw distance & tree LOD up to `10x`, occlusion, `Low RAM`, prewarm & async shaders, `Adreno Turbo`, `ADPF`, `Present Pace`, and `Turnip Sysmem`), plus Quick Menu opacity and side (`Left` / `Right`), a quick restart (`↻`) icon, and a theme-matched restart banner whenever a setting requires restarting.
   * **Native ARM64 & Vulkan Performance:** **ARM64 PGO** optimization on `libdod3.so`, Big/Prime core thread affinity + **ADPF**, dynamic Vulkan states (`VK_EXT_extended_dynamic_state` + stencil masks), **ARM64 NEON** vectorization for RSX vertex fetch & index decoding, and monotonic Vulkan fence tracking fix.
   * **Ultrawide Cinematics & HUD:** automatic black-bar cropping for CGI/Bink movies on `>16:9` displays preserving subtitles without startup scale flicker, plus clean HUD element widening.

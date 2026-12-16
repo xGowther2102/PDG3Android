@@ -1490,12 +1490,29 @@ static _Atomic u32 s_hud_fps_x10 = 0;
 static _Atomic u32 s_hud_gpu_x10 = 0;
 #endif
 
+static const char* eng_pso_cache_path(char* buf, size_t cap)
+{
+    const char* raw = getenv("PS3RECOMP_VK_PIPELINE_CACHE");
+    if (!raw || !*raw) return NULL;
+    if (!s_has_eds || strstr(raw, "_eds1") != NULL) return raw;
+    const size_t len = strlen(raw);
+    if (len + 6u > cap) return raw;
+    if (len > 4u && strcmp(raw + len - 4u, ".bin") == 0) {
+        memcpy(buf, raw, len - 4u);
+        memcpy(buf + len - 4u, "_eds1.bin", 10u);
+    } else {
+        snprintf(buf, cap, "%s_eds1", raw);
+    }
+    return buf;
+}
+
 static void eng_pso_cache_init(void)
 {
     s_pso_cache = VK_NULL_HANDLE;
     s_pso_built_since_save = 0;
     s_pso_last_save_ms = 0;
-    const char* path = getenv("PS3RECOMP_VK_PIPELINE_CACHE");
+    char pc_buf[512];
+    const char* path = eng_pso_cache_path(pc_buf, sizeof pc_buf);
     void* blob = NULL;
     size_t blob_sz = 0;
     if (path && *path) {
@@ -1599,7 +1616,8 @@ static void* eng_pso_save_thread(void* arg)
 static void eng_pso_cache_save(int force)
 {
     if (!s_dev || !s_pso_cache || !__atomic_load_n(&s_pso_built_since_save, __ATOMIC_RELAXED)) return;
-    const char* path = getenv("PS3RECOMP_VK_PIPELINE_CACHE");
+    char pc_buf[512];
+    const char* path = eng_pso_cache_path(pc_buf, sizeof pc_buf);
     if (!path || !*path) return;
     const ULONGLONG now_ms = GetTickCount64();
 #ifdef __ANDROID__
@@ -3053,7 +3071,17 @@ static int eng_init_device_once(int try_custom)
     vkGetPhysicalDeviceFeatures2(s_phys, &f2);
     {
         const char* eds_env = getenv("RSX_VK_EDS");
-        s_has_eds = ((has_eds_ext || is_v13) && feds.extendedDynamicState && !(eds_env && eds_env[0] == '0')) ? 1 : 0;
+        int eds_want = !(eds_env && eds_env[0] == '0');
+#ifdef __ANDROID__
+        if (!(eds_env && eds_env[0] == '1')) {
+            const int is_turnip = strstr(s_props.deviceName, "Turnip") != NULL;
+            const int is_adreno8_stock = (s_props.vendorID == 0x5143u) && !is_turnip &&
+                (strstr(s_props.deviceName, "Adreno (TM) 8") != NULL ||
+                 strstr(s_props.deviceName, "Adreno 8") != NULL);
+            if (is_adreno8_stock) eds_want = 0;
+        }
+#endif
+        s_has_eds = ((has_eds_ext || is_v13) && feds.extendedDynamicState && eds_want) ? 1 : 0;
         if (s_has_eds && !is_v13 && has_eds_ext) dext[ndext++] = "VK_EXT_extended_dynamic_state";
     }
 #ifdef __ANDROID__
