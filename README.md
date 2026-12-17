@@ -213,7 +213,7 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 * **`v0.7.5` (Actual):**
   * **Gráficos Vulkan y fluidez:** menor tiempo de espera y menos tirones al compilar shaders en Turnip, junto con mejoras de sombras, color y sincronización de cuadros.
   * **Cámara táctil, ahorro en segundo plano y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano y menor latencia de audio en **Modo Final D**.
-  * **Rendimiento, diagnóstico y protección:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip, registro automático ante bloqueos de GPU y endurecimiento del APK release.
+  * **Rendimiento y diagnóstico:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip y registro automático ante bloqueos de GPU.
 * **`v0.7.4` / `v0.7.4.1`:**
   * **Menú Rápido y compatibilidad Adreno 8xx:** pestaña **`GRÁFICOS`** en vivo + opacidad/lado + reinicio rápido (`↻`), recorte panorámico de cinemáticas (`>16:9`), filtro de sensores en mandos (`Razer`/`Xbox`/`PS`), OTA con **SHA-256**, **14 repositorios GPU**, mejoras de compatibilidad en Adreno 8xx y resumen de dispositivo en logs.
 

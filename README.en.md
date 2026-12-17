@@ -204,7 +204,7 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
 * **`v0.7.5` (Current):**
   * **Vulkan Graphics & Smoothness:** reduced wait times and fewer hitches during shader compilation on Turnip, along with shadow, color, and frame-pacing improvements.
   * **Touch Camera, Background Power Saving & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and lower audio latency in **Final D Mode**.
-  * **Performance, Diagnostics & Protection:** general ARM64 CPU/GPU optimizations, improved Turnip driver detection and compatibility, automatic GPU hang logging, and hardened release APK builds.
+  * **Performance & Diagnostics:** general ARM64 CPU/GPU optimizations, improved Turnip driver detection and compatibility, and automatic GPU hang logging.
 * **`v0.7.4` / `v0.7.4.1`:**
   * **Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide cinematic cropping (`>16:9`), controller sensor filter (`Razer`/`Xbox`/`PS`), **SHA-256** OTA verification, **14 GPU driver repos**, Adreno 8xx compatibility fixes, and full device summary in logs.
 

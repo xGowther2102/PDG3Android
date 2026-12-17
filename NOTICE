@@ -4,8 +4,8 @@ Copyright (c) 2026 xGowther2102
 Project: PDG3Android (https://github.com/xGowther2102/PDG3Android)
 
 The original Android port additions, launcher and UI (`Dod3Activity`,
-`LauncherActivity`, `VirtualPadView`, `DriverManager`, etc.), Android runtime
-hardening, Vulkan/Adreno/Mali/PowerVR mobile portability improvements, ARM64 NEON
+`LauncherActivity`, `VirtualPadView`, `DriverManager`, etc.), Android runtime layer,
+Vulkan/Adreno/Mali/PowerVR mobile portability improvements, ARM64 NEON
 optimizations, PGO tuning, and port documentation in this repository are licensed
 under the **GNU General Public License v3.0** (`GPL-3.0`), as provided in the
 root `LICENSE` file.
