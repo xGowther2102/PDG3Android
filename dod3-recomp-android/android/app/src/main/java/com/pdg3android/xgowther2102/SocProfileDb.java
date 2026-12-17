@@ -208,6 +208,8 @@ final class SocProfileDb {
                 hw.vendorId = 0x144D;
             } else if (vSig.contains("IMAGINATION") || vSig.contains("POWERVR") || vSig.contains("IMG ")) {
                 hw.vendorId = 0x1010;
+            } else if (vSig.contains("HUAWEI") || vSig.contains("HISILICON") || vSig.contains("MALEOON")) {
+                hw.vendorId = 0x19E5;
             } else if (vSig.contains("NVIDIA")) {
                 hw.vendorId = 0x10DE;
             } else if (vSig.contains("AMD") || vSig.contains("RADEON")) {
@@ -257,6 +259,29 @@ final class SocProfileDb {
             }
         }
 
+        // 1b. Silicon-stepping mask match for ARM Mali (bits 31..16) and Qualcomm Adreno (bits 31..8)
+        if (matched == null && profiles != null && hw.deviceId != 0
+                && (hw.vendorId == 0x13B5 || hw.vendorId == 0x5143)) {
+            int mask = (hw.vendorId == 0x13B5) ? 0xFFFF0000 : 0xFFFFFF00;
+            for (int i = 0; i < profiles.length(); i++) {
+                JSONObject obj = profiles.optJSONObject(i);
+                if (obj == null) continue;
+                int vId = parseHexInt(obj.optString("vendorId", ""));
+                if (vId != hw.vendorId) continue;
+                JSONArray dIds = obj.optJSONArray("deviceIds");
+                if (dIds == null) continue;
+                for (int j = 0; j < dIds.length(); j++) {
+                    int candId = parseHexInt(dIds.optString(j, ""));
+                    if (candId != 0 && (candId & mask) == (hw.deviceId & mask)) {
+                        matched = obj;
+                        matchSrc = "vk_id_mask";
+                        break;
+                    }
+                }
+                if (matched != null) break;
+            }
+        }
+
         // 2. Exact GPU name match (longest substring wins)
         if (matched == null && profiles != null && !hw.gpuName.isEmpty()) {
             String gpuU = hw.gpuName.toUpperCase(Locale.ROOT);
@@ -294,6 +319,29 @@ final class SocProfileDb {
                     if (!sCand.isEmpty() && socSig.contains(sCand)) {
                         matched = obj;
                         matchSrc = "soc_model";
+                        break;
+                    }
+                }
+                if (matched != null) break;
+            }
+        }
+
+        // 1b. Silicon-stepping mask match for ARM Mali (bits 31..16) and Qualcomm Adreno (bits 31..8)
+        if (matched == null && profiles != null && hw.deviceId != 0
+                && (hw.vendorId == 0x13B5 || hw.vendorId == 0x5143)) {
+            int mask = (hw.vendorId == 0x13B5) ? 0xFFFF0000 : 0xFFFFFF00;
+            for (int i = 0; i < profiles.length(); i++) {
+                JSONObject obj = profiles.optJSONObject(i);
+                if (obj == null) continue;
+                int vId = parseHexInt(obj.optString("vendorId", ""));
+                if (vId != hw.vendorId) continue;
+                JSONArray dIds = obj.optJSONArray("deviceIds");
+                if (dIds == null) continue;
+                for (int j = 0; j < dIds.length(); j++) {
+                    int candId = parseHexInt(dIds.optString(j, ""));
+                    if (candId != 0 && (candId & mask) == (hw.deviceId & mask)) {
+                        matched = obj;
+                        matchSrc = "vk_id_mask";
                         break;
                     }
                 }

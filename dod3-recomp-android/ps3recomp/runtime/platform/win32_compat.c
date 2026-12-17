@@ -57,6 +57,12 @@
 #else
 #  include <semaphore.h>
 #  include <ucontext.h>
+#  ifdef __linux__
+#    include <limits.h>
+#    include <linux/futex.h>
+#    include <sched.h>
+#    include <sys/syscall.h>
+#  endif
 #endif
 
 /* The signal that parks a thread for SuspendThread on Linux. SIGRTMIN and the
@@ -1395,6 +1401,9 @@ BOOL CloseHandle(HANDLE h)
 #define PL_BUCKETS 64
 static struct { pthread_mutex_t m; pthread_cond_t c; } s_pl[PL_BUCKETS];
 static pthread_once_t s_pl_once = PTHREAD_ONCE_INIT;
+#ifdef __linux__
+static volatile int s_pl_non4_waiters = 0;
+#endif
 
 static void pl_init(void)
 {
@@ -1426,6 +1435,42 @@ BOOL WaitOnAddress(volatile VOID* address, PVOID compare, SIZE_T size, DWORD ms)
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+#ifdef __linux__
+    if (size == 4 && (((uintptr_t)address) & 3u) == 0) {
+        const volatile uint32_t* addr32 = (const volatile uint32_t*)address;
+        uint32_t cmp32;
+        memcpy(&cmp32, compare, sizeof cmp32);
+        if (__atomic_load_n(addr32, __ATOMIC_ACQUIRE) != cmp32) return TRUE;
+        if (ms > 0) {
+            /* Phase 1: short spin (sub-microsecond wakes without syscall) */
+            for (int i = 0; i < 64; i++) {
+#  ifdef __aarch64__
+                __asm__ volatile("yield" ::: "memory");
+#  endif
+                if (__atomic_load_n(addr32, __ATOMIC_ACQUIRE) != cmp32) return TRUE;
+            }
+            /* Phase 2: brief sched_yield before sleeping in kernel */
+            for (int i = 0; i < 4; i++) {
+                sched_yield();
+                if (__atomic_load_n(addr32, __ATOMIC_ACQUIRE) != cmp32) return TRUE;
+            }
+            /* Phase 3: futex sleep (relative timeout) */
+            struct timespec rel;
+            const struct timespec* ts_ptr = NULL;
+            if (ms != INFINITE) {
+                rel.tv_sec = (time_t)(ms / 1000u);
+                rel.tv_nsec = (long)((ms % 1000u) * 1000000ul);
+                ts_ptr = &rel;
+            }
+            long frc = syscall(SYS_futex, (uint32_t*)(uintptr_t)address, FUTEX_WAIT_PRIVATE, cmp32, ts_ptr, NULL, 0);
+            if (frc == 0 || errno != ETIMEDOUT || __atomic_load_n(addr32, __ATOMIC_ACQUIRE) != cmp32)
+                return TRUE;
+        }
+        SetLastError(ERROR_TIMEOUT);
+        return FALSE;
+    }
+    __atomic_fetch_add(&s_pl_non4_waiters, 1, __ATOMIC_RELEASE);
+#endif
     pthread_once(&s_pl_once, pl_init);
     unsigned b = pl_bucket(address);
     pthread_mutex_lock(&s_pl[b].m);
@@ -1440,12 +1485,21 @@ BOOL WaitOnAddress(volatile VOID* address, PVOID compare, SIZE_T size, DWORD ms)
         if (rc == ETIMEDOUT && pl_equal(address, compare, size)) ok = FALSE;
     }
     pthread_mutex_unlock(&s_pl[b].m);
+#ifdef __linux__
+    __atomic_fetch_sub(&s_pl_non4_waiters, 1, __ATOMIC_RELEASE);
+#endif
     if (!ok) SetLastError(ERROR_TIMEOUT);
     return ok;
 }
 
 void WakeByAddressAll(PVOID address)
 {
+#ifdef __linux__
+    if (address && (((uintptr_t)address) & 3u) == 0) {
+        syscall(SYS_futex, (uint32_t*)address, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+    }
+    if (__atomic_load_n(&s_pl_non4_waiters, __ATOMIC_ACQUIRE) <= 0) return;
+#endif
     pthread_once(&s_pl_once, pl_init);
     unsigned b = pl_bucket(address);
     pthread_mutex_lock(&s_pl[b].m);

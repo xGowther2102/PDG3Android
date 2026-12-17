@@ -29,6 +29,8 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
+import android.view.Choreographer;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -176,9 +178,10 @@ public class Dod3Activity extends SDLActivity {
             String hookLibDir, String tmpLibDir,
             String driverDir, String driverLib,
             String driverId, String driverLabel,
-            String probeLockPath, boolean turbo, boolean turnipSysmem);
+            String probeLockPath, boolean turbo, boolean turnipSysmem, boolean turnipNoUbwc);
     private static native String nativeGetVulkanDriverInfo();
     private static native void nativeSetAdrenoTurbo(boolean enabled);
+    private static native void nativeOnVsync(long frameTimeNs, long periodNs);
     private static native int nativeGetBootStage();
     private static native String nativeGetBootDetail();
 
@@ -464,6 +467,9 @@ public class Dod3Activity extends SDLActivity {
             boolean turnipSysmem = (in != null && in.hasExtra("turnip_sysmem"))
                     ? in.getBooleanExtra("turnip_sysmem", false)
                     : prefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false);
+            boolean turnipNoUbwc = (in != null && in.hasExtra("turnip_noubwc"))
+                    ? in.getBooleanExtra("turnip_noubwc", false)
+                    : prefs.getBoolean(DriverManager.PREF_TURNIP_NOUBWC, false);
 
             String hookLibDir = getApplicationInfo().nativeLibraryDir;
             File tmpDir = DriverManager.getTmpLibDir(this);
@@ -479,7 +485,8 @@ public class Dod3Activity extends SDLActivity {
                     driverLabel != null ? driverLabel : driverId,
                     probeLock,
                     turbo,
-                    turnipSysmem);
+                    turnipSysmem,
+                    turnipNoUbwc);
         } catch (Throwable ignored) {}
     }
 
@@ -510,6 +517,7 @@ public class Dod3Activity extends SDLActivity {
         mPadView.setPadTemplate(tpl);
         int camSensPct = prefs.getInt("pad_cam_sens", 100);
         mPadView.setCameraSensitivity(camSensPct / 100f);
+        mPadView.setFreeTouchCameraEnabled(prefs.getBoolean("pad_free_cam", false));
         mPadView.setHapticsEnabled(prefs.getBoolean("pad_haptics", true));
         applyPadVisibility(padVis, padOp);
     }
@@ -958,11 +966,67 @@ public class Dod3Activity extends SDLActivity {
         syncPadGamepadAutoHide(false);
         mUiHandler.removeCallbacks(mThermalRunnable);
         mUiHandler.postDelayed(mThermalRunnable, 6000L);
+        syncVsyncCallbackFromIni();
+    }
+
+    private boolean mVsyncCbActive = false;
+    private long mDisplayPeriodNs = 16666667L;
+    private final Choreographer.FrameCallback mVsyncFrameCb = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!mVsyncCbActive || !mResumed || isFinishing() || isDestroyed()) {
+                mVsyncCbActive = false;
+                return;
+            }
+            try {
+                nativeOnVsync(frameTimeNanos, mDisplayPeriodNs);
+            } catch (Throwable ignored) {}
+            try {
+                Choreographer.getInstance().postFrameCallback(this);
+            } catch (Throwable ignored) {
+                mVsyncCbActive = false;
+            }
+        }
+    };
+
+    private void syncVsyncCallbackFromIni() {
+        boolean want = false;
+        try {
+            IniStore ini = new IniStore(new File("/sdcard/Drakengard3/dod3.ini"));
+            ini.load();
+            String pv = ini.get("RSX_PRESENT_PACE", "").trim().toLowerCase(Locale.ROOT);
+            want = "vsync".equals(pv) || "2".equals(pv);
+        } catch (Throwable ignored) {}
+        setVsyncCallbackEnabled(want);
+    }
+
+    private void setVsyncCallbackEnabled(boolean enable) {
+        if (enable && mResumed && !isFinishing() && !isDestroyed()) {
+            try {
+                Display disp = (Build.VERSION.SDK_INT >= 30) ? getDisplay() : getWindowManager().getDefaultDisplay();
+                float hz = disp != null ? disp.getRefreshRate() : 60f;
+                if (hz >= 24f && hz <= 240f) mDisplayPeriodNs = Math.round(1_000_000_000.0 / hz);
+            } catch (Throwable ignored) {}
+            if (!mVsyncCbActive) {
+                mVsyncCbActive = true;
+                try {
+                    Choreographer.getInstance().postFrameCallback(mVsyncFrameCb);
+                } catch (Throwable ignored) {
+                    mVsyncCbActive = false;
+                }
+            }
+        } else {
+            mVsyncCbActive = false;
+            try {
+                Choreographer.getInstance().removeFrameCallback(mVsyncFrameCb);
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
     protected void onPause() {
         mResumed = false;
+        setVsyncCallbackEnabled(false);
         CrashReporter.markGameBackground(this, true);
         try {
             nativeSetBackground(true);
@@ -1708,9 +1772,16 @@ public class Dod3Activity extends SDLActivity {
                     ini.getBool("RSX_VSYNC", true),
                     on -> applyLiveIni(ini, "RSX_VSYNC", on ? "1" : "0"));
 
-            addQmSwitch(body, d, getString(R.string.gfx_pace_title),
-                    ini.getBool("RSX_PRESENT_PACE", false),
-                    on -> applyLiveIni(ini, "RSX_PRESENT_PACE", on ? "1" : "0"));
+            String qmPaceCur = ini.get("RSX_PRESENT_PACE", "").trim().toLowerCase(Locale.ROOT);
+            if ("2".equals(qmPaceCur)) qmPaceCur = "vsync";
+            else if (!"1".equals(qmPaceCur) && !"vsync".equals(qmPaceCur)) qmPaceCur = "0";
+            addQmChoice(body, d, getString(R.string.gfx_pace_title),
+                    new String[]{ getString(R.string.opt_off), "Timer", "VSync" },
+                    new String[]{ "0", "1", "vsync" },
+                    qmPaceCur, v -> {
+                        applyLiveIni(ini, "RSX_PRESENT_PACE", v);
+                        setVsyncCallbackEnabled("vsync".equals(v));
+                    });
 
             addQmSwitch(body, d, qmEs ? "Omitir Oclusi\u00F3n (Reinicio)" : "Skip Occlusion (Restart)",
                     ini.getBool("RSX_SKIP_OCCLUSION", true),
@@ -1851,6 +1922,12 @@ public class Dod3Activity extends SDLActivity {
                         prefs.edit().putBoolean(DriverManager.PREF_TURNIP_SYSMEM, on).apply();
                         markRestartRequired();
                     });
+            addQmSwitch(body, d, qmEs ? "Turnip No-UBWC A8xx (Reinicio)" : "Turnip No-UBWC A8xx (Restart)",
+                    prefs.getBoolean(DriverManager.PREF_TURNIP_NOUBWC, false),
+                    on -> {
+                        prefs.edit().putBoolean(DriverManager.PREF_TURNIP_NOUBWC, on).apply();
+                        markRestartRequired();
+                    });
         } else if (mQmActiveTab == 1) {
             addQmLabel(body, d, qmEs ? "MEN\u00DA R\u00C1PIDO" : "QUICK MENU");
             addQmChoice(body, d, qmEs ? "Posici\u00F3n del men\u00FA" : "Menu Position",
@@ -1938,13 +2015,18 @@ public class Dod3Activity extends SDLActivity {
                     ini.get("DOD3_CAMERA_SPEED", ""),
                     v -> applyLiveIni(ini, "DOD3_CAMERA_SPEED", v));
             addQmChoice(body, d, qmEs ? "Sensibilidad C\u00E1mara" : "Camera Sensitivity",
-                    new String[]{ "0.6x", "0.8x", "1.0x", "1.3x", "1.6x" },
-                    new String[]{ "60", "80", "100", "130", "160" },
+                    new String[]{ "0.4x", "0.6x", "0.8x", "1.0x", "1.3x", "1.6x", "2.0x", "2.5x" },
+                    new String[]{ "40", "60", "80", "100", "130", "160", "200", "250" },
                     String.valueOf(prefs.getInt("pad_cam_sens", 100)), v -> {
                         int pct = 100;
                         try { pct = Integer.parseInt(v); } catch (Throwable ignored) {}
                         prefs.edit().putInt("pad_cam_sens", pct).apply();
                         if (mPadView != null) mPadView.setCameraSensitivity(pct / 100f);
+                    });
+            addQmSwitch(body, d, qmEs ? "C\u00E1mara T\u00E1ctil Libre" : "Free Touch Camera",
+                    prefs.getBoolean("pad_free_cam", false), on -> {
+                        prefs.edit().putBoolean("pad_free_cam", on).apply();
+                        if (mPadView != null) mPadView.setFreeTouchCameraEnabled(on);
                     });
             addQmSwitch(body, d, qmEs ? "Vibraci\u00F3n t\u00E1ctil" : "Touch Haptics",
                     prefs.getBoolean("pad_haptics", true), on -> {

@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
-def appVersionCode = 24
-def appVersionName = '0.7.4.1'
+def appVersionCode = 25
+def appVersionName = '0.7.5'
 
 def keystorePropsFile = rootProject.file('keystore.properties')
 def keystoreProps = new Properties()

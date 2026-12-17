@@ -44,6 +44,9 @@ public class VirtualPadView extends View {
     private boolean mEditorMode = false;
     private float mCamSens = 1.0f;
     private boolean mHapticsEnabled = true;
+    private boolean mFreeCamEnabled = false;
+    private int mFreeCamPtr = -1;
+    private float mFreeCamLastX = 0f, mFreeCamLastY = 0f;
     private Runnable mOnEditRequested;
     private Runnable mOnPhotoModeRequested;
     private OnSelectionListener mSelectionListener;
@@ -223,6 +226,12 @@ public class VirtualPadView extends View {
     private int mLsPtr = -1;
     private float mRsCx, mRsCy, mRsR, mRsDx, mRsDy;
     private int mRsPtr = -1;
+    private final Runnable mFreeCamZeroRunnable = () -> {
+        if (mFreeCamPtr != -1 && mRsPtr == -1 && mRegistered) {
+            SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
+            SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
+        }
+    };
     private float mDpadCx, mDpadCy, mDpadRadius;
 
     // Editor interaction state
@@ -456,6 +465,15 @@ public class VirtualPadView extends View {
             mRsDx = 0f;
             mRsDy = 0f;
             if (mRegistered) {
+                SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
+                SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
+            }
+            changed = true;
+        }
+        if (mFreeCamPtr != -1) {
+            mFreeCamPtr = -1;
+            removeCallbacks(mFreeCamZeroRunnable);
+            if (mRegistered && mRsPtr == -1) {
                 SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
                 SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
             }
@@ -1083,18 +1101,42 @@ public class VirtualPadView extends View {
                     }
                 }
             }
+            if (mFreeCamEnabled && mRsPtr == -1 && mFreeCamPtr == -1 && x >= getWidth() * 0.45f) {
+                mFreeCamPtr = pid;
+                mFreeCamLastX = x;
+                mFreeCamLastY = y;
+                removeCallbacks(mFreeCamZeroRunnable);
+                return true;
+            }
             return false;
         } else if (action == MotionEvent.ACTION_MOVE) {
             if (!mVisible) return false;
-            boolean lsMoved = false, rsMoved = false;
+            boolean lsMoved = false, rsMoved = false, fcMoved = false;
             for (int i = 0; i < e.getPointerCount(); i++) {
                 int p = e.getPointerId(i);
                 if (p == mLsPtr) { updateStick(true, e.getX(i), e.getY(i)); lsMoved = true; }
                 else if (p == mRsPtr) { updateStick(false, e.getX(i), e.getY(i)); rsMoved = true; }
+                else if (p == mFreeCamPtr && mFreeCamEnabled && mRsPtr == -1) {
+                    float nx = e.getX(i), ny = e.getY(i);
+                    float dx = nx - mFreeCamLastX;
+                    float dy = ny - mFreeCamLastY;
+                    mFreeCamLastX = nx;
+                    mFreeCamLastY = ny;
+                    float denom = Math.max(12f, Math.min(getWidth(), getHeight()) * 0.032f);
+                    float outX = clamp((dx / denom) * mCamSens, -1f, 1f);
+                    float outY = clamp((dy / denom) * mCamSens, -1f, 1f);
+                    if (mRegistered) {
+                        SDLControllerManager.onNativeJoy(VDEV_ID, 2, outX);
+                        SDLControllerManager.onNativeJoy(VDEV_ID, 3, outY);
+                    }
+                    removeCallbacks(mFreeCamZeroRunnable);
+                    postDelayed(mFreeCamZeroRunnable, 45L);
+                    fcMoved = true;
+                }
             }
             if (lsMoved) invalidateStickRect(mLsCx, mLsCy, mLsR);
             if (rsMoved) invalidateStickRect(mRsCx, mRsCy, mRsR);
-            return lsMoved || rsMoved;
+            return lsMoved || rsMoved || fcMoved;
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
                 || action == MotionEvent.ACTION_CANCEL) {
             boolean handled = false;
@@ -1109,6 +1151,15 @@ public class VirtualPadView extends View {
             if (pid == mRsPtr) {
                 mRsPtr = -1; mRsDx = 0; mRsDy = 0;
                 if (mRegistered) {
+                    SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
+                    SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
+                }
+                handled = true;
+            }
+            if (pid == mFreeCamPtr) {
+                mFreeCamPtr = -1;
+                removeCallbacks(mFreeCamZeroRunnable);
+                if (mRegistered && mRsPtr == -1) {
                     SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
                     SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
                 }
@@ -1222,7 +1273,20 @@ public class VirtualPadView extends View {
     }
 
     public void setCameraSensitivity(float sens) {
-        mCamSens = clamp(sens, 0.4f, 2.2f);
+        mCamSens = clamp(sens, 0.4f, 2.5f);
+    }
+
+    public void setFreeTouchCameraEnabled(boolean enabled) {
+        if (mFreeCamEnabled == enabled) return;
+        mFreeCamEnabled = enabled;
+        if (!enabled && mFreeCamPtr != -1) {
+            mFreeCamPtr = -1;
+            removeCallbacks(mFreeCamZeroRunnable);
+            if (mRegistered && mRsPtr == -1) {
+                SDLControllerManager.onNativeJoy(VDEV_ID, 2, 0f);
+                SDLControllerManager.onNativeJoy(VDEV_ID, 3, 0f);
+            }
+        }
     }
 
     public void setHapticsEnabled(boolean enabled) {

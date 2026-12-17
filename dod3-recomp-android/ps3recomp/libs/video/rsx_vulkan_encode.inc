@@ -997,8 +997,26 @@ static void eng_encode_draw(const EngRecord* r)
         vkCmdBindVertexBuffers(s_cmd, 0, 1, &vbuf, &voff);
         s_cur_vb = vbuf; s_cur_vb_off = voff;
     }
+    const u32 marker_seq = ++s_marker_seq;
+    {
+        EngMarkerRec* mr = &s_marker_ring[marker_seq & (ENG_MARKER_RING - 1)];
+        mr->seq = marker_seq;
+        mr->pipe_id = r->pipeline;
+        mr->vcount = r->vertex_count;
+        mr->icount = r->index_count;
+        mr->tw = tw;
+        mr->th = th;
+        mr->rt0 = nrt ? r->rt[0] : 0;
+        mr->depth = depth;
+        mr->vs_hash = pp->vs_hash;
+        mr->ps_hash = pp->ps_hash;
+    }
     const int query = r->vis && s_q_used < ENG_QUERIES_PER_SLOT;
     if (query) vkCmdBeginQuery(s_cmd, s_qpool[s_slot], s_q_used, s_query_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+#ifdef VK_AMD_BUFFER_MARKER_EXTENSION_NAME
+    if (s_gpu_markers_on && s_vkCmdWriteBufferMarkerAMD && s_marker_buf)
+        s_vkCmdWriteBufferMarkerAMD(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_marker_buf, 0, marker_seq);
+#endif
     if (r->index_count) {
         if (ibuf != s_cur_ib || ioff != s_cur_ib_off) {
             vkCmdBindIndexBuffer(s_cmd, ibuf, ioff, VK_INDEX_TYPE_UINT32);
@@ -1008,6 +1026,10 @@ static void eng_encode_draw(const EngRecord* r)
     } else {
         vkCmdDraw(s_cmd, r->vertex_count, 1, 0, 0);
     }
+#ifdef VK_AMD_BUFFER_MARKER_EXTENSION_NAME
+    if (s_gpu_markers_on && s_vkCmdWriteBufferMarkerAMD && s_marker_buf)
+        s_vkCmdWriteBufferMarkerAMD(s_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_marker_buf, 4, marker_seq);
+#endif
     if (query) {
         vkCmdEndQuery(s_cmd, s_qpool[s_slot], s_q_used);
         const u32 lg = !ms ? 0u : s_ms_n == 2 ? 1u : s_ms_n == 4 ? 2u : 3u;
@@ -1494,14 +1516,21 @@ static const char* eng_pso_cache_path(char* buf, size_t cap)
 {
     const char* raw = getenv("PS3RECOMP_VK_PIPELINE_CACHE");
     if (!raw || !*raw) return NULL;
-    if (!s_has_eds || strstr(raw, "_eds1") != NULL) return raw;
+    const int add_eds = s_has_eds && strstr(raw, "_eds1") == NULL;
+    const int add_gpl = s_has_gpl && strstr(raw, "_gpl") == NULL;
+    if (!add_eds && !add_gpl) return raw;
+    char sfx[16] = "";
+    if (add_eds) strcat(sfx, "_eds1");
+    if (add_gpl) strcat(sfx, "_gpl");
     const size_t len = strlen(raw);
-    if (len + 6u > cap) return raw;
+    const size_t slen = strlen(sfx);
+    if (len + slen + 1u > cap) return raw;
     if (len > 4u && strcmp(raw + len - 4u, ".bin") == 0) {
         memcpy(buf, raw, len - 4u);
-        memcpy(buf + len - 4u, "_eds1.bin", 10u);
+        memcpy(buf + len - 4u, sfx, slen);
+        memcpy(buf + len - 4u + slen, ".bin", 5u);
     } else {
-        snprintf(buf, cap, "%s_eds1", raw);
+        snprintf(buf, cap, "%s%s", raw, sfx);
     }
     return buf;
 }
@@ -1696,6 +1725,84 @@ static void eng_pso_cache_save(int force)
     }
 #endif
     free(buf);
+}
+
+static int s_gpu_hang_dumped = 0;
+
+void rsx_vulkan_dump_gpu_hang(const char* reason)
+{
+    if (__atomic_exchange_n(&s_gpu_hang_dumped, 1, __ATOMIC_ACQ_REL)) return;
+    const u32 begun = s_marker_map ? s_marker_map[0] : 0u;
+    const u32 ended = s_marker_map ? s_marker_map[1] : 0u;
+    const char* base = getenv("DOD3_INSTALL_BASE");
+    if (!base || !*base) base = "/sdcard/Drakengard3";
+    char path[512];
+    snprintf(path, sizeof path, "%s/logs/gpu_hang.txt", base);
+    FILE* f = fopen(path, "w");
+    const u32 cur = s_marker_seq;
+    fprintf(stderr, "[rsx engine/vulkan] GPU hang/lost (%s): dev=%s drv_id=%u seq=%u amd_markers(begun=%u ended=%u)\n",
+            reason ? reason : "unknown", s_props.deviceName, s_driver_id, cur, begun, ended);
+    if (f) {
+        fprintf(f, "reason=%s\ndevice=%s\nvendor=0x%04X driverVersion=0x%08X driverID=%u turnip=%d\n",
+                reason ? reason : "unknown", s_props.deviceName,
+                (unsigned)s_props.vendorID, (unsigned)s_props.driverVersion, s_driver_id, s_is_turnip);
+        fprintf(f, "marker_seq=%u amd_begun=%u amd_ended=%u vk_stage=%d submit_seq=%u\n\nLast draws (newest last):\n",
+                cur, begun, ended, VK_STAGE_GET(), s_submit_seq);
+    }
+    const u32 count = cur < 24u ? cur : 24u;
+    for (u32 back = count; back > 0; back--) {
+        const u32 s = cur - back + 1u;
+        const EngMarkerRec* mr = &s_marker_ring[s & (ENG_MARKER_RING - 1)];
+        if (mr->seq != s) continue;
+        if (back <= 4u) {
+            fprintf(stderr, "[rsx-marker] seq=%u pipe=%u %ux%u v=%u i=%u rt0=%u z=%u vs=%016llx ps=%016llx\n",
+                    mr->seq, mr->pipe_id, mr->tw, mr->th, mr->vcount, mr->icount,
+                    mr->rt0, mr->depth, (unsigned long long)mr->vs_hash, (unsigned long long)mr->ps_hash);
+        }
+        if (f) {
+            fprintf(f, "seq=%u pipe=%u %ux%u v=%u i=%u rt0=%u z=%u vs=%016llx ps=%016llx\n",
+                    mr->seq, mr->pipe_id, mr->tw, mr->th, mr->vcount, mr->icount,
+                    mr->rt0, mr->depth, (unsigned long long)mr->vs_hash, (unsigned long long)mr->ps_hash);
+        }
+    }
+    if (f) fclose(f);
+    fflush(stderr);
+}
+
+static void eng_handle_device_lost(const char* where)
+{
+    s_ready = 0;
+    rsx_vulkan_dump_gpu_hang(where);
+#ifdef __ANDROID__
+    if (dod3_android_on_gpu_lost) dod3_android_on_gpu_lost(where);
+#endif
+}
+
+static void eng_poll_gpu_profile_slot(u32 slot)
+{
+    if (!s_gpu_profile_on || !s_t_armed[slot] || !s_tpool[slot] || !vkGetQueryPoolResults) return;
+    s_t_armed[slot] = 0;
+    u64 ts[2] = { 0, 0 };
+    if (vkGetQueryPoolResults(s_dev, s_tpool[slot], 0, 2, sizeof ts, ts, sizeof(u64),
+                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    if (ts[1] <= ts[0] || s_props.limits.timestampPeriod <= 0.0f) return;
+    const double dt_ns = (double)(ts[1] - ts[0]) * (double)s_props.limits.timestampPeriod;
+    if (dt_ns > 0.0 && dt_ns < 5e8) {
+        const u64 ns = (u64)dt_ns;
+        s_t_accum_ns += ns;
+        if (ns > s_t_max_ns) s_t_max_ns = ns;
+        s_t_frames++;
+        const ULONGLONG now_ms = GetTickCount64();
+        if (!s_t_rep_ms) s_t_rep_ms = now_ms;
+        else if (now_ms - s_t_rep_ms >= 5000ull && s_t_frames > 0) {
+            const double mean_ms = ((double)s_t_accum_ns / (double)s_t_frames) * 1e-6;
+            const double max_ms = (double)s_t_max_ns * 1e-6;
+            fprintf(stderr, "[gpu-profile] gpu_mean=%.2f ms gpu_max=%.2f ms (%u submits/5s)\n",
+                    mean_ms, max_ms, s_t_frames);
+            s_t_accum_ns = 0; s_t_max_ns = 0; s_t_frames = 0; s_t_rep_ms = now_ms;
+        }
+    }
 }
 
 static void eng_poll_submits(void)
@@ -1913,6 +2020,7 @@ static void eng_submit(u32 present_surface, int wait)
         s_rec_count = 0; eng_stage_submitted(0); s_vis_npending = 0;
         return;
     }
+    eng_poll_gpu_profile_slot(s_slot);
     eng_poll_submits();   /* the slot's query results are read before its pool is reset */
     eng_fb_drain_slot(s_slot);
     vkResetCommandPool(s_dev, s_pool[s_slot], 0);
@@ -1930,6 +2038,10 @@ static void eng_submit(u32 present_surface, int wait)
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(s_cmd, &bi);
+    if (s_gpu_profile_on && s_tpool[s_slot] && vkCmdWriteTimestamp) {
+        vkCmdResetQueryPool(s_cmd, s_tpool[s_slot], 0, 2);
+        vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_tpool[s_slot], 0);
+    }
     if (!s_q_inited[s_slot]) {
         vkCmdResetQueryPool(s_cmd, s_qpool[s_slot], 0, ENG_QUERIES_PER_SLOT);
         s_q_inited[s_slot] = 1;
@@ -2015,7 +2127,7 @@ static void eng_submit(u32 present_surface, int wait)
 #endif
             } else if (ar == VK_ERROR_DEVICE_LOST) {
                 fprintf(stderr, "[rsx engine/vulkan] acquire: VK_ERROR_DEVICE_LOST\n");
-                s_ready = 0;
+                eng_handle_device_lost("acquire");
             } else if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) {
                 presenting = 1;
                 /* RSX_AA=fxaa first, at the frame's size; then, scaling
@@ -2153,6 +2265,10 @@ static void eng_submit(u32 present_surface, int wait)
             }
         }
     }
+    if (s_gpu_profile_on && s_tpool[s_slot] && vkCmdWriteTimestamp) {
+        vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_tpool[s_slot], 1);
+        s_t_armed[s_slot] = 1;
+    }
     vkEndCommandBuffer(s_cmd);
 
     EngSubmit* sub = NULL;
@@ -2200,7 +2316,7 @@ static void eng_submit(u32 present_surface, int wait)
         if (n < 8 && ++n)
             fprintf(stderr, "[rsx engine/vulkan] submit failed: %d (slot=%u recs=%u queries=%u dsets=%u presenting=%d)\n",
                     (int)sr, s_slot, s_rec_count, s_q_used, s_dpool_used[s_slot], presenting);
-        if (sr == VK_ERROR_DEVICE_LOST) s_ready = 0;
+        if (sr == VK_ERROR_DEVICE_LOST) eng_handle_device_lost("submit");
     }
     s_slot_fence[s_slot] = f;
     s_slot_fence_armed[s_slot] = (!s_has_timeline && sr == VK_SUCCESS) ? 1 : 0;
@@ -2243,7 +2359,7 @@ static void eng_submit(u32 present_surface, int wait)
             eng_android_drop_surface();
         } else if (pr == VK_ERROR_DEVICE_LOST) {
             fprintf(stderr, "[rsx engine/vulkan] present: VK_ERROR_DEVICE_LOST\n");
-            s_ready = 0;
+            eng_handle_device_lost("present");
         } else if (pr == VK_ERROR_OUT_OF_DATE_KHR || (s_pretransform_on && pr == VK_SUBOPTIMAL_KHR)) {
             static int poo_n = 0;
             if (poo_n < 16 && ++poo_n)
@@ -2542,6 +2658,7 @@ static rsx_draw_backend s_engine_backend = {
     .texture_upload_ordered = 1,
     .depth_crop           = eng_depth_crop,
     .hw_shadow_compare    = eng_hw_shadow_compare,
+    .hw_srgb_textures     = eng_hw_srgb_textures,
 };
 
 /* ---- device ---------------------------------------------------------------------------- */
@@ -2878,6 +2995,7 @@ static void eng_release_device_inner(int destroy_window);
 
 static int eng_init_device_once(int try_custom)
 {
+    __atomic_store_n(&s_gpu_hang_dumped, 0, __ATOMIC_RELEASE);
     if (eng_load_vulkan(try_custom) != 0) return -1;
     u32 api = VK_API_VERSION_1_0;
     if (vkEnumerateInstanceVersion) vkEnumerateInstanceVersion(&api);
@@ -2989,10 +3107,34 @@ static int eng_init_device_once(int try_custom)
     s_phys = devs[best]; s_qfam = best_q;
     vkGetPhysicalDeviceProperties(s_phys, &s_props);
     vkGetPhysicalDeviceMemoryProperties(s_phys, &s_memprops);
-    fprintf(stderr, "[rsx engine/vulkan] device: %s (Vulkan %u.%u.%u)\n", s_props.deviceName,
-            VK_API_VERSION_MAJOR(s_props.apiVersion), VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion));
+    s_driver_id = 0;
+    if (s_props.apiVersion >= VK_API_VERSION_1_1 && vkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceDriverProperties dp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        VkPhysicalDeviceProperties2 p2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        p2.pNext = &dp;
+        vkGetPhysicalDeviceProperties2(s_phys, &p2);
+        s_driver_id = (u32)dp.driverID;
+    }
+    s_is_turnip = (s_driver_id == 18u /* VK_DRIVER_ID_MESA_TURNIP */) ||
+                  (strstr(s_props.deviceName, "Turnip") != NULL) ||
+                  (s_props.vendorID == 0x5143u && strstr(s_props.deviceName, "(git-") != NULL);
+    u32 q_ts_bits = 0;
+    {
+        u32 nqf = 0; vkGetPhysicalDeviceQueueFamilyProperties(s_phys, &nqf, NULL);
+        VkQueueFamilyProperties qfp[16]; if (nqf > 16) nqf = 16;
+        vkGetPhysicalDeviceQueueFamilyProperties(s_phys, &nqf, qfp);
+        if (s_qfam < nqf) q_ts_bits = qfp[s_qfam].timestampValidBits;
+    }
+    fprintf(stderr, "[rsx engine/vulkan] device: %s (Vulkan %u.%u.%u, drv_id=%u, turnip=%d)\n", s_props.deviceName,
+            VK_API_VERSION_MAJOR(s_props.apiVersion), VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion),
+            s_driver_id, s_is_turnip);
 #ifdef __ANDROID__
     if (dod3_boot_set_stage) dod3_boot_set_stage(75, s_props.deviceName);
+#endif
+#ifdef __ANDROID__
+    const int is_adreno8_stock = (s_props.vendorID == 0x5143u) && !s_is_turnip &&
+        (strstr(s_props.deviceName, "Adreno (TM) 8") != NULL ||
+         strstr(s_props.deviceName, "Adreno 8") != NULL);
 #endif
     {
 #ifdef __ANDROID__
@@ -3027,11 +3169,11 @@ static int eng_init_device_once(int try_custom)
         {
             const char* hs = getenv("RSX_VK_HW_SHADOW");
 #ifdef __ANDROID__
-            /* Adreno libllvm-qgl rejects glslang's aliased rsx_tex Depth=0/Depth=1 descriptors (-13); Turnip handles it safely. */
-            const int is_turnip = strstr(s_props.deviceName, "Turnip") != NULL;
+            /* Non-Turnip defaults to hw_shadow=1 (de-aliased rsx_tex0..15 verified on POCO F3 Stock)
+             * except Qualcomm Stock Adreno 8xx (kept 0 by default for driver safety; override =1/=0). */
             if (hs && hs[0] == '0') s_hw_shadow_ok = 0;
             else if (hs && hs[0] == '1') { /* keep probed s_hw_shadow_ok */ }
-            else if (!is_turnip) s_hw_shadow_ok = 0;
+            else if (is_adreno8_stock) s_hw_shadow_ok = 0;
 #else
             if (hs && hs[0] == '0') s_hw_shadow_ok = 0;
 #endif
@@ -3041,9 +3183,27 @@ static int eng_init_device_once(int try_custom)
     u32 ne = 0; vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, NULL);
     VkExtensionProperties* ep = (VkExtensionProperties*)calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, ep);
-    const char* dext[8]; u32 ndext = 0;
+    const char* dext[12]; u32 ndext = 0;
     if (!s_headless) dext[ndext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     const int has_eds_ext = has_ext(ep, ne, "VK_EXT_extended_dynamic_state");
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+    const int has_gpl_ext_gpl = has_ext(ep, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+    const int has_gpl_ext_pl  = has_ext(ep, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+    const int has_gpl_ext = has_gpl_ext_gpl;
+#else
+    const int has_gpl_ext_gpl = 0, has_gpl_ext_pl = 0, has_gpl_ext = 0;
+#endif
+    {
+        const char* gm = getenv("RSX_GPU_MARKERS");
+        s_gpu_markers_on = (gm && gm[0] == '1') ? 1 : 0;
+    }
+#ifdef VK_AMD_BUFFER_MARKER_EXTENSION_NAME
+    const int has_amd_marker_ext = (s_gpu_markers_on && has_ext(ep, ne, VK_AMD_BUFFER_MARKER_EXTENSION_NAME)) ? 1 : 0;
+    if (has_amd_marker_ext) dext[ndext++] = VK_AMD_BUFFER_MARKER_EXTENSION_NAME;
+#else
+    const int has_amd_marker_ext = 0;
+#endif
+    (void)has_amd_marker_ext;
 #ifdef __ANDROID__
     s_has_maint5 = 0;
 #else
@@ -3056,12 +3216,18 @@ static int eng_init_device_once(int try_custom)
     VkPhysicalDeviceVulkan12Features f12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceMaintenance5FeaturesKHR fm5 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR };
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT feds = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT };
+#endif
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     const u32 eff_api = app.apiVersion < s_props.apiVersion ? app.apiVersion : s_props.apiVersion;
     const int is_v13 = eff_api >= VK_API_VERSION_1_3;
     const int is_v12 = eff_api >= VK_API_VERSION_1_2;
     {
         void* q_tail = NULL;
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+        if (has_gpl_ext) { fgpl.pNext = q_tail; q_tail = &fgpl; }
+#endif
         if (has_eds_ext || is_v13) { feds.pNext = q_tail; q_tail = &feds; }
         if (s_has_maint5) { fm5.pNext = q_tail; q_tail = &fm5; }
         if (is_v13) { f13.pNext = q_tail; q_tail = &f13; }
@@ -3073,17 +3239,35 @@ static int eng_init_device_once(int try_custom)
         const char* eds_env = getenv("RSX_VK_EDS");
         int eds_want = !(eds_env && eds_env[0] == '0');
 #ifdef __ANDROID__
-        if (!(eds_env && eds_env[0] == '1')) {
-            const int is_turnip = strstr(s_props.deviceName, "Turnip") != NULL;
-            const int is_adreno8_stock = (s_props.vendorID == 0x5143u) && !is_turnip &&
-                (strstr(s_props.deviceName, "Adreno (TM) 8") != NULL ||
-                 strstr(s_props.deviceName, "Adreno 8") != NULL);
-            if (is_adreno8_stock) eds_want = 0;
-        }
+        if (!(eds_env && eds_env[0] == '1') && is_adreno8_stock) eds_want = 0;
 #endif
         s_has_eds = ((has_eds_ext || is_v13) && feds.extendedDynamicState && eds_want) ? 1 : 0;
         if (s_has_eds && !is_v13 && has_eds_ext) dext[ndext++] = "VK_EXT_extended_dynamic_state";
     }
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+    {
+        const char* gpl_env = getenv("RSX_VK_GPL");
+#ifdef __ANDROID__
+        const int gpl_want = (gpl_env && gpl_env[0] == '0') ? 0
+                           : (gpl_env && gpl_env[0] == '2') ? 1
+                           : (s_is_turnip ? 1 : 0);
+#else
+        const int gpl_want = (gpl_env && gpl_env[0] == '1') ? 1 : 0;
+#endif
+        s_has_gpl = (has_gpl_ext && fgpl.graphicsPipelineLibrary && gpl_want) ? 1 : 0;
+        if (gpl_env && gpl_env[0] != '0') {
+            fprintf(stderr, "[rsx engine/vulkan] gpl_probe: ext_gpl=%d ext_pl=%d feat=%d want=%d eff_api=%u.%u\n",
+                    has_gpl_ext_gpl, has_gpl_ext_pl, (int)fgpl.graphicsPipelineLibrary, gpl_want,
+                    VK_API_VERSION_MAJOR(eff_api), VK_API_VERSION_MINOR(eff_api));
+        }
+        if (s_has_gpl) {
+            if (has_gpl_ext_pl) dext[ndext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
+            dext[ndext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
+        }
+    }
+#else
+    s_has_gpl = 0;
+#endif
 #ifdef __ANDROID__
     {
         const char* dr = getenv("RSX_VK_DYN_RENDER");
@@ -3100,6 +3284,22 @@ static int eng_init_device_once(int try_custom)
     s_has_timeline      = is_v12 && f12.timelineSemaphore ? 1 : 0;
 #endif
     s_has_bc            = f2.features.textureCompressionBC ? 1 : 0;
+    {
+        const VkFormatFeatureFlags need_srgb = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        VkFormatProperties fps = {0};
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_R8G8B8A8_SRGB, &fps);
+        s_has_srgb_rgba8 = (fps.optimalTilingFeatures & need_srgb) == need_srgb ? 1 : 0;
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_BC1_RGBA_SRGB_BLOCK, &fps);
+        const int bc1_ok = (fps.optimalTilingFeatures & need_srgb) == need_srgb;
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_BC2_SRGB_BLOCK, &fps);
+        const int bc2_ok = (fps.optimalTilingFeatures & need_srgb) == need_srgb;
+        vkGetPhysicalDeviceFormatProperties(s_phys, VK_FORMAT_BC3_SRGB_BLOCK, &fps);
+        const int bc3_ok = (fps.optimalTilingFeatures & need_srgb) == need_srgb;
+        s_has_srgb_bc = (s_has_bc && bc1_ok && bc2_ok && bc3_ok) ? 1 : 0;
+        const char* hsrgb = getenv("RSX_VK_HW_SRGB");
+        const int srgb_want = !(hsrgb && hsrgb[0] == '0');
+        s_hw_srgb_ok = (srgb_want && s_has_srgb_rgba8 && (!s_has_bc || s_has_srgb_bc)) ? 1 : 0;
+    }
     s_has_mirror_clamp  = (is_v12 && f12.samplerMirrorClampToEdge) ? 1 : 0;
     {
         const char* db = getenv("RSX_VK_DEPTH_BOUNDS");
@@ -3121,16 +3321,26 @@ static int eng_init_device_once(int try_custom)
         fprintf(stderr, "[rsx engine/vulkan] shaders keep NaN and infinity (SignedZeroInfNanPreserve): %s%s\n",
                 s_zin_preserve ? "yes" : "no", dev_zin ? "" : " (the device does not offer it)");
     }
-    fprintf(stderr, "[rsx engine/vulkan] caps: bc=%d dyn_render=%d timeline=%d dyn_topo=%d eds=%d mirror_clamp=%d depth_bounds=%d depth=%d\n",
-            s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_eds, s_has_mirror_clamp, s_has_depth_bounds,
+    fprintf(stderr, "[rsx engine/vulkan] caps: bc=%d dyn_render=%d timeline=%d dyn_topo=%d eds=%d turnip=%d gpl=%d hw_shadow=%d hw_srgb=%d mirror_clamp=%d depth_bounds=%d depth=%d\n",
+            s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_eds, s_is_turnip, s_has_gpl, s_hw_shadow_ok, s_hw_srgb_ok, s_has_mirror_clamp, s_has_depth_bounds,
             s_depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? 24 : 32);
     VkPhysicalDeviceVulkan13Features e13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     VkPhysicalDeviceVulkan12Features e12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceMaintenance5FeaturesKHR em5 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR };
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eeds = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT egpl = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT };
+#endif
     VkPhysicalDeviceFeatures2 e2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     {
         void* d_tail = NULL;
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+        if (s_has_gpl) {
+            egpl.graphicsPipelineLibrary = VK_TRUE;
+            egpl.pNext = d_tail;
+            d_tail = &egpl;
+        }
+#endif
         if (s_has_eds) {
             eeds.extendedDynamicState = VK_TRUE;
             eeds.pNext = d_tail;
@@ -3189,6 +3399,15 @@ static int eng_init_device_once(int try_custom)
 #undef VK_LOAD_D
     if (s_has_timeline && (!vkWaitSemaphores || !vkGetSemaphoreCounterValue)) s_has_timeline = 0;
     if (s_has_depth_bounds && !vkCmdSetDepthBounds) s_has_depth_bounds = 0;
+#ifdef VK_AMD_BUFFER_MARKER_EXTENSION_NAME
+    s_vkCmdWriteBufferMarkerAMD = has_amd_marker_ext
+        ? (PFN_vkCmdWriteBufferMarkerAMD)vkGetDeviceProcAddr(s_dev, "vkCmdWriteBufferMarkerAMD")
+        : NULL;
+#endif
+    {
+        const char* gp = getenv("RSX_GPU_PROFILE");
+        s_gpu_profile_on = (gp && gp[0] == '1' && q_ts_bits > 0 && s_props.limits.timestampPeriod > 0.0f) ? 1 : 0;
+    }
     if (s_has_eds) {
         s_vkCmdSetCullMode = (PFN_vkCmdSetCullModeEXT)vkGetDeviceProcAddr(s_dev, is_v13 ? "vkCmdSetCullMode" : "vkCmdSetCullModeEXT");
         if (!s_vkCmdSetCullMode) s_vkCmdSetCullMode = (PFN_vkCmdSetCullModeEXT)vkGetDeviceProcAddr(s_dev, "vkCmdSetCullModeEXT");
@@ -3258,8 +3477,23 @@ static int eng_init_device_once(int try_custom)
         s_qbuf[i] = make_buffer((VkDeviceSize)ENG_QUERIES_PER_SLOT * 8u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, HOST_MEM, &s_qmem[i]);
         if (!s_qbuf[i]) return -1;
         s_qmap[i] = (u64*)mem_ptr(&s_qmem[i]);
+        s_tpool[i] = VK_NULL_HANDLE;
+        s_t_armed[i] = 0;
+        if (s_gpu_profile_on) {
+            VkQueryPoolCreateInfo tpi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            tpi.queryType = VK_QUERY_TYPE_TIMESTAMP; tpi.queryCount = 2;
+            if (vkCreateQueryPool(s_dev, &tpi, NULL, &s_tpool[i]) != VK_SUCCESS)
+                s_tpool[i] = VK_NULL_HANDLE;
+        }
         VkSemaphoreCreateInfo bsi = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         VKCHECK(vkCreateSemaphore(s_dev, &bsi, NULL, &s_sem_acq[i]), "semaphore");
+    }
+    if (s_gpu_markers_on) {
+        s_marker_buf = make_buffer(16u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, HOST_MEM, &s_marker_mem);
+        if (s_marker_buf) {
+            s_marker_map = (volatile u32*)mem_ptr(&s_marker_mem);
+            if (s_marker_map) memset((void*)s_marker_map, 0, 16u);
+        }
     }
     VKCHECK(vkCreateCommandPool(s_dev, &cpi, NULL, &s_aux_pool), "aux command pool");
     { VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
@@ -3547,6 +3781,7 @@ static void eng_release_device_inner(int destroy_window)
             if (s_zero_buf) { vkDestroyBuffer(s_dev, s_zero_buf, NULL); s_zero_buf = VK_NULL_HANDLE; }
             if (s_hdr_cb) { vkDestroyBuffer(s_dev, s_hdr_cb, NULL); s_hdr_cb = VK_NULL_HANDLE; }
             if (s_rb_buf) { vkDestroyBuffer(s_dev, s_rb_buf, NULL); s_rb_buf = VK_NULL_HANDLE; }
+            if (s_marker_buf) { vkDestroyBuffer(s_dev, s_marker_buf, NULL); s_marker_buf = VK_NULL_HANDLE; s_marker_map = NULL; }
             if (s_pl) { vkDestroyPipelineLayout(s_dev, s_pl, NULL); s_pl = VK_NULL_HANDLE; }
             if (s_dut && vkDestroyDescriptorUpdateTemplate) { vkDestroyDescriptorUpdateTemplate(s_dev, s_dut, NULL); s_dut = VK_NULL_HANDLE; }
             if (s_dsl) { vkDestroyDescriptorSetLayout(s_dev, s_dsl, NULL); s_dsl = VK_NULL_HANDLE; }
@@ -3556,6 +3791,8 @@ static void eng_release_device_inner(int destroy_window)
                 if (s_dpool[i]) { vkDestroyDescriptorPool(s_dev, s_dpool[i], NULL); s_dpool[i] = VK_NULL_HANDLE; }
                 s_dpool_gen[i] = 0; s_dpool_used[i] = 0; s_set_gen[i] = 1;
                 if (s_qpool[i]) { vkDestroyQueryPool(s_dev, s_qpool[i], NULL); s_qpool[i] = VK_NULL_HANDLE; }
+                if (s_tpool[i]) { vkDestroyQueryPool(s_dev, s_tpool[i], NULL); s_tpool[i] = VK_NULL_HANDLE; }
+                s_t_armed[i] = 0;
                 if (s_qbuf[i]) { vkDestroyBuffer(s_dev, s_qbuf[i], NULL); s_qbuf[i] = VK_NULL_HANDLE; }
                 if (s_sem_acq[i]) { vkDestroySemaphore(s_dev, s_sem_acq[i], NULL); s_sem_acq[i] = VK_NULL_HANDLE; }
             }
@@ -3572,6 +3809,7 @@ static void eng_release_device_inner(int destroy_window)
             }
             s_fence_value = 0; s_fence_done = 0;
             if (s_aux_fence) { vkDestroyFence(s_dev, s_aux_fence, NULL); s_aux_fence = VK_NULL_HANDLE; }
+            eng_gpl_clear();
             eng_fb_drain_all();
             for (u32 i = 0; i < s_fb_count; i++) if (s_fb_cache[i].fb) vkDestroyFramebuffer(s_dev, s_fb_cache[i].fb, NULL);
             s_fb_count = 0;

@@ -15,6 +15,7 @@
 #include "../../runtime/memory/vm.h"   /* vm_commit */
 #include "cellAudio.h"
 #include "audio_pace.h"
+#include "audio_stretch.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
 #include <stdio.h>
 #include <string.h>
@@ -222,20 +223,40 @@ static int audio_backend_init(void)
     return 0;
 }
 
+static AudioStretchState s_audio_stretch;
+static int s_audio_stretch_env = -1;
+static int audio_low_latency_on(void);
+
 static void audio_backend_shutdown(void)
 {
     if (s_sdl_audio_dev) {
         SDL_CloseAudioDevice(s_sdl_audio_dev);
         s_sdl_audio_dev = 0;
     }
+    audio_stretch_reset(&s_audio_stretch);
 }
 
 static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
 {
-    if (s_sdl_audio_dev) {
+    if (!s_sdl_audio_dev) return;
+    if (s_audio_stretch_env < 0) {
+        const char* e = getenv("DOD3_AUDIO_STRETCH");
+        s_audio_stretch_env = (e && e[0] == '0') ? 0 : 1;
+    }
+    /* Mandatory guardrail: bypass completely in Final D low-latency mode. */
+    if (!s_audio_stretch_env || audio_low_latency_on() || num_samples > CELL_AUDIO_BLOCK_SAMPLES * 2u) {
         SDL_QueueAudio(s_sdl_audio_dev, stereo_samples,
                        num_samples * 2 * sizeof(float));
+        return;
     }
+    const u32 queued = SDL_GetQueuedAudioSize(s_sdl_audio_dev) / (2u * (u32)sizeof(float));
+    float stretched[CELL_AUDIO_BLOCK_SAMPLES * 4u];
+    const u32 out_n = audio_stretch_process(
+        &s_audio_stretch, stereo_samples, num_samples,
+        queued, CELL_AUDIO_BLOCK_SAMPLES * 2u,
+        stretched, CELL_AUDIO_BLOCK_SAMPLES * 2u);
+    SDL_QueueAudio(s_sdl_audio_dev, out_n ? stretched : stereo_samples,
+                   (out_n ? out_n : num_samples) * 2u * sizeof(float));
 }
 
 /* SDL queues without bound: keep 4 blocks (~21ms) normally, or 2 blocks (~10.6ms)

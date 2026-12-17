@@ -114,6 +114,8 @@ extern void dod3_boot_set_stage(int stage, const char* detail) __attribute__((we
 extern void dod3_android_on_background(void) __attribute__((weak));
 extern void dod3_android_on_foreground(void) __attribute__((weak));
 extern void dod3_android_on_focus_gained(void) __attribute__((weak));
+extern void dod3_android_on_gpu_lost(const char* reason) __attribute__((weak));
+void rsx_vulkan_dump_gpu_hang(const char* reason);
 static int s_probe_cleared = 0;
 static int s_boot_presented_sent = 0;
 static unsigned int s_present_frames = 0;
@@ -223,7 +225,7 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     X(vkResetDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) \
     X(vkCreateDescriptorUpdateTemplate) X(vkDestroyDescriptorUpdateTemplate) X(vkUpdateDescriptorSetWithTemplate) \
     X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) X(vkCreatePipelineCache) \
-    X(vkGetPipelineCacheData) X(vkDestroyPipelineCache) X(vkCreateQueryPool) X(vkDestroyQueryPool) \
+    X(vkGetPipelineCacheData) X(vkDestroyPipelineCache) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) \
     X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) X(vkWaitForFences) X(vkGetFenceStatus) \
     X(vkCreateRenderPass) X(vkDestroyRenderPass) X(vkCreateFramebuffer) X(vkDestroyFramebuffer) \
     X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) \
@@ -234,7 +236,7 @@ static VkFormat s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
     X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetStencilReference) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) \
     X(vkCmdSetDepthBounds) X(vkCmdSetPrimitiveTopology) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
-    X(vkCmdCopyQueryPoolResults)
+    X(vkCmdCopyQueryPoolResults) X(vkCmdWriteTimestamp)
 
 #ifdef _WIN32
 static HMODULE s_vk_dll;
@@ -352,6 +354,7 @@ typedef struct {
     int hdr_plane;
     int snapshot_linear_position; /* exact, reviewed DOD3 vertex program */
     int snapshot_alpha_kind; /* reviewed particle FP: readers 1/2, alpha-preserving writer 3 */
+    u64 vs_hash, ps_hash;
     VkPipeline psoh[5]; int failedh[5];
 } EngPipeline;
 
@@ -460,6 +463,29 @@ static int s_slot_fence_armed[ENG_FRAMES];
 static VkCommandPool s_aux_pool; static VkCommandBuffer s_aux_cmd;
 static VkDescriptorPool s_dpool[ENG_FRAMES];
 static VkQueryPool s_qpool[ENG_FRAMES]; static VkBuffer s_qbuf[ENG_FRAMES]; static MemAlloc s_qmem[ENG_FRAMES]; static u64* s_qmap[ENG_FRAMES];
+static int s_gpu_profile_on = 0;
+static VkQueryPool s_tpool[ENG_FRAMES];
+static u8 s_t_armed[ENG_FRAMES];
+static u64 s_t_accum_ns = 0, s_t_max_ns = 0; static u32 s_t_frames = 0; static ULONGLONG s_t_rep_ms = 0;
+typedef struct {
+    u32 seq;
+    u32 pipe_id;
+    u32 vcount;
+    u32 icount;
+    u32 tw, th;
+    u32 rt0, depth;
+    u64 vs_hash, ps_hash;
+} EngMarkerRec;
+enum { ENG_MARKER_RING = 64 };
+static EngMarkerRec s_marker_ring[ENG_MARKER_RING];
+static u32 s_marker_seq = 0;
+static int s_gpu_markers_on = 0;
+static VkBuffer s_marker_buf = VK_NULL_HANDLE; static MemAlloc s_marker_mem; static volatile u32* s_marker_map = NULL;
+#ifdef VK_AMD_BUFFER_MARKER_EXTENSION_NAME
+static PFN_vkCmdWriteBufferMarkerAMD s_vkCmdWriteBufferMarkerAMD = NULL;
+#endif
+static int s_is_turnip = 0;
+static u32 s_driver_id = 0;
 static VkDescriptorSetLayout s_dsl; static VkPipelineLayout s_pl;
 static VkDescriptorUpdateTemplate s_dut;
 static VkPipelineCache s_pso_cache; static u32 s_pso_built_since_save; static ULONGLONG s_pso_last_save_ms;
@@ -471,7 +497,8 @@ static SRWLOCK s_mem_lock = SRWLOCK_INIT;
 static SRWLOCK s_rp_lock = SRWLOCK_INIT;
 static SRWLOCK s_pso_lock = SRWLOCK_INIT;
 static int s_has_maint5, s_query_precise;
-static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds, s_has_eds;
+static int s_has_bc, s_has_dyn_rendering, s_has_timeline, s_has_dyn_topo, s_has_mirror_clamp, s_has_depth_bounds, s_has_eds, s_has_gpl;
+static SRWLOCK s_gpl_lock = SRWLOCK_INIT;
 static int s_has_independent_blend = 1, s_has_r16_unorm = 1, s_has_r16g16_unorm = 1;
 
 /* Vulkan 1.1 fallback caches (used when !s_has_dyn_rendering) */
@@ -510,7 +537,7 @@ static VkPipeline s_swap_pso, s_swap_rcas_pso;
 static VkShaderModule s_helper_ps_swap, s_helper_ps_swap_rcas;
 static VkFormat s_swap_rp_fmt;
 static VkRenderPass s_swap_rp[2];
-static int s_depth_linear_ok, s_hw_shadow_ok, s_pretransform_on;
+static int s_depth_linear_ok, s_hw_shadow_ok, s_hw_srgb_ok, s_has_srgb_rgba8, s_has_srgb_bc, s_pretransform_on;
 static u32 s_aa_obj, s_area_obj;            /* their targets: frame-sized, window-sized */
 static u32 s_fsr_easu_obj[2], s_fsr_rcas_obj;
 int rsx_aa_mode(void);                      /* rsx_draw_engine.c */
@@ -637,18 +664,24 @@ static VkFormat eng_vkfmt(rsx_be_format f)
     default:                         return VK_FORMAT_R8_UNORM;
     }
 }
-static int fmt_is_bc(VkFormat f) { return f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || f == VK_FORMAT_BC2_UNORM_BLOCK || f == VK_FORMAT_BC3_UNORM_BLOCK; }
+static int fmt_is_bc(VkFormat f)
+{
+    return f == VK_FORMAT_BC1_RGBA_UNORM_BLOCK || f == VK_FORMAT_BC2_UNORM_BLOCK || f == VK_FORMAT_BC3_UNORM_BLOCK ||
+           f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK  || f == VK_FORMAT_BC2_SRGB_BLOCK  || f == VK_FORMAT_BC3_SRGB_BLOCK;
+}
 static u32 eng_bpp(VkFormat f)   /* bytes per texel, or per 4x4 block for BC */
 {
     switch (f) {
     case VK_FORMAT_R8_UNORM: return 1;
     case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R16_UNORM: return 2;
-    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SFLOAT:
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SFLOAT:
     case VK_FORMAT_R32_SFLOAT: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
-    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return 8;
-    case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK: return 16;
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return 8;
+    case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK:
+    case VK_FORMAT_BC2_SRGB_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK: return 16;
     default: return 4;
     }
 }
@@ -2033,6 +2066,280 @@ static u32 eng_cube_mask(const char* ps)
     return m;
 }
 
+static VkPipeline eng_create_gfx_pso(const VkGraphicsPipelineCreateInfo* gi, int quiet_fail)
+{
+    static int no_pso_cache = -1;
+    if (no_pso_cache < 0) {
+        const char* e = getenv("RSX_VK_NO_PSO_CACHE");
+        no_pso_cache = (e && e[0] == '1') ? 1 : 0;
+    }
+    VkPipeline pso = VK_NULL_HANDLE;
+    AcquireSRWLockShared(&s_pso_lock);
+    VkResult r = vkCreateGraphicsPipelines(s_dev, no_pso_cache ? VK_NULL_HANDLE : s_pso_cache, 1, gi, NULL, &pso);
+    ReleaseSRWLockShared(&s_pso_lock);
+    if (r != VK_SUCCESS && !no_pso_cache && s_pso_cache != VK_NULL_HANDLE) {
+        r = vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, gi, NULL, &pso);
+    }
+    if (r != VK_SUCCESS) {
+        if (quiet_fail) {
+            static int nq = 0;
+            if (!nq++) fprintf(stderr, "[rsx engine/vulkan] GPL fallback to monolithic (err=%d)\n", (int)r);
+        } else {
+            static int n = 0;
+            if (n < 16 && ++n) fprintf(stderr, "[rsx engine/vulkan] pipeline failed: %d\n", (int)r);
+        }
+        return VK_NULL_HANDLE;
+    }
+    return pso;
+}
+
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+enum { GPL_VI_MAX = 128, GPL_VI_HASH = 256 };
+enum { GPL_PRE_MAX = 2048, GPL_PRE_HASH = 4096 };
+enum { GPL_FS_MAX = 4096, GPL_FS_HASH = 8192 };
+enum { GPL_FO_MAX = 256, GPL_FO_HASH = 512 };
+
+typedef struct { u32 nattr, stride; int cls; } EngGplViKey;
+typedef struct {
+    VkShaderModule vs; VkRenderPass rp; u32 natt;
+    VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS]; VkFormat depth_fmt;
+    VkCullModeFlags cull_mode; VkFrontFace front_face;
+} EngGplPreKey;
+typedef struct {
+    VkShaderModule fs; VkRenderPass rp; VkSampleCountFlagBits samples;
+    VkFormat depth_fmt; u32 natt; VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS];
+    u8 depth_test, depth_write, depth_func, depth_bounds_test;
+    u8 stencil_enable, stencil_two_sided;
+    u8 s_func, s_fail, s_zfail, s_zpass;
+    u8 bs_func, bs_fail, bs_zfail, bs_zpass;
+} EngGplFsKey;
+typedef struct {
+    VkRenderPass rp; VkSampleCountFlagBits samples; u32 natt;
+    VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS]; VkFormat depth_fmt;
+    int plane; u8 blend_enable;
+    u32 color_mask, sf_rgb, df_rgb, eq_rgb, sf_a, df_a, eq_a;
+} EngGplFoKey;
+
+static struct { EngGplViKey k;  VkPipeline pso; } s_gpl_vi[GPL_VI_MAX];
+static struct { EngGplPreKey k; VkPipeline pso; } s_gpl_pre[GPL_PRE_MAX];
+static struct { EngGplFsKey k;  VkPipeline pso; } s_gpl_fs[GPL_FS_MAX];
+static struct { EngGplFoKey k;  VkPipeline pso; } s_gpl_fo[GPL_FO_MAX];
+static u16 s_gpl_vi_ht[GPL_VI_HASH], s_gpl_pre_ht[GPL_PRE_HASH], s_gpl_fs_ht[GPL_FS_HASH], s_gpl_fo_ht[GPL_FO_HASH];
+static u32 s_gpl_vi_n, s_gpl_pre_n, s_gpl_fs_n, s_gpl_fo_n;
+
+#define ENG_GPL_CACHE_IMPL(NAME, KEY_T, ARR, CNT, MAXN, HT, HCAP) \
+static VkPipeline eng_gpl_find_##NAME(const KEY_T* key, u32 hmask, u32* out_slot) \
+{ \
+    u32 idx = (u32)fnv1a64(key, sizeof *key, 1469598103934665603ull) & hmask; \
+    for (u32 step = 0; step <= hmask; step++) { \
+        const u32 slot = (idx + step) & hmask; \
+        const u16 v = HT[slot]; \
+        if (!v) { if (out_slot) *out_slot = slot; return VK_NULL_HANDLE; } \
+        if (memcmp(&ARR[v - 1u].k, key, sizeof *key) == 0) return ARR[v - 1u].pso; \
+    } \
+    return VK_NULL_HANDLE; \
+} \
+static VkPipeline eng_gpl_get_##NAME(const KEY_T* key, const VkGraphicsPipelineCreateInfo* lib_gi) \
+{ \
+    AcquireSRWLockShared(&s_gpl_lock); \
+    VkPipeline cached = eng_gpl_find_##NAME(key, (u32)(HCAP - 1u), NULL); \
+    ReleaseSRWLockShared(&s_gpl_lock); \
+    if (cached) return cached; \
+    VkPipeline built = eng_create_gfx_pso(lib_gi, 1); \
+    if (!built) return VK_NULL_HANDLE; \
+    AcquireSRWLockExclusive(&s_gpl_lock); \
+    u32 ins = 0; \
+    cached = eng_gpl_find_##NAME(key, (u32)(HCAP - 1u), &ins); \
+    if (!cached && CNT < MAXN) { \
+        ARR[CNT].k = *key; \
+        ARR[CNT].pso = built; \
+        HT[ins] = (u16)(++CNT); \
+        cached = built; \
+    } \
+    ReleaseSRWLockExclusive(&s_gpl_lock); \
+    if (built != cached) vkDestroyPipeline(s_dev, built, NULL); \
+    return cached; \
+}
+
+ENG_GPL_CACHE_IMPL(vi,  EngGplViKey,  s_gpl_vi,  s_gpl_vi_n,  GPL_VI_MAX,  s_gpl_vi_ht,  GPL_VI_HASH)
+ENG_GPL_CACHE_IMPL(pre, EngGplPreKey, s_gpl_pre, s_gpl_pre_n, GPL_PRE_MAX, s_gpl_pre_ht, GPL_PRE_HASH)
+ENG_GPL_CACHE_IMPL(fs,  EngGplFsKey,  s_gpl_fs,  s_gpl_fs_n,  GPL_FS_MAX,  s_gpl_fs_ht,  GPL_FS_HASH)
+ENG_GPL_CACHE_IMPL(fo,  EngGplFoKey,  s_gpl_fo,  s_gpl_fo_n,  GPL_FO_MAX,  s_gpl_fo_ht,  GPL_FO_HASH)
+#undef ENG_GPL_CACHE_IMPL
+
+static void eng_gpl_clear(void)
+{
+    AcquireSRWLockExclusive(&s_gpl_lock);
+    if (s_dev) {
+        for (u32 i = 0; i < s_gpl_vi_n; i++)  if (s_gpl_vi[i].pso)  vkDestroyPipeline(s_dev, s_gpl_vi[i].pso, NULL);
+        for (u32 i = 0; i < s_gpl_pre_n; i++) if (s_gpl_pre[i].pso) vkDestroyPipeline(s_dev, s_gpl_pre[i].pso, NULL);
+        for (u32 i = 0; i < s_gpl_fs_n; i++)  if (s_gpl_fs[i].pso)  vkDestroyPipeline(s_dev, s_gpl_fs[i].pso, NULL);
+        for (u32 i = 0; i < s_gpl_fo_n; i++)  if (s_gpl_fo[i].pso)  vkDestroyPipeline(s_dev, s_gpl_fo[i].pso, NULL);
+    }
+    s_gpl_vi_n = s_gpl_pre_n = s_gpl_fs_n = s_gpl_fo_n = 0;
+    memset(s_gpl_vi_ht, 0, sizeof s_gpl_vi_ht);
+    memset(s_gpl_pre_ht, 0, sizeof s_gpl_pre_ht);
+    memset(s_gpl_fs_ht, 0, sizeof s_gpl_fs_ht);
+    memset(s_gpl_fo_ht, 0, sizeof s_gpl_fo_ht);
+    ReleaseSRWLockExclusive(&s_gpl_lock);
+}
+
+static VkPipeline eng_gpl_build_pso(
+    const EngPipeline* p, int cls, VkShaderModule fs, VkSampleCountFlagBits samples, int plane,
+    u32 natt, const VkFormat fmts[RSX_BE_MAX_COLOR_TARGETS], VkFormat depth_fmt, VkRenderPass rp,
+    const VkPipelineRenderingCreateInfo* ri, const VkPipelineShaderStageCreateInfo st[2],
+    const VkPipelineVertexInputStateCreateInfo* vi, const VkPipelineInputAssemblyStateCreateInfo* ia,
+    const VkPipelineViewportStateCreateInfo* vps, const VkPipelineRasterizationStateCreateInfo* rz,
+    const VkPipelineMultisampleStateCreateInfo* ms, const VkPipelineDepthStencilStateCreateInfo* ds,
+    const VkPipelineColorBlendStateCreateInfo* cb)
+{
+    const rsx_be_render_state* rs = &p->rs;
+    VkPipelineRenderingCreateInfo ri_copy = *ri;
+    ri_copy.pNext = NULL;
+
+    /* 1. Vertex input interface */
+    EngGplViKey k_vi;
+    memset(&k_vi, 0, sizeof k_vi);
+    k_vi.nattr = p->nattr; k_vi.stride = p->stride; k_vi.cls = cls;
+    VkDynamicState dyn_vi[1] = { VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY };
+    VkPipelineDynamicStateCreateInfo dy_vi = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy_vi.dynamicStateCount = s_has_dyn_topo ? 1u : 0u;
+    dy_vi.pDynamicStates = dyn_vi;
+    VkGraphicsPipelineLibraryCreateInfoEXT gpl_vi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
+    gpl_vi.flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT;
+    VkGraphicsPipelineCreateInfo gi_vi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi_vi.pNext = &gpl_vi;
+    gi_vi.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    gi_vi.pVertexInputState = vi;
+    gi_vi.pInputAssemblyState = ia;
+    gi_vi.pDynamicState = s_has_dyn_topo ? &dy_vi : NULL;
+    VkPipeline lib_vi = eng_gpl_get_vi(&k_vi, &gi_vi);
+    if (!lib_vi) return VK_NULL_HANDLE;
+
+    /* 2. Pre-rasterization shaders */
+    EngGplPreKey k_pre;
+    memset(&k_pre, 0, sizeof k_pre);
+    k_pre.vs = p->vs; k_pre.rp = rp; k_pre.depth_fmt = depth_fmt;
+    if (s_has_dyn_rendering) {
+        k_pre.natt = natt;
+        for (u32 i = 0; i < natt && i < RSX_BE_MAX_COLOR_TARGETS; i++) k_pre.fmts[i] = fmts[i];
+    }
+    if (!s_has_eds) { k_pre.cull_mode = rz->cullMode; k_pre.front_face = rz->frontFace; }
+    VkDynamicState dyn_pre[4];
+    u32 ndyn_pre = 0;
+    dyn_pre[ndyn_pre++] = VK_DYNAMIC_STATE_VIEWPORT;
+    dyn_pre[ndyn_pre++] = VK_DYNAMIC_STATE_SCISSOR;
+    if (s_has_eds) {
+        dyn_pre[ndyn_pre++] = VK_DYNAMIC_STATE_CULL_MODE_EXT;
+        dyn_pre[ndyn_pre++] = VK_DYNAMIC_STATE_FRONT_FACE_EXT;
+    }
+    VkPipelineDynamicStateCreateInfo dy_pre = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy_pre.dynamicStateCount = ndyn_pre; dy_pre.pDynamicStates = dyn_pre;
+    VkGraphicsPipelineLibraryCreateInfoEXT gpl_pre = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
+    gpl_pre.flags = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
+    gpl_pre.pNext = s_has_dyn_rendering ? &ri_copy : NULL;
+    VkGraphicsPipelineCreateInfo gi_pre = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi_pre.pNext = &gpl_pre;
+    gi_pre.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    gi_pre.stageCount = 1; gi_pre.pStages = &st[0];
+    gi_pre.pViewportState = vps;
+    gi_pre.pRasterizationState = rz;
+    gi_pre.pDynamicState = &dy_pre;
+    gi_pre.layout = s_pl;
+    gi_pre.renderPass = rp;
+    VkPipeline lib_pre = eng_gpl_get_pre(&k_pre, &gi_pre);
+    if (!lib_pre) return VK_NULL_HANDLE;
+
+    /* 3. Fragment shader */
+    EngGplFsKey k_fs;
+    memset(&k_fs, 0, sizeof k_fs);
+    k_fs.fs = fs; k_fs.rp = rp; k_fs.samples = samples; k_fs.depth_fmt = depth_fmt;
+    if (s_has_dyn_rendering) {
+        k_fs.natt = natt;
+        for (u32 i = 0; i < natt && i < RSX_BE_MAX_COLOR_TARGETS; i++) k_fs.fmts[i] = fmts[i];
+    }
+    if (!s_has_eds) {
+        k_fs.depth_test = rs->depth_test ? 1u : 0u;
+        k_fs.depth_write = (rs->depth_test && rs->depth_write) ? 1u : 0u;
+        k_fs.depth_func = rs->depth_test ? (u8)(rs->depth_func & 0xFFu) : 0u;
+    }
+    k_fs.depth_bounds_test = (s_has_depth_bounds && rs->depth_bounds_test) ? 1u : 0u;
+    if (rs->stencil_enable) {
+        k_fs.stencil_enable = 1u;
+        k_fs.s_func = (u8)(rs->s_func & 0xFFu); k_fs.s_fail = (u8)(rs->s_fail & 0xFFu);
+        k_fs.s_zfail = (u8)(rs->s_zfail & 0xFFu); k_fs.s_zpass = (u8)(rs->s_zpass & 0xFFu);
+        if (rs->stencil_two_sided) {
+            k_fs.stencil_two_sided = 1u;
+            k_fs.bs_func = (u8)(rs->bs_func & 0xFFu); k_fs.bs_fail = (u8)(rs->bs_fail & 0xFFu);
+            k_fs.bs_zfail = (u8)(rs->bs_zfail & 0xFFu); k_fs.bs_zpass = (u8)(rs->bs_zpass & 0xFFu);
+        }
+    }
+    VkDynamicState dyn_fs[8];
+    u32 ndyn_fs = 0;
+    dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+    dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
+    dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
+    if (s_has_depth_bounds && rs->depth_bounds_test) dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;
+    if (s_has_eds) {
+        dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT;
+        dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT;
+        dyn_fs[ndyn_fs++] = VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT;
+    }
+    VkPipelineDynamicStateCreateInfo dy_fs = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy_fs.dynamicStateCount = ndyn_fs; dy_fs.pDynamicStates = dyn_fs;
+    VkGraphicsPipelineLibraryCreateInfoEXT gpl_fs = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
+    gpl_fs.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT;
+    gpl_fs.pNext = s_has_dyn_rendering ? &ri_copy : NULL;
+    VkGraphicsPipelineCreateInfo gi_fs = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi_fs.pNext = &gpl_fs;
+    gi_fs.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    gi_fs.stageCount = 1; gi_fs.pStages = &st[1];
+    gi_fs.pMultisampleState = ms;
+    gi_fs.pDepthStencilState = ds;
+    gi_fs.pDynamicState = &dy_fs;
+    gi_fs.layout = s_pl;
+    gi_fs.renderPass = rp;
+    VkPipeline lib_fs = eng_gpl_get_fs(&k_fs, &gi_fs);
+    if (!lib_fs) return VK_NULL_HANDLE;
+
+    /* 4. Fragment output interface */
+    EngGplFoKey k_fo;
+    memset(&k_fo, 0, sizeof k_fo);
+    k_fo.rp = rp; k_fo.samples = samples; k_fo.natt = natt; k_fo.depth_fmt = depth_fmt;
+    for (u32 i = 0; i < natt && i < RSX_BE_MAX_COLOR_TARGETS; i++) k_fo.fmts[i] = fmts[i];
+    k_fo.plane = plane ? 1 : 0;
+    k_fo.color_mask = rs->color_mask;
+    if (rs->blend_enable) {
+        k_fo.blend_enable = 1u;
+        k_fo.sf_rgb = rs->sf_rgb; k_fo.df_rgb = rs->df_rgb; k_fo.eq_rgb = rs->eq_rgb;
+        k_fo.sf_a   = rs->sf_a;   k_fo.df_a   = rs->df_a;   k_fo.eq_a   = rs->eq_a;
+    }
+    VkGraphicsPipelineLibraryCreateInfoEXT gpl_fo = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
+    gpl_fo.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
+    gpl_fo.pNext = s_has_dyn_rendering ? &ri_copy : NULL;
+    VkGraphicsPipelineCreateInfo gi_fo = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    gi_fo.pNext = &gpl_fo;
+    gi_fo.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    gi_fo.pMultisampleState = ms;
+    gi_fo.pColorBlendState = cb;
+    gi_fo.renderPass = rp;
+    VkPipeline lib_fo = eng_gpl_get_fo(&k_fo, &gi_fo);
+    if (!lib_fo) return VK_NULL_HANDLE;
+
+    /* 5. Fast-link executable pipeline (flags = 0, no LTO stall) */
+    VkPipeline libs[4] = { lib_vi, lib_pre, lib_fs, lib_fo };
+    VkPipelineLibraryCreateInfoKHR lib_ci = { VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
+    lib_ci.libraryCount = 4;
+    lib_ci.pLibraries = libs;
+    VkGraphicsPipelineCreateInfo link_gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    link_gi.pNext = &lib_ci;
+    link_gi.layout = s_pl;
+    return eng_create_gfx_pso(&link_gi, 1);
+}
+#else
+static void eng_gpl_clear(void) {}
+#endif
+
 static VkPipeline eng_build_pso(const EngPipeline* p, int cls, VkShaderModule fs,
                                 VkSampleCountFlagBits samples, int plane)
 {
@@ -2139,40 +2446,41 @@ static VkPipeline eng_build_pso(const EngPipeline* p, int cls, VkShaderModule fs
     VkPipelineDynamicStateCreateInfo dy = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     dy.dynamicStateCount = ndyn; dy.pDynamicStates = dyn;
 
+    const VkFormat depth_fmt = p->no_depth ? VK_FORMAT_UNDEFINED : ENG_DEPTH_FMT;
     VkPipelineRenderingCreateInfo ri = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
     ri.colorAttachmentCount = natt; ri.pColorAttachmentFormats = fmts;
-    ri.depthAttachmentFormat = p->no_depth ? VK_FORMAT_UNDEFINED : ENG_DEPTH_FMT;
-    ri.stencilAttachmentFormat = ri.depthAttachmentFormat;
+    ri.depthAttachmentFormat = depth_fmt;
+    ri.stencilAttachmentFormat = depth_fmt;
+
+    VkRenderPass rp = VK_NULL_HANDLE;
+    if (!s_has_dyn_rendering) {
+        rp = eng_get_renderpass(natt, fmts, depth_fmt, samples, 0, 0, 0);
+        if (!rp) return VK_NULL_HANDLE;
+    }
+
+#ifdef VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME
+    if (s_has_gpl) {
+        VkPipeline gpl_pso = eng_gpl_build_pso(p, cls, fs, samples, plane, natt, fmts, depth_fmt, rp, &ri,
+                                               st, &vi, &ia, &vps, &rz, &ms, &ds, &cb);
+        if (gpl_pso != VK_NULL_HANDLE) {
+            __atomic_add_fetch(&s_pso_built_since_save, 1, __ATOMIC_RELAXED);
+            return gpl_pso;
+        }
+    }
+#endif
 
     VkGraphicsPipelineCreateInfo gi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     if (s_has_dyn_rendering) {
         gi.pNext = &ri;
     } else {
-        gi.renderPass = eng_get_renderpass(natt, fmts, p->no_depth ? VK_FORMAT_UNDEFINED : ENG_DEPTH_FMT,
-                                           samples, 0, 0, 0);
-        if (!gi.renderPass) return VK_NULL_HANDLE;
+        gi.renderPass = rp;
     }
     gi.stageCount = 2; gi.pStages = st;
     gi.pVertexInputState = &vi; gi.pInputAssemblyState = &ia; gi.pViewportState = &vps;
     gi.pRasterizationState = &rz; gi.pMultisampleState = &ms; gi.pDepthStencilState = &ds;
     gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = s_pl;
-    VkPipeline pso = VK_NULL_HANDLE;
-    static int no_pso_cache = -1;
-    if (no_pso_cache < 0) {
-        const char* e = getenv("RSX_VK_NO_PSO_CACHE");
-        no_pso_cache = (e && e[0] == '1') ? 1 : 0;
-    }
-    AcquireSRWLockShared(&s_pso_lock);
-    VkResult r = vkCreateGraphicsPipelines(s_dev, no_pso_cache ? VK_NULL_HANDLE : s_pso_cache, 1, &gi, NULL, &pso);
-    ReleaseSRWLockShared(&s_pso_lock);
-    if (r != VK_SUCCESS && !no_pso_cache && s_pso_cache != VK_NULL_HANDLE) {
-        r = vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, &gi, NULL, &pso);
-    }
-    if (r != VK_SUCCESS) {
-        static int n = 0;
-        if (n < 16 && ++n) fprintf(stderr, "[rsx engine/vulkan] pipeline failed: %d\n", (int)r);
-        return VK_NULL_HANDLE;
-    }
+    VkPipeline pso = eng_create_gfx_pso(&gi, 0);
+    if (!pso) return VK_NULL_HANDLE;
     __atomic_add_fetch(&s_pso_built_since_save, 1, __ATOMIC_RELAXED);
     return pso;
 }
@@ -2307,6 +2615,8 @@ static u32 eng_pipeline_create_locked(VkShaderModule vs, VkShaderModule fs,
     const size_t ps_len = strlen(ps_hlsl);
     const u64 ps_hash = fnv1a64(ps_hlsl, ps_len, 1469598103934665603ull);
     p->snapshot_alpha_kind = eng_snap_fp_kind(ps_len, ps_hash);
+    p->vs_hash = vs_hash;
+    p->ps_hash = ps_hash;
     if ((p->snapshot_linear_position || p->snapshot_alpha_kind) && eng_stage_cpu_copy_enabled()) {
         static u8 said[4];
         static const char* const what[4] = { "vertex program", "soft-particle reader (1)", "soft-particle reader (2)",
@@ -2717,6 +3027,8 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 m
     u8 sw_bc = 0;
     u8 sw_r8 = 0;
     u8 r8_sel[4] = { 3, 0, 1, 2 };
+    const int want_srgb = (s_hw_srgb_ok && (remap & RSX_BE_REMAP_SRGB_BIT)) ? 1 : 0;
+    const u32 raw_remap = remap & 0xFFFFu;
     VkFormat vf = eng_vkfmt(fmt);
     if (!s_has_bc) {
         if (fmt == RSX_BE_FMT_BC1) { sw_bc = 1; vf = VK_FORMAT_R8G8B8A8_UNORM; }
@@ -2733,10 +3045,16 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 m
         if (!no_r8_exp && fmt == RSX_BE_FMT_R8) {
             sw_r8 = 1;
             vf = VK_FORMAT_R8G8B8A8_UNORM;
-            rsx_texture_component_remap(remap, rsx_fmt & 0x9Fu, r8_sel);
+            rsx_texture_component_remap(raw_remap, rsx_fmt & 0x9Fu, r8_sel);
         }
     }
 #endif
+    if (want_srgb) {
+        if (vf == VK_FORMAT_R8G8B8A8_UNORM && s_has_srgb_rgba8) vf = VK_FORMAT_R8G8B8A8_SRGB;
+        else if (vf == VK_FORMAT_BC1_RGBA_UNORM_BLOCK && s_has_srgb_bc) vf = VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        else if (vf == VK_FORMAT_BC2_UNORM_BLOCK && s_has_srgb_bc) vf = VK_FORMAT_BC2_SRGB_BLOCK;
+        else if (vf == VK_FORMAT_BC3_UNORM_BLOCK && s_has_srgb_bc) vf = VK_FORMAT_BC3_SRGB_BLOCK;
+    }
     if (vf == VK_FORMAT_R16_UNORM && !s_has_r16_unorm) vf = VK_FORMAT_R16_SFLOAT;
     else if (vf == VK_FORMAT_R16G16_UNORM && !s_has_r16g16_unorm) vf = VK_FORMAT_R16G16_SFLOAT;
     const u32 handle = eng_image(OBJ_TEXTURE, vf, w, h, mips, faces,
@@ -2748,7 +3066,7 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h, u32 m
     if (sw_r8) memcpy(o->sw_r8_sel, r8_sel, sizeof r8_sel);
     o->view = make_view(o->img, vf, o->faces == 6 ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D,
                         VK_IMAGE_ASPECT_COLOR_BIT, o->mips, o->faces,
-                        sw_r8 ? k_identity : eng_mapping(remap, rsx_fmt));
+                        sw_r8 ? k_identity : eng_mapping(raw_remap, rsx_fmt));
     return handle;
 }
 static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip, u32 w, u32 h, const void* src, u32 row_bytes, u32 rows)
@@ -3015,6 +3333,7 @@ static u32 eng_depth_crop(void* user, u32 depth, u32 w, u32 h)
     return dst;
 }
 static int eng_hw_shadow_compare(void* user) { (void)user; return s_hw_shadow_ok; }
+static int eng_hw_srgb_textures(void* user) { (void)user; return s_hw_srgb_ok; }
 
 /* ---- occlusion queries -------------------------------------------------------------- */
 

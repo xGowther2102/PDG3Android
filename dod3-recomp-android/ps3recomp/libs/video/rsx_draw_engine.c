@@ -2542,6 +2542,27 @@ static void eng_method_watched(u32 m, u32 arg)
  * on depth, X16, Y16_X16 and HILO8, neither on float formats). Expansion
  * skips channels the remap fills with a constant and channels gamma already
  * converts. RSX_NO_TEXEL_OPS=1 turns both off, RSX_NO_TEX_GAMMA=1 gamma only. */
+static int eng_unit_uses_hw_srgb(const rsx_dsp_texture* t)
+{
+    if (!t || !t->enabled) return 0;
+    if (!g.be || !g.be->hw_srgb_textures || !g.be->hw_srgb_textures(g.be->user)) return 0;
+    if (t->dimension == 3 && !t->cubemap) return 0;
+    const u32 base = t->format & RSX_TEX_FMT_BASE_MASK & ~(u32)RSX_TEX_FMT_UNNORM;
+    switch (base) {
+    case 0x85u: case 0x86u: case 0x87u: case 0x88u: case 0x8Bu: break;
+    default: return 0;
+    }
+    if (((t->wrap >> 20) & 0xFu) != 0x7u) return 0;
+    u8 sel[4];
+    rsx_texture_component_remap(t->remap & 0xFFFFu, t->format & 0x9Fu, sel);
+    if (sel[1] == 3u || sel[2] == 3u || sel[3] == 3u || sel[0] < 3u) return 0;
+    for (u32 i = 0; i < g.n_surfaces; i++)
+        if (g.surfaces[i].location == t->location && g.surfaces[i].offset == t->offset) return 0;
+    for (u32 i = 0; i < g.n_zdepths; i++)
+        if (g.zdepths[i].location == t->location && g.zdepths[i].offset == t->offset) return 0;
+    return 1;
+}
+
 static u32 eng_texel_ops(u32 ops[16])
 {
     static int off = -1, no_gamma = -1;
@@ -2568,6 +2589,7 @@ static u32 eng_texel_ops(u32 ops[16])
         default: break;
         }
         u32 gamma = can_gamma && !no_gamma ? (t.wrap >> 20) & 0xFu : 0u;
+        const int hw_srgb = (!no_gamma && gamma == 0x7u && eng_unit_uses_hw_srgb(&t)) ? 1 : 0;
         u32 expand = 0;
         if (can_expand && ((t.wrap >> 12) & 0xFu) == 1u) {
             const u32 r = t.remap & 0xFFFFu;
@@ -2575,6 +2597,7 @@ static u32 eng_texel_ops(u32 ops[16])
             expand = (op_r == 2u ? 1u : 0u) | (op_g == 2u ? 2u : 0u) | (op_b == 2u ? 4u : 0u) | (op_a == 2u ? 8u : 0u);
             expand &= ~gamma;
         }
+        if (hw_srgb) gamma = 0u;
         if (!gamma && !expand) continue;
         ops[u] = gamma | (expand << 4) | (wide ? 0x100u : 0u);
         mask |= 1u << u;
@@ -5178,9 +5201,10 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                 fputc('\n', stderr); } }
             if (textures[u]) continue;
         }
+        const u32 slot_remap = (t.remap & 0xFFFFu) | (eng_unit_uses_hw_srgb(&t) ? RSX_BE_REMAP_SRGB_BIT : 0u);
         textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                        t.width, t.height, t.mipmaps, t.pitch,
-                                       (int)t.cubemap, t.remap & 0xFFFFu,
+                                       (int)t.cubemap, slot_remap,
                                        (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
     }
     return mask;
@@ -5212,6 +5236,14 @@ static u32 sink_bind_vertex_textures(
  * RSX_DRAW_TRACE_FRAME=<n>: every draw of frame n in full -- primitive,
  * counts, the enabled vertex attributes (type/size/stride/location/offset),
  * the index array, textures and the outcome. */
+#ifndef _WIN32
+extern void dod3_request_quit(void) __attribute__((weak));
+#endif
+static int s_frame_depth_pipe_skip = 0;
+static u32 s_consec_withheld = 0;
+static FILE* s_trig_fp = NULL;
+static u32 s_trig_draws = 0;
+static u32 s_trig_last_check = 0;
 static struct { unsigned long issued, drop_topo, drop_fetch, drop_targets, drop_pipeline, drop_empty;
                 unsigned long long refs, verts, vbytes; } s_dstat;
 static unsigned s_surf_draws[ENG_MAX_SURFACES];   /* draws per surface since the last present */
@@ -5668,7 +5700,16 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     }
     const u32 pipeline = eng_pipeline_get(&layout, &rs, rt_fmt,
                                           n_targets, &pipeline_is_fixed);
-    if (!pipeline) { s_dstat.drop_pipeline++; eng_draw_trace("DROP-pipeline", prim, indexed, n_draw, 0, tex_mask); return; }
+    if (!pipeline) {
+        if (rs.depth_write && rsx_shader_wait_mode() == 0) {
+            static int wh_on = -1;
+            if (wh_on < 0) { const char* e = getenv("RSX_WITHHOLD_DEPTH_SKIP"); wh_on = !(e && e[0] == '0'); }
+            if (wh_on) s_frame_depth_pipe_skip = 1;
+        }
+        s_dstat.drop_pipeline++;
+        eng_draw_trace("DROP-pipeline", prim, indexed, n_draw, 0, tex_mask);
+        return;
+    }
     /* RSX_SURF_DUMP_AT_FP=<hash>: the first time (from RSX_SURF_DUMP_FROM) a
      * draw with that fragment program is about to run, finish the GPU work
      * recorded so far and dump every surface -- what the draw will read. */
@@ -5954,6 +5995,17 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
     if (eng_present_log_on() && rs.color_mask) { rsx_dsp_vertex_attr a7; rsx_dsp_get_vertex_attr(&g.rsx, 7, &a7);
         if (a7.type == 7) { s_skin_draws++; s_skin_verts += dc.n_verts; } }
     eng_draw_trace(pipeline_is_fixed ? "OK-fixed" : "OK", prim, indexed, n_draw, pipeline, tex_mask);
+    if (s_trig_fp) {
+        u64 vh = 0, fh = 0;
+        for (u32 i = 0; i < g.n_pipelines; i++) {
+            if (g.pipelines[i].handle == pipeline) { vh = g.pipelines[i].vp_hlsl; fh = g.pipelines[i].fp_hlsl; break; }
+        }
+        const u32 tw = target < g.n_surfaces ? g.surfaces[target].w : 0;
+        const u32 th = target < g.n_surfaces ? g.surfaces[target].h : 0;
+        fprintf(s_trig_fp, "#%u pipe=%u prim=%u n=%u %ux%u dw=%u cm=0x%X vp=%016llx fp=%016llx tex=0x%X\n",
+                s_trig_draws++, pipeline, prim, n_draw, tw, th, (unsigned)rs.depth_write, (unsigned)rs.color_mask,
+                (unsigned long long)vh, (unsigned long long)fh, tex_mask);
+    }
     /* RSX_PICK=<x>,<y>,<frame>: after every draw of that frame into a
      * full-size target, finish the GPU work and read pixel (x, y) of the
      * draw's first target back -- which draws touch a pixel, and what each
@@ -6293,16 +6345,33 @@ static void eng_present(u32 buffer_id)
     }
     g.last_present_surface = target;
     g.surfaces[target].last_use = g.frames;
-    const int saved_frame_video = __atomic_load_n(&s_frame_video, __ATOMIC_RELAXED);
-    g.be->present(g.be->user, g.surfaces[target].handle);
-    g_rsx_frame_draws = s_frame_draws; s_frame_draws = 0;
     {
-        const int was_video = saved_frame_video;
-        __atomic_store_n(&s_last_present_video, was_video, __ATOMIC_RELEASE);
-        __atomic_store_n(&s_frame_video, 0, __ATOMIC_RELEASE);
-        if (was_video) s_movie.novideo = 0;
-        else if (s_movie.novideo < 1000000u) s_movie.novideo++;
+        const int withhold = s_frame_depth_pipe_skip && rsx_shader_wait_mode() == 0 &&
+                             s_consec_withheld < 2u && g.frames > 30u;
+        s_frame_depth_pipe_skip = 0;
+        if (withhold) {
+            s_consec_withheld++;
+            static u32 s_wh_log = 0;
+            if (s_wh_log < 16u && ++s_wh_log)
+                fprintf(stderr, "[pipe-withhold] frame %u withheld present (missing depth-write PSO, streak %u/2)\n",
+                        g.frames, s_consec_withheld);
+            goto skip_host_present;
+        }
+        s_consec_withheld = 0;
     }
+    {
+        const int saved_frame_video = __atomic_load_n(&s_frame_video, __ATOMIC_RELAXED);
+        g.be->present(g.be->user, g.surfaces[target].handle);
+        g_rsx_frame_draws = s_frame_draws; s_frame_draws = 0;
+        {
+            const int was_video = saved_frame_video;
+            __atomic_store_n(&s_last_present_video, was_video, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_frame_video, 0, __ATOMIC_RELEASE);
+            if (was_video) s_movie.novideo = 0;
+            else if (s_movie.novideo < 1000000u) s_movie.novideo++;
+        }
+    }
+skip_host_present:;
     /* DOD3_STUTTER_MS=<n>: a frame longer than n ms says what the walker did
      * in it -- texture uploads, vertex conversions stored, pipelines built --
      * beside the guest threads' report ([stutter], ppu_hle.cpp). */
@@ -6331,7 +6400,12 @@ static void eng_present(u32 buffer_id)
       static double ema_ft = 0.0, last_dyn_change = 0.0;
       static u32 over_frames = 0, under_frames = 0;
       static float cur_dyn_scale = 0.0f;
+      static int bench_sec = -2, bench_done = 0;
+      static double bench_start = 0.0, bench_sum = 0.0, bench_max = 0.0;
+      static u32 bench_n = 0;
+      static u32 bench_hist[500];
       if (on < 0) { const char* e = getenv("RSX_FRAMETIME"); on = !(e && e[0] == '0'); }
+      if (bench_sec == -2) { const char* b = getenv("DOD3_BENCH_SEC"); bench_sec = (b && *b) ? atoi(b) : 0; }
       const int dyn_cfg = rsx_dyn_res_enabled();
       const int dyn_on = dyn_cfg && !rsx_final_d_mode();
       if (!dyn_cfg && g_rsx_dyn_scale_req > 0.0f) {
@@ -6341,11 +6415,51 @@ static void eng_present(u32 buffer_id)
           under_frames = 0;
           g_rsx_display_reload = 1;
       }
-      if (on || dyn_on) {
+      if (on || dyn_on || (bench_sec > 0 && !bench_done)) {
           struct timespec ts; timespec_get(&ts, TIME_UTC);
           const double now = (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
           if (last > 0.0) {
               const double ft = (now - last) * 1000.0;
+              if (bench_sec > 0 && !bench_done && g.frames >= 60u && ft > 0.1 && ft < 2000.0) {
+                  if (bench_start <= 0.0) bench_start = now;
+                  bench_sum += ft;
+                  if (ft > bench_max) bench_max = ft;
+                  u32 bin = (u32)(ft * 2.0);
+                  if (bin >= 500u) bin = 499u;
+                  bench_hist[bin]++;
+                  bench_n++;
+                  if (now - bench_start >= (double)bench_sec && bench_n >= 10u) {
+                      bench_done = 1;
+                      const double dur = now - bench_start;
+                      const double mean_ms = bench_sum / (double)bench_n;
+                      const double avg_fps = (double)bench_n / dur;
+                      u32 tail = (bench_n + 99u) / 100u;
+                      if (tail < 1u) tail = 1u;
+                      u32 acc = 0;
+                      double p99_ms = bench_max;
+                      for (int bi = 499; bi >= 0; bi--) {
+                          acc += bench_hist[bi];
+                          if (acc >= tail) { p99_ms = ((double)bi + 0.5) * 0.5; break; }
+                      }
+                      const double low1_fps = p99_ms > 0.0 ? 1000.0 / p99_ms : 0.0;
+                      fprintf(stderr, "[benchmark] dur=%.1fs frames=%u avg=%.1f fps mean=%.2f ms p99=%.2f ms (1%% low=%.1f fps) max=%.1f ms\n",
+                              dur, bench_n, avg_fps, mean_ms, p99_ms, low1_fps, bench_max);
+                      const char* ib = getenv("DOD3_INSTALL_BASE");
+                      if (!ib || !*ib) ib = "/sdcard/Drakengard3";
+                      char bpath[512];
+                      snprintf(bpath, sizeof bpath, "%s/logs/bench_result.txt", ib);
+                      FILE* bf = fopen(bpath, "w");
+                      if (bf) {
+                          fprintf(bf, "dur_s=%.2f\nframes=%u\navg_fps=%.2f\nmean_ms=%.2f\np99_ms=%.2f\nlow1_fps=%.2f\nmax_ms=%.2f\n",
+                                  dur, bench_n, avg_fps, mean_ms, p99_ms, low1_fps, bench_max);
+                          fclose(bf);
+                      }
+#ifndef _WIN32
+                      { const char* bex = getenv("DOD3_BENCH_EXIT");
+                        if (bex && bex[0] == '1' && dod3_request_quit) dod3_request_quit(); }
+#endif
+                  }
+              }
               if (dyn_on && ft > 0.5 && ft <= 250.0) {
                   static const float kLadder[] = { 0.50f, 0.60f, 0.70f, 0.75f, 0.85f, 1.00f, 1.25f, 1.50f, 2.00f };
                   const int kN = (int)(sizeof(kLadder) / sizeof(kLadder[0]));
@@ -6560,6 +6674,27 @@ static void eng_present(u32 buffer_id)
                           &g.rsx.constants[0][0], RSX_DSP_NUM_CONSTANTS * 4u, &db[0][0], 8); }
     g.frames++;
     g_rsx_engine_frame = g.frames;
+    if (s_trig_fp) {
+        fprintf(s_trig_fp, "--- end frame %u (%u draws) ---\n", g.frames - 1u, s_trig_draws);
+        fclose(s_trig_fp);
+        s_trig_fp = NULL;
+        fprintf(stderr, "[dump.trig] wrote %u draws to frame_dump.txt\n", s_trig_draws);
+    } else if (g.frames >= s_trig_last_check + 30u) {
+        s_trig_last_check = g.frames;
+        const char* ib = getenv("DOD3_INSTALL_BASE");
+        if (!ib || !*ib) ib = "/sdcard/Drakengard3";
+        char tpath[512], opath[512];
+        snprintf(tpath, sizeof tpath, "%s/logs/dump.trig", ib);
+        FILE* tf = fopen(tpath, "rb");
+        if (tf) {
+            fclose(tf);
+            remove(tpath);
+            snprintf(opath, sizeof opath, "%s/logs/frame_dump.txt", ib);
+            s_trig_fp = fopen(opath, "w");
+            s_trig_draws = 0;
+            if (s_trig_fp) fprintf(s_trig_fp, "frame=%u\n", g.frames);
+        }
+    }
     eng_draw_stats_report();
     g.pass_serial++;    /* a frame ends every pass: no copy is shared into the next */
     g.last_guest_draws = g.guest_draws;

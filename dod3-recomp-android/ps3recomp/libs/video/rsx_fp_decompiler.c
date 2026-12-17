@@ -675,6 +675,7 @@ static int rsx_fp_decompile_internal(
     /* Cube and volume units are declared on their own t-register; with none
      * the 2D array keeps every 2D-only program byte-identical. */
     const u32 tex_sep_mask = tex_cube_mask | s_vol_mask;
+    const int tex_sep_decls = (tex_sep_mask != 0) || (s_hw_shadow && s_shadow_mask != 0);
 
     u32 buffered_constant_count = 0;
     if (buffered) {
@@ -1030,7 +1031,7 @@ static int rsx_fp_decompile_internal(
                 else snprintf(c3, sizeof c3, "%s", xyz);
                 snprintf(rhs, sizeof(rhs),
                          "rsx_tex%u.Sample(rsx_samp[%u], %s)", tex_unit, tex_unit, c3);
-            } else if (tex_sep_mask)
+            } else if (tex_sep_decls)
                 snprintf(rhs, sizeof(rhs),
                          "rsx_tex%u.Sample(rsx_samp[%u], %s)", tex_unit, tex_unit, c2);
             else
@@ -1053,7 +1054,7 @@ static int rsx_fp_decompile_internal(
             const int three = (tex_sep_mask >> tex_unit) & 1u;   /* cube or volume: xyz */
             const char* const src[3] = { a, b, c };
             char tn[32], v[3][224], s3[3][320];
-            snprintf(tn, sizeof(tn), tex_sep_mask ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
+            snprintf(tn, sizeof(tn), tex_sep_decls ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
             for (int i = 0; i < 3; i++) {
                 snprintf(v[i], sizeof v[i], "(%s).%s", src[i], three ? "xyz" : "xy");
                 if (!three) fp_coord2(tex_unit, v[i], s3[i], sizeof s3[i]);
@@ -1082,7 +1083,7 @@ static int rsx_fp_decompile_internal(
                 fp_coord3(tex_unit, xyz, c3, sizeof c3);
                 snprintf(rhs, sizeof(rhs),
                          "rsx_tex%u.Sample(rsx_samp[%u], %s)", tex_unit, tex_unit, c3);
-            } else if (tex_sep_mask)
+            } else if (tex_sep_decls)
                 snprintf(rhs, sizeof(rhs),
                          "rsx_tex%u.Sample(rsx_samp[%u], %s)", tex_unit, tex_unit, c2);
             else
@@ -1102,7 +1103,7 @@ static int rsx_fp_decompile_internal(
                 char xy[160], c2[256], tn[32];
                 snprintf(xy, sizeof xy, "(%s).xy", a);
                 fp_coord2(tex_unit, xy, c2, sizeof c2);
-                snprintf(tn, sizeof(tn), tex_sep_mask ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
+                snprintf(tn, sizeof(tn), tex_sep_decls ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
                 snprintf(rhs, sizeof(rhs), "%s.%s(rsx_samp[%u], %s, (%s).x)", tn,
                          opcode == OP_TXB ? "SampleBias" : "SampleLevel", tex_unit, c2, b);
                 break;
@@ -1113,7 +1114,7 @@ static int rsx_fp_decompile_internal(
              * are TXB: unhandled, they sampled nothing and output alpha 0. */
             const int cube = (tex_sep_mask >> tex_unit) & 1u;   /* cube or volume: xyz */
             char tn[32], crd[224], c3[320];
-            snprintf(tn, sizeof(tn), tex_sep_mask ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
+            snprintf(tn, sizeof(tn), tex_sep_decls ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
             snprintf(crd, sizeof crd, "(%s).%s", a, cube ? "xyz" : "xy");
             if ((s_vol_mask >> tex_unit) & 1u) fp_coord3(tex_unit, crd, c3, sizeof c3);
             else snprintf(c3, sizeof c3, "%s", crd);
@@ -1455,7 +1456,7 @@ static int rsx_fp_decompile_internal(
      * array declaration so 2D-only programs are byte-identical. When any unit
      * is a cubemap, declare each unit individually at its t-register so the
      * cube units can be TextureCube while the rest stay Texture2D. */
-    if (tex_sep_mask == 0) {
+    if (!tex_sep_decls) {
         out_puts(&p, "Texture2D    rsx_tex[16] : register(t0);\n");
     } else {
         char decl[64];
@@ -1481,7 +1482,7 @@ static int rsx_fp_decompile_internal(
     for (u32 u = 0; u < 16; u++) {
         if (!((s_shadow_mask >> u) & 1u) || ((tex_sep_mask >> u) & 1u)) continue;
         char tn[24], fn[1400];
-        snprintf(tn, sizeof tn, tex_sep_mask ? "rsx_tex%u" : "rsx_tex[%u]", u);
+        snprintf(tn, sizeof tn, tex_sep_decls ? "rsx_tex%u" : "rsx_tex[%u]", u);
         const char* op = fp_shadow_op(s_shadow_func[u]);
         /* RSX_SHADOW_FORWARD=1: the GL order, "reference OP texel". The
          * default is the RSX's own, "texel OP reference" (RPCS3 builds its

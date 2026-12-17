@@ -3871,10 +3871,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
     }
 
     g_gcm_fifo_drained_ea = gcm_io2ea(s_fifo_getoff);
-#ifdef _WIN32
-    /* A ring-full recycle is waiting on this (WaitOnAddress): let it look now. */
-    if (s_recycle_in_progress) WakeByAddressAll((PVOID)&g_gcm_fifo_drained_ea);
-#endif
+    /* A ring-full recycle is waiting on this (WaitOnAddress / futex): wake it now. */
+    if (s_recycle_in_progress) {
+        WakeByAddressAll((PVOID)&g_gcm_fifo_drained_ea);
+        WakeByAddressAll((PVOID)&s_fifo_getoff);
+    }
     s_last_why = why;
     /* GCM_GET_EQ_PUT=1: publish `get` as having reached `put` rather than where
      * the walker actually is. A probe, not a fix -- it removes the back-pressure
@@ -3937,8 +3938,11 @@ static void gcm_fifo_next_segment(u32 ctx)
     int idle = 0;
     u32 last_get = s_fifo_getoff;
     while (s_fifo_getoff >= io_next && s_fifo_getoff < io_next + s_seg_size && idle < 2000) {
-        Sleep(1);
-        if (s_fifo_getoff != last_get) { last_get = s_fifo_getoff; idle = 0; }
+        u32 cur_get = __atomic_load_n(&s_fifo_getoff, __ATOMIC_ACQUIRE);
+        if (cur_get != last_get) { last_get = cur_get; idle = 0; continue; }
+        WaitOnAddress((volatile VOID*)&s_fifo_getoff, &cur_get, sizeof cur_get, 1);
+        cur_get = __atomic_load_n(&s_fifo_getoff, __ATOMIC_ACQUIRE);
+        if (cur_get != last_get) { last_get = cur_get; idle = 0; }
         else idle++;
     }
     if (idle >= 2000) {
@@ -4020,7 +4024,8 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
                 const u32 cur_d = g_gcm_fifo_drained_ea;
                 if (cur_d != seen_cur) { seen_cur = cur_d; t_progress = now; }
                 if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
-                Sleep(1);
+                u32 cur_get = io_begin;
+                WaitOnAddress((volatile VOID*)&s_fifo_getoff, &cur_get, sizeof cur_get, 1);
             }
         }
         vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io_begin);        /* put = begin */
@@ -4048,42 +4053,29 @@ void cellGcm_fifo_recycle(u32 ctx_ea)
      * would simply wait for the RSX here. */
     int spins = 0, total = 0;
     u32 seen = g_gcm_fifo_drained_ea;
-#ifdef _WIN32
     /* Woken by the walker's drain (WakeByAddressAll above) instead of polling
      * with Sleep(1): each poll cost a millisecond or two of timer granularity,
-     * several times per ring wrap in a busy scene. The limits are kept in real
-     * milliseconds. */
+     * several times per ring wrap in a busy scene. Limits kept in real ms. */
     {
-        ULONGLONG t_progress = GetTickCount64(), t_start = t_progress, t_log = t_start;
+        const unsigned long long t_start = ps3_ms_now();
+        unsigned long long t_progress = t_start, t_log = t_start;
         while (io_begin != 0xFFFFFFFFu &&
                (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin)) {
-            const ULONGLONG now = GetTickCount64();
-            if (now - t_progress >= 20000 || now - t_start >= 120000) break;
+            const unsigned long long now = ps3_ms_now();
+            if (now - t_progress >= 20000ull || now - t_start >= 120000ull) break;
             u32 cur = g_gcm_fifo_drained_ea;
             if (cur != seen) { seen = cur; t_progress = now; }
-            if (s_recdbg && now - t_log >= 1000) {
+            if (s_recdbg && now - t_log >= 1000ull) {
                 t_log = now;
                 fprintf(stderr, "[REC~] %llu ms: walker get=%08X put=%08X back_jumps=%u\n",
-                        (unsigned long long)(now - t_start), s_fifo_getoff,
+                        now - t_start, s_fifo_getoff,
                         vm_read32(GCM_CONTROL_GUEST_ADDR + 0), s_fifo_back_jumps);
             }
             if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
             WaitOnAddress((volatile VOID*)&g_gcm_fifo_drained_ea, &cur, sizeof cur, 2);
         }
-        spins = (int)(GetTickCount64() - t_start); total = spins;
+        spins = (int)(ps3_ms_now() - t_start); total = spins;
     }
-#else
-    while (io_begin != 0xFFFFFFFFu &&
-           (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin) &&
-           spins < 20000 && total < 120000) {
-        if (g_gcm_fifo_kick_hook) g_gcm_fifo_kick_hook();
-        Sleep(1); spins++; total++;
-        if (g_gcm_fifo_drained_ea != seen) { seen = g_gcm_fifo_drained_ea; spins = 0; }
-        if (s_recdbg && total % 1000 == 0)
-            fprintf(stderr, "[REC~] %d ms: walker get=%08X put=%08X back_jumps=%u\n",
-                    total, s_fifo_getoff, vm_read32(GCM_CONTROL_GUEST_ADDR + 0), s_fifo_back_jumps);
-    }
-#endif
     if (io_begin != 0xFFFFFFFFu &&
         (s_fifo_back_jumps == back_jumps0 || g_gcm_fifo_drained_ea != begin)) {
         static int warned = 0;

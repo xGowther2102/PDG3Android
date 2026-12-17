@@ -53,9 +53,11 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
@@ -866,6 +868,7 @@ public class LauncherActivity extends Activity {
         });
         refreshTrophiesAsync();
         checkDriverCrashGuard();
+        checkGpuLostNotice();
         checkPendingCrashAsync();
         if (mPendingInstallApk != null) {
             File apkToInstall = mPendingInstallApk;
@@ -3970,9 +3973,14 @@ public class LauncherActivity extends Activity {
                 mIni.getBool("RSX_VSYNC", true),
                 on -> { mIni.set("RSX_VSYNC", on ? "1" : "0"); refreshPresetBanner(); });
 
-        addSwitchRow(getString(R.string.gfx_pace_title), getString(R.string.gfx_pace_desc),
-                mIni.getBool("RSX_PRESENT_PACE", false),
-                on -> mIni.set("RSX_PRESENT_PACE", on ? "1" : "0"));
+        String paceVal = mIni.get("RSX_PRESENT_PACE", "").trim().toLowerCase(Locale.ROOT);
+        if ("2".equals(paceVal)) paceVal = "vsync";
+        else if (!"1".equals(paceVal) && !"vsync".equals(paceVal)) paceVal = "0";
+        addChoiceRow(getString(R.string.gfx_pace_title), getString(R.string.gfx_pace_desc),
+                new String[] { getString(R.string.opt_off), "Timer", "VSync" },
+                new String[] { "0", "1", "vsync" },
+                paceVal,
+                val -> mIni.set("RSX_PRESENT_PACE", val));
 
         addChoiceRow(getString(R.string.gfx_aa_title), getString(R.string.gfx_aa_desc),
                 new String[] { getString(R.string.opt_off), "FXAA" },
@@ -4546,6 +4554,27 @@ public class LauncherActivity extends Activity {
                 new String[] { "actions", "auto", "ps3", "ps4", "ps5", "xbox", "switch" },
                 mPrefs.getString("pad_template", "actions"),
                 val -> { mPrefs.edit().putString("pad_template", val).apply(); updateControllerPreview(); });
+
+        boolean esCtrl = isSpanishUi();
+        addSwitchRow(
+                esCtrl ? "C\u00E1mara T\u00E1ctil Libre" : "Free Touch Camera",
+                esCtrl ? "Desliza el dedo en el lado derecho de la pantalla para girar la c\u00E1mara sin usar solo el stick."
+                       : "Drag across open right-side screen space to rotate camera without staying inside the right stick.",
+                mPrefs.getBoolean("pad_free_cam", false),
+                on -> mPrefs.edit().putBoolean("pad_free_cam", on).apply());
+
+        addChoiceRow(
+                esCtrl ? "Sensibilidad C\u00E1mara T\u00E1ctil" : "Touch Camera Sensitivity",
+                esCtrl ? "Ajusta la velocidad del stick derecho y del arrastre libre (0.4x a 2.5x)."
+                       : "Adjusts right-stick and free-drag camera speed (0.4x to 2.5x).",
+                new String[] { "0.4x", "0.6x", "0.8x", "1.0x", "1.3x", "1.6x", "2.0x", "2.5x" },
+                new String[] { "40", "60", "80", "100", "130", "160", "200", "250" },
+                String.valueOf(mPrefs.getInt("pad_cam_sens", 100)),
+                val -> {
+                    int pct = 100;
+                    try { pct = Integer.parseInt(val); } catch (Throwable ignored) {}
+                    mPrefs.edit().putInt("pad_cam_sens", pct).apply();
+                });
 
         addSwitchRow(getString(R.string.sys_pad_vis_title), getString(R.string.sys_pad_vis_desc),
                 mPrefs.getBoolean("pad_visible", true),
@@ -6390,6 +6419,14 @@ public class LauncherActivity extends Activity {
                 mPrefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false),
                 on -> mPrefs.edit().putBoolean(DriverManager.PREF_TURNIP_SYSMEM, on).apply());
 
+        boolean esDrv = isSpanishUi();
+        addSwitchRow(
+                esDrv ? "Turnip Sin UBWC (Adreno 8xx)" : "Turnip No-UBWC (Adreno 8xx)",
+                esDrv ? "Agrega TU_DEBUG=noubwc al driver custom Turnip (útil si ves cuadros o artefactos de textura en Adreno 840)."
+                      : "Adds TU_DEBUG=noubwc to custom Turnip drivers (helps fix tile/block artifacts on Adreno 840).",
+                mPrefs.getBoolean(DriverManager.PREF_TURNIP_NOUBWC, false),
+                on -> mPrefs.edit().putBoolean(DriverManager.PREF_TURNIP_NOUBWC, on).apply());
+
         // 3. Automatic Online Installer (GitHub Repos)
         TextView repoHdr = new TextView(this);
         repoHdr.setText(R.string.drv_repo_hdr);
@@ -6890,6 +6927,28 @@ public class LauncherActivity extends Activity {
         }
         refreshStatusChips();
         Toast.makeText(this, getString(R.string.sys_cache_toast, removed), Toast.LENGTH_SHORT).show();
+    }
+
+    private void checkGpuLostNotice() {
+        try {
+            if (mBaseDir == null) return;
+            File nf = new File(mBaseDir, "logs/gpu_lost_notice.txt");
+            if (!nf.isFile()) return;
+            String why = "";
+            try (BufferedReader br = new BufferedReader(new FileReader(nf))) {
+                String line = br.readLine();
+                if (line != null) why = line.trim();
+            } catch (Throwable ignored) {}
+            //noinspection ResultOfMethodCallIgnored
+            nf.delete();
+            boolean es = isSpanishUi();
+            String msg = es
+                    ? "La GPU se reinici\u00F3 (VK_ERROR_DEVICE_LOST: " + (why.isEmpty() ? "driver" : why)
+                      + "). Se guard\u00F3 logs/gpu_hang.txt y el juego cerr\u00F3 de forma segura."
+                    : "GPU reset detected (VK_ERROR_DEVICE_LOST: " + (why.isEmpty() ? "driver" : why)
+                      + "). Saved logs/gpu_hang.txt and closed safely.";
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) {}
     }
 
     private void checkDriverCrashGuard() {
@@ -10009,6 +10068,7 @@ public class LauncherActivity extends Activity {
         }
         i.putExtra("adreno_turbo", mPrefs.getBoolean(DriverManager.PREF_ADRENO_TURBO, false));
         i.putExtra("turnip_sysmem", mPrefs.getBoolean(DriverManager.PREF_TURNIP_SYSMEM, false));
+        i.putExtra("turnip_noubwc", mPrefs.getBoolean(DriverManager.PREF_TURNIP_NOUBWC, false));
         MenuBgmPlayer.stopAndRelease();
         startActivity(i);
     }

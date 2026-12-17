@@ -111,6 +111,11 @@ typedef struct rsx_be_render_state {
 #define RSX_BE_DYN_STENCIL_MASKS 1u
 #define RSX_BE_DYN_CULL_DEPTH    2u
 
+/* High bit on `remap` passed to texture_create(): request hardware _SRGB
+ * Vulkan image format/view when hw_srgb_textures() is active. Low 16 bits
+ * hold the raw RSX TEXTURE_CONTROL1 crossbar. */
+#define RSX_BE_REMAP_SRGB_BIT    0x10000u
+
 /* submit_and_wait reasons, for a backend that wants to log or count them. */
 #define RSX_BE_FLUSH_VERTEX_RING     0
 #define RSX_BE_FLUSH_GUEST_REFERENCE 1
@@ -365,6 +370,9 @@ typedef struct rsx_draw_backend {
     /* Optional. Returns nonzero when hardware SamplerComparisonState sampling
      * of depth textures (SampleCmpLevelZero) is active. */
     int (*hw_shadow_compare)(void* user);
+    /* Optional. Returns nonzero when hardware _SRGB formats/views are active
+     * for diffuse sRGB textures (flagged via RSX_BE_REMAP_SRGB_BIT). */
+    int (*hw_srgb_textures)(void* user);
 } rsx_draw_backend;
 
 /* ---- the engine --------------------------------------------------------- */

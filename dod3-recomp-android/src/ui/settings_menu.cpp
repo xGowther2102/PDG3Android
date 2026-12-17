@@ -1129,6 +1129,7 @@ extern "C" {
 extern int g_audio_low_latency;
 extern int g_dod3_final_d_mode;
 void rsx_present_pace_enable(int on);
+void rsx_present_pace_set_mode(int mode);
 #ifdef __ANDROID__
 void dod3_adpf_shutdown(void);
 #endif
@@ -1195,7 +1196,9 @@ void dod3_settings_apply_live(const char* key, const char* v)
         rsx_present_pace_enable(on);
         dod3_sysset_set_live("DOD3_LOW_LATENCY", on ? "1" : "");
     } else if (!strcmp(key, "RSX_PRESENT_PACE")) {
-        rsx_present_pace_enable((v && !strcmp(v, "1")) ? 1 : 0);
+        if (v && (!strcmp(v, "vsync") || !strcmp(v, "2"))) rsx_present_pace_set_mode(2);
+        else if (v && !strcmp(v, "1")) rsx_present_pace_set_mode(1);
+        else rsx_present_pace_set_mode(0);
 #ifdef __ANDROID__
     } else if (!strcmp(key, "DOD3_ADPF")) {
         if (v && !strcmp(v, "0")) dod3_adpf_shutdown();

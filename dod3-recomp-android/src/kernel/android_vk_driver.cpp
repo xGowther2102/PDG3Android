@@ -290,7 +290,7 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeConf
         jstring hookLibDir, jstring tmpLibDir,
         jstring driverDir, jstring driverLib,
         jstring driverId, jstring driverLabel,
-        jstring probeLockPath, jboolean turbo, jboolean turnipSysmem) {
+        jstring probeLockPath, jboolean turbo, jboolean turnipSysmem, jboolean turnipNoUbwc) {
     (void)cls;
     std::string h = jstr_to_std(env, hookLibDir);
     std::string t = jstr_to_std(env, tmpLibDir);
@@ -328,17 +328,25 @@ JNIEXPORT void JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeConf
         dod3_vk_force_system_pipeline_cache();
     }
 
-    if (has_custom && turnipSysmem == JNI_TRUE) {
-        setenv("TU_DEBUG", "sysmem", 1);
+    std::string tuDebug;
+    if (has_custom) {
+        if (turnipSysmem == JNI_TRUE) tuDebug = "sysmem";
+        if (turnipNoUbwc == JNI_TRUE) {
+            if (!tuDebug.empty()) tuDebug += ",";
+            tuDebug += "noubwc";
+        }
+    }
+    if (!tuDebug.empty()) {
+        setenv("TU_DEBUG", tuDebug.c_str(), 1);
     } else {
         unsetenv("TU_DEBUG");
     }
 
     __android_log_print(ANDROID_LOG_INFO, "DOD3_VK",
-                        "Configured Vulkan driver: id=%s custom=%d turbo=%d sysmem=%d",
+                        "Configured Vulkan driver: id=%s custom=%d turbo=%d tu_debug=%s",
                         id.c_str(), has_custom ? 1 : 0,
                         turbo == JNI_TRUE ? 1 : 0,
-                        (has_custom && turnipSysmem == JNI_TRUE) ? 1 : 0);
+                        tuDebug.empty() ? "none" : tuDebug.c_str());
 }
 
 JNIEXPORT jstring JNICALL Java_com_pdg3android_xgowther2102_Dod3Activity_nativeGetVulkanDriverInfo(

@@ -46,6 +46,13 @@ extern "C" {
 /* On or off; any thread, at any time. */
 void rsx_present_pace_enable(int on);
 
+/* Mode selector: 0 = off, 1 = timer pacing, 2 = VSync phase-locked (Android Choreographer). */
+void rsx_present_pace_set_mode(int mode);
+int  rsx_present_pace_mode(void);
+
+/* Android Choreographer / display VSync anchor (CLOCK_MONOTONIC nanoseconds). */
+void rsx_present_pace_set_vsync_ns(unsigned long long vsync_ns, unsigned long long period_ns);
+
 /* The frames' spacing in seconds, from a host that sets it (its frame-rate
  * cap); 0 when it does not know, and the arrivals are measured instead. Any
  * thread, at any time. */

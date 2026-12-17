@@ -563,6 +563,7 @@ extern "C" void cellGcm_debug_state(uint32_t* get_out, uint32_t* put_out, uint32
 extern "C" int rsx_vulkan_debug_stage(void);
 extern "C" int rsx_vulkan_debug_ready(void);
 extern "C" int rsx_vulkan_is_background(void);
+extern "C" void rsx_vulkan_dump_gpu_hang(const char* reason) __attribute__((weak));
 extern "C" int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name);
 static std::atomic<uint64_t> s_walker_hb{ 0 };
 static std::atomic<int> s_walker_phase{ 0 };
@@ -593,6 +594,7 @@ static void freeze_watchdog_thread()
             if (!last_dump_us || (now_us - last_dump_us) >= 15000000ull) {
                 last_dump_us = now_us;
                 dumps++;
+                if (dumps == 1 && rsx_vulkan_dump_gpu_hang) rsx_vulkan_dump_gpu_hang("watchdog");
                 uint32_t get = 0, put = 0, ref = 0;
                 const char* why = "";
                 cellGcm_debug_state(&get, &put, &ref, &why);
@@ -676,6 +678,8 @@ static void hitch_to_profiler(double ms)
  * (rsx_present_pace.h: the cap evens out when frames start, not when they
  * are finished). With none there is no slack to do it in. */
 extern "C" void rsx_present_pace_enable(int on);
+extern "C" void rsx_present_pace_set_mode(int mode);
+extern "C" void rsx_present_pace_set_vsync_ns(unsigned long long vsync_ns, unsigned long long period_ns);
 extern "C" void rsx_present_pace_period(double seconds);
 static unsigned s_fps_target;        /* for the vblank rate; 0 = the title's own */
 static unsigned s_vblank_mult = 2;
@@ -690,9 +694,10 @@ static void apply_fps_unlock(void)
 #ifdef __ANDROID__
     const char* pp = getenv("RSX_PRESENT_PACE");
     const char* fd = getenv("DOD3_FINAL_D_MODE");
-    const int pace_on = ((pp && pp[0] == '1') || (fd && (!strcmp(fd, "1") || !strcmp(fd, "on")))) ? 1 : 0;
+    const int pace_mode = (pp && (!strcmp(pp, "vsync") || pp[0] == '2')) ? 2
+                        : ((pp && pp[0] == '1') || (fd && (!strcmp(fd, "1") || !strcmp(fd, "on")))) ? 1 : 0;
 #else
-    const int pace_on = 1;
+    const int pace_mode = 1;
 #endif
     if (!e || !*e) {
         if (s_fps_lock >= 0) fprintf(stderr, "[fps] the title's own frame rate\n");
@@ -700,7 +705,7 @@ static void apply_fps_unlock(void)
         s_fps_target = 0;
         s_vblank_mult = 2;
         s_fps_gen++;
-        rsx_present_pace_enable(pace_on);
+        rsx_present_pace_set_mode(pace_mode);
         rsx_present_pace_period(0.0);
         return;
     }
@@ -719,7 +724,7 @@ static void apply_fps_unlock(void)
     }
     s_fps_lock = fps;
     s_fps_adaptive = adaptive;
-    rsx_present_pace_enable(pace_on && (fps != 0 || adaptive));
+    rsx_present_pace_set_mode((pace_mode && (fps != 0 || adaptive)) ? pace_mode : 0);
     rsx_present_pace_period(fps ? 1.0 / fps : 0.0);
     s_fps_target = fps ? (unsigned)fps : 250u;
     s_vblank_mult = 8;
@@ -993,6 +998,14 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_pdg3android_xgowther2102_Dod3Activity_nativeIsSaveBusy(JNIEnv*, jclass)
 {
     return ps3_savedata_busy() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pdg3android_xgowther2102_Dod3Activity_nativeOnVsync(JNIEnv*, jclass, jlong frameTimeNs, jlong periodNs)
+{
+    if (frameTimeNs > 0)
+        rsx_present_pace_set_vsync_ns((unsigned long long)frameTimeNs,
+                                      periodNs > 0 ? (unsigned long long)periodNs : 16666667ULL);
 }
 
 static std::mutex s_console_mu;
@@ -1738,6 +1751,30 @@ void dod3_quit()
     fprintf(stderr, "[menu] Quit Game\n");
     s_quit_asked = true;
 }
+
+extern "C" void dod3_request_quit(void)
+{
+    s_quit_asked.store(true, std::memory_order_release);
+}
+
+#ifdef __ANDROID__
+extern "C" void dod3_android_on_gpu_lost(const char* reason)
+{
+    const char* r = (reason && *reason) ? reason : "unknown";
+    const char* base = getenv("DOD3_INSTALL_BASE");
+    if (!base || !*base) base = "/sdcard/Drakengard3";
+    char path[512];
+    snprintf(path, sizeof path, "%s/logs/gpu_lost_notice.txt", base);
+    if (FILE* f = fopen(path, "w")) {
+        fprintf(f, "%s\n", r);
+        fclose(f);
+    }
+    fprintf(stderr, "[gpu-reset] VK_ERROR_DEVICE_LOST (%s) -- closing cleanly to launcher\n", r);
+    __android_log_print(ANDROID_LOG_ERROR, "PDG3", "[gpu-reset] VK_ERROR_DEVICE_LOST (%s)", r);
+    fflush(stderr);
+    s_quit_asked.store(true, std::memory_order_release);
+}
+#endif
 
 [[noreturn]] static void window_closed_exit(void)
 {
@@ -3445,6 +3482,31 @@ int main(int argc, char** argv)
 #ifdef __ANDROID__
     dod3_boot_set_stage(55, "EBOOT_101.ELF");
 #endif
+    {
+        auto fail_elf = [&](const char* why) {
+            fprintf(stderr, "[eboot-check] INVALID ELF (%s): %s\n", argv[1], why);
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_ERROR, "PDG3", "[eboot-check] INVALID ELF (%s): %s", argv[1], why);
+#endif
+            return 1;
+        };
+        FILE* ef = fopen(argv[1], "rb");
+        if (!ef) return fail_elf("cannot open file");
+        fseek(ef, 0, SEEK_END);
+        const long fsz = ftell(ef);
+        fseek(ef, 0, SEEK_SET);
+        uint8_t ehdr[64];
+        const size_t nread = (fsz >= 64 && fsz <= 64L * 1024L * 1024L) ? fread(ehdr, 1, 64, ef) : 0;
+        fclose(ef);
+        if (fsz < 64 || fsz > 64L * 1024L * 1024L || nread != 64) return fail_elf("bad size (<64 or >64MB)");
+        if (ehdr[0] != 0x7F || ehdr[1] != 'E' || ehdr[2] != 'L' || ehdr[3] != 'F') return fail_elf("missing ELF magic");
+        if (ehdr[4] != 2 || ehdr[5] != 2) return fail_elf("not ELF64 big-endian");
+        const uint16_t emach = (uint16_t)((ehdr[18] << 8) | ehdr[19]);
+        if (emach != 0x0015u) return fail_elf("e_machine != EM_PPC64 (0x0015)");
+        uint64_t eentry = 0;
+        for (int bi = 0; bi < 8; bi++) eentry = (eentry << 8) | ehdr[24 + bi];
+        if (eentry == 0) return fail_elf("e_entry == 0");
+    }
     uint32_t entry = ppu_load_elf(argv[1]);
     dod3_boot_mark("the ELF loaded");
     if (!entry) {

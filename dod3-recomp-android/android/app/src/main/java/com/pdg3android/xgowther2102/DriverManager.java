@@ -31,6 +31,7 @@ public final class DriverManager {
     public static final String PREF_DRIVER_ID     = "custom_driver_id";
     public static final String PREF_ADRENO_TURBO  = "adreno_turbo_mode";
     public static final String PREF_TURNIP_SYSMEM = "turnip_sysmem_mode";
+    public static final String PREF_TURNIP_NOUBWC = "turnip_noubwc_mode";
     public static final String ID_SYSTEM          = "system";
 
     private static final String DIR_DRIVERS      = "gpu_drivers";

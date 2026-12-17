@@ -31,7 +31,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.4.1` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.5` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -50,47 +50,16 @@
 
 ## Project Status
 
-**Current Version:** `v0.7.3` — **Active Development (Playable)**
+**Current Version:** `v0.7.5` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| ARM64 Native Core & Vulkan Renderer (Stock) | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; parallel shader optimization, **SGSR2**, **Dynamic Resolution**, and persistent cache. |
+| ARM64 Native Core & Vulkan Renderer | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; PGO + NEON + futex, **`hw_shadow` / `hw_srgb`**, **`gpl`** on Turnip, **SGSR2**, **Dynamic Resolution**, and `.bin` cache. |
 | Audio, VFS, DLCs, Mods & Fan Translations | Working | Direct reading without unpacking, 2-column DLC grid with Enable/Disable (`.pkg`/`.disabled`), dump verifier, and per-mod management. |
-| Touch Controls, Gamepads, Quick Menu, Trophies & `.zip` Backups | Working | `Zero` layout, auto-hide on physical controller, 100% gamepad-navigable launcher, 42-entry Glossary, clean PNG capture, and timestamped backups. |
-| `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | SoC/Android/driver-dependent; includes automatic fallback to Stock driver. |
-| `Graphics Auto-Checker` | Experimental | SoC/RAM-based recommendations in *Device Info* and *Recommended* preset (may vary by ROM or driver). |
-| `Experimental Cheats` | Experimental | Separated from stable core cheats inside the *Cheats* tab. |
+| Touch Controls, Touch Camera, Quick Menu & Trophies | Working | `Zero` layout, **Touch Camera (`0.40×–2.50×`)**, auto-hide on controller, gamepad-navigable launcher, 42-entry Glossary, PNG capture, and `.zip` backups. |
+| `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | SoC/Android/driver-dependent; automatic fallback to Stock driver and background Adreno Turbo release. |
+| `Graphics Auto-Checker` & `Experimental Cheats` | Experimental | SoC/RAM-based presets in *Device Info* and separated experimental cheats. |
 | Ultrawide Aspect Ratios (`20:9` / `21:9`) | Partial | Minor HUD offset on some elements (`16:9` keeps original alignment). |
-
----
-
-## General Stack & Base Repositories
-
-### Core Architecture & Tooling
-* **PPU / SPU Static Recompilation to ARM64:** static translation of PS3 executables to native C++ running directly on CPU without JIT overhead.
-* **Native Vulkan Renderer + SPIR-V + PSO Cache:** persistent shader/pipeline cache, descriptor set caching, and post-processing passes.
-* **Direct Virtual Filesystem (VFS):** on-the-fly reading from decrypted ISO, `1.01` update `.pkg`, DLC `.pkg` packs, and `.pkg` / `.zip` mods inside `/sdcard/Drakengard3/`.
-* **Hybrid SDL2 Input + Touch Templates:** Bluetooth/USB controller support backed by `gamecontrollerdb.txt` and adaptive touch layouts.
-* **Android Build Toolchain (`arm64-v8a`):** Android NDK (Clang/LLVM), CMake, Ninja, and Gradle with `:game` process isolation and crash/diagnostic export.
-
-### Base Repositories & Technical Credits
-* **★ [dod3-recomp](https://github.com/soyjxck/dod3-recomp) *(Main Repository)*:** Drakengard 3 static lifting, Unreal Engine 3 patches, and base launcher.
-* **[ps3recomp (Main Runtime Fork)](https://github.com/soyjxck/ps3recomp):** HLE LV2 syscalls, virtual filesystem, audio, and Vulkan / SPIR-V backend.
-* **[ps3recomp (Original Project — `sp00nznet`)](https://github.com/sp00nznet/ps3recomp):** foundational PlayStation 3 static recompilation architecture.
-* **[SDL2](https://github.com/libsdl-org/SDL):** Android multimedia layer for windowing, input, and controller plumbing.
-* **[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB):** community mapping database for Xbox, PlayStation, Switch, and DirectInput controllers on Android.
-* **[glslang · SPIRV-Tools · SPIRV-Cross](https://github.com/KhronosGroup/glslang):** RSX/HLSL shader translation and SPIR-V optimization for Vulkan.
-* **[ps3libraries](https://github.com/ps3dev/ps3libraries):** reference libraries from the PS3 homebrew ecosystem.
-* **[minimp3](https://github.com/lieff/minimp3) & zlib:** MP3 audio decoding and native EdgeZlib decompression.
-* **[libadrenotools](https://github.com/bylaws/libadrenotools):** dynamic loading of custom Vulkan GPU drivers on Android (Adreno Turnip / Qualcomm and Mali PanVK in experimental mode).
-
-### Honorable Mention
-* **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) & Traducciones Vacuno:** special credit for their Spanish fan translation of *Drakengard 3* (main story, menus, DLC chapters, and subtitled cinematics), supported optionally through `/sdcard/Drakengard3/mods/`.
-
-### Community Acknowledgments & Testing
-Thanks to everyone who reported bugs, shared logs, and helped test fixes to improve port stability:
-* **GitHub Issues reporters & feedback:** `@Utzimo`, `@ecxeedmasters`, `@sussyidk`, `@yugplat`, `@Sizor90`, `@NilsSchoovaerts`, and `@athinconnu-creator`.
-* **External testing & reports:** **Esteban Recio Hernández** *(Adreno 840 bug reports & testing)*, **Leo Mike Valtimer** *(Razer Kishi V2 USB-C gamepad report)*, and **Codebreaker Ps** *(tester)*.
 
 ---
 
@@ -118,69 +87,6 @@ Thanks to everyone who reported bugs, shared logs, and helped test fixes to impr
 
 ---
 
-## Key Features
-
-* **Quick Graphics Profiles, Dynamic Resolution & SGSR2:** *Recommended* (SoC-matched profile), *6 GB / Low-End*, *Low*, *Medium*, *High*, *Very High*, and *Custom* presets plus 1-tap Quick Menu presets (*Battery*, *Smooth 60*); resolution scaling (`0.5x`–`2.0x`), **Dynamic Resolution** (`RSX_DYN_RES` + floor), 1-pass **SGSR2** (`RSX_FSR=3`), **AMD FSR 1.0** (`EASU + RCAS` & `Sharpen-Only RCAS`), tunable sharpness (`0.3`–`0.9`), draw distance (`0.5x`–`10x`), foliage LOD (`0.4x`–`10x`), **Low UE3 Quality / Low RAM**, FPS cap (`30`–`120`, Adaptive, Uncapped), V-Sync, FXAA, AF (`1x`–`16x`), shadows, Post-FX, DoF, Motion Blur, combat distortion, **`DOD3_SHADER_WAIT`** (*Async* / *Opaque* / *Sync*), **Boot Shader Prewarm** (`DOD3_SHADER_PREWARM`), portable `.zip` shader cache export/import, **ADPF** (`APerformanceHintManager`), **Adreno Turbo keep-alive** across shade/resume, **Auto Thermal Guard**, **Final D Mode** (~10.6 ms audio queue + pacing + `OneFrameThreadLag=0`), Mali/PowerVR fallbacks, and Adreno 840 stability.
-* **In-Game Performance HUD, Quick Menu, Photo Mode (`CAM`) & Clean PNG Capture:** customizable HUD plus Material Dark **In-Game Quick Menu** (Back) with live graphics toggles, presets (**Battery / Smooth 60**), **Clean PNG Screenshot** (`PixelCopy` → `Pictures/PDG3Android`), touch camera sensitivity (`0.6x–1.6x`), soft haptics, auto-hide pad on gamepad, live **In-game Prompts** (`Auto`, `Zero`, `PS3`, `PS4`, `PS5`, `Xbox`, `Switch`) & **Touch Pad Style** switching, core cheats, save-busy exit guard, and **Photo Mode (`CAM`) & EBOOT 1.01 Tools**.
-* **100% Gamepad-Navigable Launcher, 42-Entry Glossary & 2-Column Files/DLC Grid:** full controller navigation across all tabs/dialogs, 4-tab **Technical Glossary (42 entries)** (`Info → Glossary` + `? Glossary` shortcut), **Original (BLUS31197 US) vs. Non-original** dump verifier, 2-column *Files* layout with bottom **DLC card grid** (in-place filter + `.pkg`/`.disabled` toggle), timestamped **Quick Backups**, `.ini` profile export/import, and **optional system update notifications**.
-* **PS3 Trophies (`NPWR04682`) & Portable `.zip` Save Backups:** Launcher **Trophy Viewer** and in-game PNG trophy unlock toasts, plus `.zip` save & trophy export/import (Android ↔ PC).
-* **[EXPERIMENTAL] Custom Vulkan GPU Drivers (`Drivers GPU (Exp.)`), Graphics Auto-Checker & Experimental Cheats:** `libadrenotools` **Adreno Turnip / Mali PanVK** support (`TU_DEBUG=sysmem` + Stock fallback), **Graphics Auto-Checker (Experimental)** in *Device Info*, and dedicated **Experimental Cheats** section.
-* **Hybrid Controls (`Zero` Default Template + Auto-Hide):** **`Zero`** touch template alongside *Auto*, *Xbox*, *PS3*, *PS4*, *PS5*, *Switch*; **auto-hide touch controls** when a physical USB-C/Bluetooth controller is connected (`SDL2` + `gamecontrollerdb.txt`), live move/resize editor (`✎`), and Xbox *View* → `SELECT`.
-* **Clean Exit to Launcher & Crash Reporting:** isolated `:game` process cleanup and automatic Java/native crash capture (`ApplicationExitInfo`) with clipboard copy or `.txt` export to `/sdcard/Drakengard3/logs/`.
-
-> [!WARNING]
-> **Experimental Zone (`Drivers GPU (Exp.)`, `Graphics Auto-Checker` & `Experimental Cheats`):** these features are experimental and results vary by SoC, ROM, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
-
----
-
-## Photo Mode (`CAM`), Combos & UE3 Commands
-
-You can open FreeCam and run live UE3 console commands from the on-screen **`CAM`** button or from **EBOOT 1.01 Tools & Photo Mode** in the Quick Menu.
-
-### `CAM` Touch Bar
-Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), speed (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teleport Zero to the camera), **Hide UI** (tap screen to restore), and **Exit**.
-
-### Gamepad Combos (Hold `SELECT` + Button)
-| Combo | Action |
-| :--- | :--- |
-| `SELECT + R3` | Toggle FreeCam on / off |
-| `SELECT + L3` | Freeze / unfreeze world (`PlayersOnly`) |
-| `SELECT + D-Pad Down` | Hide / show HUD |
-| `SELECT + D-Pad Left` | Cycle Slow-Mo (`1x` / `0.5x` / `0.25x`) |
-| `SELECT + D-Pad Up` | 1-Tap Photo Mode |
-| `SELECT + Start` | Reset all |
-
-### Direct Controls Inside FreeCam (`CAM`)
-| Control | Action |
-| :--- | :--- |
-| `Left Stick` / `Right Stick` | Fly / look |
-| `L2` / `R2` | Move camera down / up |
-| `Circle` | Fast movement (turbo) |
-| `D-Pad Up` / `Down` | Adjust `FOV -` / `FOV +` |
-| `D-Pad Left` / `Right` | Freeze world / toggle HUD |
-| `Square` | Cycle `Slomo` (`1x` / `0.5x` / `0.25x`) |
-| `Triangle` | Teleport Zero to camera (`TP`) |
-| `R1` | Hide / show legend and bar |
-| `L3` | Exit FreeCam |
-
-### UE3 Command List & Examples (Quick Menu)
-| Command | Example | Description |
-| :--- | :--- | :--- |
-| `ToggleDebugCamera 0` | `ToggleDebugCamera 0` | Toggles FreeCam on or off |
-| `Sqex03_DebugDrawHUD` / `Show HUD` | `Sqex03_DebugDrawHUD` | Hides or shows the in-game HUD |
-| `PlayersOnly` | `PlayersOnly` | Freezes world, physics, and animations while keeping camera movement active |
-| `Slomo <speed>` | `Slomo 0.5` / `Slomo 1.0` | Sets game speed (slow motion or normal) |
-| `FOV <deg>` | `FOV 95` / `FOV 70` | Temporarily changes camera field of view |
-| `TeleportPawnToCamera` | `TeleportPawnToCamera` | Teleports Zero to the current camera position |
-| `Pause` / `FreezeAll` / `PauseRenderClock` | `FreezeAll` | Pauses gameplay or freezes shader/effect clocks |
-| `Viewmode <mode>` | `Viewmode Wireframe` / `Viewmode Lit` | Switches render mode (`Wireframe`, `Lit`, `LightingOnly`) |
-| `Show <layer>` | `Show Particles` / `Show Fog` | Toggles render layers (`PostProcess`, `Particles`, `Fog`, `StaticMeshes`, `SkeletalMeshes`) |
-| `KillParticles` | `KillParticles` | Clears currently active particles |
-| `Gamma <value>` | `Gamma 2.2` | Adjusts display gamma |
-| `Stat <metric>` | `Stat FPS` / `Stat Unit` | Displays engine stats (`FPS`, `Unit`, `Levels`, `Sounds`) |
-
----
-
 ## Requirements
 * Android **10** or higher (`API 29+`, **`arm64-v8a`**; Android 12+ recommended) with **Vulkan 1.1+** GPU and **6 GB RAM** (8 GB recommended).
 * **Minimum SoC (`Low` preset · 480p):** **Snapdragon 865 / 870** or **MediaTek Dimensity 8100** (or equivalent).
@@ -202,6 +108,89 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ---
 
+## Key Features
+
+* **Graphics Profiles, SGSR2, GPL & HW Shadows:** *Recommended* (SoC-matched) through *Very High* presets + Quick Menu presets (*Battery*, *Smooth 60*); scaling (`0.5x`–`2.0x`), **Dynamic Resolution**, 1-pass **SGSR2**, **AMD FSR 1.0**, **`VK_EXT_graphics_pipeline_library`** on Turnip, hardware shadows (`hw_shadow`) and `_SRGB` views (`hw_srgb`), draw/LOD up to `10x`, FPS cap (`30`–`120`, Adaptive, Uncapped), FXAA, AF (`1x`–`16x`).
+* **ARM64 Native Performance, Shaders & Stability:** **ARM64 PGO**, **NEON** RSX fetch/decode & 20 VMX ops, 3-phase adaptive `SYS_futex`, native `appStricmp`, `DOD3_SHADER_WAIT` (*Async* / *Opaque* with `80 ms/frame` cap / *Sync*), prewarm & portable `.zip` shader caches, **ADPF**, background **Adreno Turbo** release, **Auto Thermal Guard**, **Final D Mode** (~10.6 ms + auto-OFF audio stretch), `Choreographer` VSync pacing, `gpu_hang.txt` + `DEVICE_LOST` notice, and strict ELF64 validation.
+* **Files, 2-Column DLC Grid & Quick Menu:** direct ISO/Update/`NPUB31251` DLC/mod VFS, **Original vs. Non-original** dump verifier, in-place DLC card grid (`.pkg`/`.disabled`), timestamped `.zip` backups, `.ini` profile sharing, live **`GRAPHICS`** Quick Menu tab, **Touch Camera (`0.40×–2.50×`)** on the right drag zone, **Clean PNG Screenshot** (`Pictures/PDG3Android`), 1-click Restart (`↻`), `Zero` touch template + controller auto-hide (OEM sensor filter), **42-entry Glossary**, PS3 Trophies (`NPWR04682`), and optional update notifications.
+* **[EXPERIMENTAL] Experimental Zone:** `libadrenotools` **Adreno Turnip / Mali PanVK** (`TU_DEBUG` sysmem/noubwc + Stock fallback), **Graphics Auto-Checker**, and **Experimental Cheats**.
+
+> [!WARNING]
+> **Experimental Zone (`Drivers GPU (Exp.)`, `Graphics Auto-Checker` & `Experimental Cheats`):** results vary by SoC, ROM, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
+
+---
+
+<details>
+<summary><b>Photo Mode (<code>CAM</code>), Controller Combos &amp; UE3 Commands</b></summary>
+
+Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** button or **EBOOT 1.01 Tools & Photo Mode** in the Quick Menu:
+
+* **`CAM` Touch Bar:** quick toggles for **Freeze** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), speed (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teleport Zero to camera), **Hide UI**, and **Exit**.
+
+#### Gamepad Combos (Hold `SELECT` + Button)
+| Combo | Action |
+| :--- | :--- |
+| `SELECT + R3` | Toggle FreeCam on / off |
+| `SELECT + L3` | Freeze / unfreeze world (`PlayersOnly`) |
+| `SELECT + D-Pad Down` | Hide / show HUD |
+| `SELECT + D-Pad Left` | Cycle Slow-Mo (`1x` / `0.5x` / `0.25x`) |
+| `SELECT + D-Pad Up` | 1-Tap Photo Mode |
+| `SELECT + Start` | Reset all |
+
+#### Direct Controls Inside FreeCam (`CAM`)
+| Control | Action |
+| :--- | :--- |
+| `Left Stick` / `Right Stick` | Fly / look |
+| `L2` / `R2` | Move camera down / up |
+| `Circle` | Fast movement (turbo) |
+| `D-Pad Up` / `Down` | Adjust `FOV -` / `FOV +` |
+| `D-Pad Left` / `Right` | Freeze world / toggle HUD |
+| `Square` | Cycle `Slomo` (`1x` / `0.5x` / `0.25x`) |
+| `Triangle` | Teleport Zero to camera (`TP`) |
+| `R1` | Hide / show legend and bar |
+| `L3` | Exit FreeCam |
+
+#### UE3 Command List & Examples (Quick Menu)
+| Command | Example | Description |
+| :--- | :--- | :--- |
+| `ToggleDebugCamera 0` | `ToggleDebugCamera 0` | Toggles FreeCam on or off |
+| `Sqex03_DebugDrawHUD` / `Show HUD` | `Sqex03_DebugDrawHUD` | Hides or shows the in-game HUD |
+| `PlayersOnly` | `PlayersOnly` | Freezes world, physics, and animations |
+| `Slomo <speed>` | `Slomo 0.5` / `Slomo 1.0` | Sets game speed (slow motion or normal) |
+| `FOV <deg>` | `FOV 95` / `FOV 70` | Temporarily changes camera field of view |
+| `TeleportPawnToCamera` | `TeleportPawnToCamera` | Teleports Zero to the current camera position |
+| `Pause` / `FreezeAll` / `PauseRenderClock` | `FreezeAll` | Pauses gameplay or freezes effect clocks |
+| `Viewmode <mode>` | `Viewmode Wireframe` / `Viewmode Lit` | Switches render mode |
+| `Show <layer>` | `Show Particles` / `Show Fog` | Toggles render layers (`PostProcess`, `Particles`, `Fog`, `StaticMeshes`, `SkeletalMeshes`) |
+| `KillParticles` | `KillParticles` | Clears currently active particles |
+| `Gamma <value>` | `Gamma 2.2` | Adjusts display gamma |
+| `Stat <metric>` | `Stat FPS` / `Stat Unit` | Displays engine stats (`FPS`, `Unit`, `Levels`, `Sounds`) |
+
+</details>
+
+<details>
+<summary><b>Quick FAQ — DLCs, Language, Mali/Dimensity, Weapons &amp; Drivers</b></summary>
+
+* **How do I enable DLCs?** Place `NPUB31251` `.pkg` files in `/sdcard/Drakengard3/dlc/` (or import them via *Files*); use the bottom DLC grid to enable/disable them without unpacking.
+* **Japanese audio with English/Spanish text?** Enable the fan translation patch + **JP DLC Undub** mod under `/sdcard/Drakengard3/mods/`.
+* **Does it run on Mali / Dimensity / PowerVR?** Yes, using the **Stock** Vulkan driver (`FSR 1.0` fallback is automatic because `SGSR2` targets Adreno GPUs).
+* **How do I switch weapons?** Press **`D-Pad Left / Right`** in combat (also available on the `Zero` touch overlay; customize opacity/size with `✎`).
+* **Which driver on Snapdragon?** Try **Turnip** in *Drivers GPU (Exp.)* (enable *Turnip Sysmem Mode* if flickering occurs), or stick with **Stock** for immediate stability.
+
+</details>
+
+<details>
+<summary><b>General Stack &amp; Base Repositories</b></summary>
+
+* **★ [dod3-recomp](https://github.com/soyjxck/dod3-recomp) *(Main Repository)*:** static PPU/SPU lifting to ARM64, UE3 patches, and base launcher.
+* **[ps3recomp (Main Runtime Fork)](https://github.com/soyjxck/ps3recomp)** & **[sp00nznet/ps3recomp](https://github.com/sp00nznet/ps3recomp):** LV2 HLE syscalls, direct ISO/PKG VFS, MP3/PCM audio, and Vulkan / SPIR-V backend.
+* **[SDL2](https://github.com/libsdl-org/SDL)** & **[SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB):** Android windowing, audio, touch, and Bluetooth/USB controllers.
+* **[glslang · SPIRV-Tools · SPIRV-Cross](https://github.com/KhronosGroup/glslang)**, **[ps3libraries](https://github.com/ps3dev/ps3libraries)**, **[minimp3](https://github.com/lieff/minimp3) & zlib**, and **[libadrenotools](https://github.com/bylaws/libadrenotools):** SPIR-V shader translation, native EdgeZlib decompression, and custom Vulkan driver loading.
+
+</details>
+
+---
+
 ## Known Issues
 
 * In ultrawide/widescreen aspect ratios (`20:9` / `21:9`), some HUD elements may appear slightly shifted compared to the original layout; select `16:9` in the launcher if you prefer exact HUD alignment.
@@ -211,21 +200,14 @@ Tapping `CAM` opens a collapsible floating bar with quick controls for **Freeze*
 
 ## Version History
 
-* **`v0.7.4.1` (Current):**
-  * **Adreno 8xx Stock Compatibility & Pipeline Cache Isolation:** disabled `VK_EXT_extended_dynamic_state` (`eds=0`) by default on Qualcomm Stock Adreno 8xx drivers (overridable via `RSX_VK_EDS=1`) and separated `vk_pipeline*_eds1.bin` caches to prevent stale cache conflicts across updates.
-  * **Per-Frame Shader Compile Wait Budget:** added an `80 ms/frame` cumulative wait budget (`RSX_PIPE_WAIT_MS`) in `Opaque` shader wait mode so simultaneous pipeline builds never cause multi-hundred-millisecond hitches.
-  * **Full Device Identification in Logs:** automatically logs manufacturer, model, SoC, and total RAM in both `crash_*.txt` and `dod3.log`.
-* **`v0.7.4`:**
-  * **Expanded Quick Menu & 1-Click Restart:** new **`GRAPHICS`** tab with presets, Auto-Checker, and scene controls (`0.5x–2.0x`, draw distance & tree LOD up to `10x`, occlusion, `Low RAM`, prewarm & async shaders, `Adreno Turbo`, `ADPF`, `Present Pace`, and `Turnip Sysmem`), plus Quick Menu opacity and side (`Left` / `Right`), a quick restart (`↻`) icon, and a theme-matched restart banner whenever a setting requires restarting.
-  * **Native ARM64 & Vulkan Performance:** **ARM64 PGO** optimization on `libdod3.so`, Big/Prime core thread affinity + **ADPF**, dynamic Vulkan states (`VK_EXT_extended_dynamic_state` + stencil masks), **ARM64 NEON** vectorization for RSX vertex fetch & index decoding, and monotonic Vulkan fence tracking fix.
-  * **Ultrawide Cinematics & HUD:** automatic black-bar cropping for CGI/Bink movies on `>16:9` displays preserving subtitles without startup scale flicker, plus clean HUD element widening.
-  * **Controllers, OTA & GPU Compatibility:** OEM internal-sensor filter (e.g., Xiaomi fingerprint sensors) so **Razer / Xbox / PlayStation** controllers stay on port 0, streaming **SHA-256** & size verification for OTA updates, GPU driver catalog expanded to **14 repositories** (12 Adreno + 2 Mali PanVK), and startup **SGSR2** guard on non-Adreno GPUs (avoids compiling its shader on Mali/PanVK and uses `FSR 1.0`).
-* **`v0.7.3`:**
-  * **Vulkan & Sustained Performance:** added **Dynamic Resolution** (`RSX_DYN_RES`), 1-pass mobile **SGSR2** (`RSX_FSR=3`), `DOD3_SHADER_WAIT` + boot prewarm & portable `.zip` shader cache export/import, **ADPF**, **Adreno Turbo keep-alive**, automatic **Thermal Guard**, and live **Final D Mode** (~10.6 ms audio queue + pacing).
-  * **Gamepad Launcher, 42-Entry Glossary & Auto-Checker (Exp.):** full controller navigation, 4-tab **Technical Glossary**, **Device Info**, **Graphics Auto-Checker (Experimental)**, and optional system update notifications.
-  * **Files, DLCs, Verifier & Quick Menu:** 2-column *Files* layout + bottom **DLC card grid** (in-place filter + `.pkg`/`.disabled` toggle), **Original (BLUS31197 US) vs. Non-original** verifier, timestamped **Quick Backups**, `.ini` profile sharing, 1-tap Quick Menu presets (*Battery* / *Smooth 60*), **Clean PNG Screenshot**, pad auto-hide, touch cam sensitivity & haptics, and live **In-game Prompts (`Zero`/PS/Xbox/Switch)** & **Touch Pad Style** switching.
+* **`v0.7.5` (Current):**
+  * **Advanced Vulkan Defaults & Lower Stutter:** smart defaults enabling **`VK_EXT_graphics_pipeline_library`** on Turnip (eliminating cold-boot pipeline compile hitches), hardware shadows (**`hw_shadow`**), and **`_SRGB`** texture views (**`hw_srgb`**); bounded `#0047` present hold (`≤2` frames, async mode only) and `Choreographer`-anchored `RSX_PRESENT_PACE=vsync`.
+  * **Touch Camera, Smart Turbo & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and auto-OFF *audio stretch* in **Final D Mode** for lowest latency.
+  * **ARM64 CPU + Fresh PGO & Diagnostics:** 20 additional **ARM64 NEON** VMX ops, 3-phase adaptive `SYS_futex` + Android FIFO wrap wakeup, bit-exact native `appStricmp`, fresh **PGO** profile re-captured on POCO F3, Turnip detection via `driverID`, combined `TU_DEBUG` (`sysmem`/`noubwc`), `gpu_hang.txt` with `DEVICE_LOST` notice, strict ELF64 validation, and removal of unused desktop upstream files.
+* **`v0.7.4` / `v0.7.4.1`:**
+  * **Full Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide Bink cinematic cropping (`>16:9`), OEM internal-sensor controller filter (`Razer`/`Xbox`/`PS`), OTA **SHA-256** verification, **14 GPU driver repos**, non-Adreno SGSR2 startup guard, default `eds=0` on Adreno 8xx Stock, `80 ms/frame` shader wait cap in *Opaque* mode, and full device info in logs.
 
-*For `v0.7.1` and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
+*For `v0.7.3`, `v0.7.1`, and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
 ---
 
@@ -237,7 +219,9 @@ Technical build instructions (NDK cross-compilation for `libdod3.so`, `Debug` vs
 
 ## Acknowledgments
 
-Special thanks to **[Yougplat](https://github.com/yugplat)** for supporting the project and helping with testing and tuning `v0.6.9`, as well as **[recompa.app](https://recompa.app/port/pdg3android/)** and **[Android Ports](https://www.androidports.games/)** for featuring and distributing the port.
+* **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) & Traducciones Vacuno:** Spanish fan translation of *Drakengard 3* (story, menus, DLC chapters, and subtitled cinematics), supported via `/sdcard/Drakengard3/mods/`.
+* **[Yougplat](https://github.com/yugplat)**, **`@Utzimo`**, **`@ecxeedmasters`**, **`@sussyidk`**, **`@Sizor90`**, **`@NilsSchoovaerts`**, **`@athinconnu-creator`**, **Esteban Recio Hernández** *(Adreno 840)*, **Leo Mike Valtimer** *(Razer Kishi V2)*, and **Codebreaker Ps** *(tester)* for bug reports, logs, and feedback.
+* **[recompa.app](https://recompa.app/port/pdg3android/)** and **[Android Ports](https://www.androidports.games/)** for featuring and distributing the port.
 
 <p align="center">
   <a href="https://recompa.app/port/pdg3android/"><img src="assets/badges/badge_recompa_en.svg" alt="Get it on Recompa" height="54" /></a>

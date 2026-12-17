@@ -4,6 +4,7 @@
 #include "rsx_present_pace.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,12 +19,49 @@
 #endif
 
 static volatile int s_host_on = 0;          /* what the host asked for */
+static volatile int s_host_mode = 1;        /* 0=off, 1=timer, 2=vsync (AChoreographer) */
 static volatile float s_host_period = 0.0f; /* the spacing it named, seconds; 0 unknown */
 static volatile int s_hurry = 0;            /* show the frame that is being held now */
-static int s_env = -1;                      /* RSX_PRESENT_PACE: -1 unread, 0 off, 1 on, 2 unset */
+static int s_env = -1;                      /* RSX_PRESENT_PACE: -1 unread, 0 off, 1 on, 2 unset, 3 vsync */
 static int s_log = 0;
+static volatile uint64_t s_vsync_ns = 0;
+static volatile uint64_t s_vsync_period_ns = 16666667ULL;
 
 void rsx_present_pace_enable(int on) { s_host_on = on ? 1 : 0; }
+
+void rsx_present_pace_set_mode(int mode)
+{
+    if (mode <= 0) {
+        s_host_mode = 0;
+        s_host_on = 0;
+    } else if (mode >= 2) {
+        s_host_mode = 2;
+        s_host_on = 1;
+    } else {
+        s_host_mode = 1;
+        s_host_on = 1;
+    }
+    s_env = 2; /* allow runtime quick-menu switches to take effect */
+}
+
+int rsx_present_pace_mode(void)
+{
+    if (!rsx_present_pace_on()) return 0;
+    return (s_env == 3 || (s_env == 2 && s_host_mode == 2)) ? 2 : 1;
+}
+
+void rsx_present_pace_set_vsync_ns(unsigned long long vsync_ns, unsigned long long period_ns)
+{
+#ifndef _WIN32
+    if (period_ns >= 3000000ULL && period_ns <= 100000000ULL)
+        __atomic_store_n(&s_vsync_period_ns, (uint64_t)period_ns, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_vsync_ns, (uint64_t)vsync_ns, __ATOMIC_RELEASE);
+#else
+    if (period_ns >= 3000000ULL && period_ns <= 100000000ULL)
+        s_vsync_period_ns = (uint64_t)period_ns;
+    s_vsync_ns = (uint64_t)vsync_ns;
+#endif
+}
 
 void rsx_present_pace_period(double seconds)
 {
@@ -37,13 +75,16 @@ static void read_env(void)
     const char* e = getenv("RSX_PRESENT_PACE");
     const char* l = getenv("RSX_PRESENT_PACE_LOG");
     s_log = l ? atoi(l) : 0;
-    s_env = !e || !*e ? 2 : (e[0] == '0' ? 0 : 1);
+    if (!e || !*e) s_env = 2;
+    else if (!strcmp(e, "vsync") || e[0] == '2') s_env = 3;
+    else if (e[0] == '0') s_env = 0;
+    else s_env = 1;
 }
 
 int rsx_present_pace_on(void)
 {
     if (s_env < 0) read_env();
-    return s_env == 1 || (s_env == 2 && s_host_on);
+    return s_env == 1 || s_env == 3 || (s_env == 2 && s_host_on);
 }
 
 static double now_s(void)
@@ -199,6 +240,26 @@ void rsx_present_pace(void)
         if (target > 0.008) target = 0.008;
 
         due += period;
+        if (rsx_present_pace_mode() == 2) {
+#ifndef _WIN32
+            const uint64_t vns = __atomic_load_n(&s_vsync_ns, __ATOMIC_ACQUIRE);
+            const uint64_t pns = __atomic_load_n(&s_vsync_period_ns, __ATOMIC_RELAXED);
+#else
+            const uint64_t vns = s_vsync_ns;
+            const uint64_t pns = s_vsync_period_ns;
+#endif
+            if (vns > 0 && pns >= 3000000ULL) {
+                const double vs = (double)vns * 1e-9;
+                const double vp = (double)pns * 1e-9;
+                if (a >= vs && (a - vs) < 0.25) {
+                    /* Snap target just before next display refresh (-1.5 ms margin). */
+                    const double k = floor((due - vs) / vp) + 1.0;
+                    const double snapped = vs + k * vp - 0.0015;
+                    if (snapped > a && (snapped - a) < period * 1.15)
+                        due = snapped;
+                }
+            }
+        }
         w = due - a;
         wait_avg += (w - wait_avg) * 0.1;
         due -= 0.2 * (wait_avg - target);   /* steer the usual wait to the target */

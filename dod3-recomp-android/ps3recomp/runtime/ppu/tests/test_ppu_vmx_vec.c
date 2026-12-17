@@ -81,6 +81,13 @@ static void report(const char* name, const uint8_t* a, const uint8_t* b, const u
     const uint32_t rg = fn(g, a, b), rw = fn##_ref(w, a, b); g_runs++; \
     if (memcmp(g, w, 16) || rg != rw) report(#fn, a, b, c, g, w, 0); } while (0)
 
+#define CHECK3(fn) do { uint8_t g[16], w[16]; \
+    fn(g, a, b, c); fn##_ref(w, a, b, c); g_runs++; \
+    if (memcmp(g, w, 16)) report(#fn, a, b, c, g, w, 0); } while (0)
+#define CHECK2VSCR(fn) do { uint8_t g[16], w[16]; uint32_t vg = vscr0, vw = vscr0; \
+    fn(g, a, b, &vg); fn##_ref(w, a, b, &vw); g_runs++; \
+    if (memcmp(g, w, 16) || vg != vw) report(#fn, a, b, c, g, w, (vg ^ vw) | vg); } while (0)
+
 int main(void)
 {
     for (int n = 0; n < 400000; n++) {
@@ -101,7 +108,36 @@ int main(void)
             uint8_t g[16], w[16];
             vmx_vcfsx(g, b, u); vmx_vcfsx_ref(w, b, u); g_runs++;
             if (memcmp(g, w, 16)) report("vmx_vcfsx", a, b, c, g, w, u);
+#if VMX_NEON
+            vmx_vcfux(g, b, u); vmx_vcfux_ref(w, b, u); g_runs++;
+            if (memcmp(g, w, 16)) report("vmx_vcfux", a, b, c, g, w, u);
+            uint32_t vg = (n & 1) ? 0u : 0x12340000u, vw = vg;
+            vmx_vctsxs(g, b, u, &vg); vmx_vctsxs_ref(w, b, u, &vw); g_runs++;
+            if (memcmp(g, w, 16) || vg != vw) report("vmx_vctsxs", a, b, c, g, w, (vg ^ vw) | u);
+            vg = (n & 1) ? 0u : 0x12340000u; vw = vg;
+            vmx_vctuxs(g, b, u, &vg); vmx_vctuxs_ref(w, b, u, &vw); g_runs++;
+            if (memcmp(g, w, 16) || vg != vw) report("vmx_vctuxs", a, b, c, g, w, (vg ^ vw) | u);
+#endif
         }
+#if VMX_NEON
+        {
+            const uint32_t vscr0 = (n & 1) ? 0u : 0x12340000u;
+            CHECK3(vmx_vmsumubm); CHECK3(vmx_vmsummbm);
+            CHECK3(vmx_vmsumuhm); CHECK3(vmx_vmsumshm);
+            CHECK2VSCR(vmx_vsum4ubs); CHECK2VSCR(vmx_vsum4sbs); CHECK2VSCR(vmx_vsum4shs);
+            CHECK2VSCR(vmx_vpkuhum); CHECK2VSCR(vmx_vpkuwum);
+            CHECK2VSCR(vmx_vpkuhus); CHECK2VSCR(vmx_vpkuwus);
+            CHECK2VSCR(vmx_vpkshus); CHECK2VSCR(vmx_vpkswus);
+            CHECK2VSCR(vmx_vpkshss); CHECK2VSCR(vmx_vpkswss);
+            for (int lo = 0; lo < 2; lo++) {
+                uint8_t g[16], w[16];
+                vmx_vupksb(g, b, lo); vmx_vupksb_ref(w, b, lo); g_runs++;
+                if (memcmp(g, w, 16)) report("vmx_vupksb", a, b, c, g, w, (uint32_t)lo);
+                vmx_vupksh(g, b, lo); vmx_vupksh_ref(w, b, lo); g_runs++;
+                if (memcmp(g, w, 16)) report("vmx_vupksh", a, b, c, g, w, (uint32_t)lo);
+            }
+        }
+#endif
     }
     printf("ppu_vmx %s forms: %d checks, %d failed\n", VMX_X86 ? "x86-64-v3" : "NEON", g_runs, g_fail);
     return g_fail ? 1 : 0;
