@@ -14,6 +14,7 @@
   <a href="https://github.com/xGowther2102/PDG3Android/stargazers"><img src="https://img.shields.io/github/stars/xGowther2102/PDG3Android?label=stars&color=007ec6&style=flat" alt="Stars" /></a>
   <a href="https://github.com/xGowther2102/PDG3Android/commits"><img src="https://img.shields.io/github/last-commit/xGowther2102/PDG3Android?label=last%20commit&color=4c1" alt="Last Commit" /></a>
   <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License GPL-3.0" /></a>
   <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
   <br />
   <img src="https://img.shields.io/badge/Android-10%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 10+ arm64-v8a" />
@@ -54,7 +55,7 @@
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| ARM64 Native Core & Vulkan Renderer | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; PGO + NEON + futex, **`hw_shadow` / `hw_srgb`**, **`gpl`** on Turnip, **SGSR2**, **Dynamic Resolution**, and `.bin` cache. |
+| ARM64 Native Core & Vulkan Renderer | Working | Playable on **Adreno**, **Mali**, and **PowerVR**; native ARM64/Vulkan optimizations, **SGSR2**, **Dynamic Resolution**, and shader cache. |
 | Audio, VFS, DLCs, Mods & Fan Translations | Working | Direct reading without unpacking, 2-column DLC grid with Enable/Disable (`.pkg`/`.disabled`), dump verifier, and per-mod management. |
 | Touch Controls, Touch Camera, Quick Menu & Trophies | Working | `Zero` layout, **Touch Camera (`0.40×–2.50×`)**, auto-hide on controller, gamepad-navigable launcher, 42-entry Glossary, PNG capture, and `.zip` backups. |
 | `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | SoC/Android/driver-dependent; automatic fallback to Stock driver and background Adreno Turbo release. |
@@ -110,10 +111,10 @@
 
 ## Key Features
 
-* **Graphics Profiles, SGSR2, GPL & HW Shadows:** *Recommended* (SoC-matched) through *Very High* presets + Quick Menu presets (*Battery*, *Smooth 60*); scaling (`0.5x`–`2.0x`), **Dynamic Resolution**, 1-pass **SGSR2**, **AMD FSR 1.0**, **`VK_EXT_graphics_pipeline_library`** on Turnip, hardware shadows (`hw_shadow`) and `_SRGB` views (`hw_srgb`), draw/LOD up to `10x`, FPS cap (`30`–`120`, Adaptive, Uncapped), FXAA, AF (`1x`–`16x`).
-* **ARM64 Native Performance, Shaders & Stability:** **ARM64 PGO**, **NEON** RSX fetch/decode & 20 VMX ops, 3-phase adaptive `SYS_futex`, native `appStricmp`, `DOD3_SHADER_WAIT` (*Async* / *Opaque* with `80 ms/frame` cap / *Sync*), prewarm & portable `.zip` shader caches, **ADPF**, background **Adreno Turbo** release, **Auto Thermal Guard**, **Final D Mode** (~10.6 ms + auto-OFF audio stretch), `Choreographer` VSync pacing, `gpu_hang.txt` + `DEVICE_LOST` notice, and strict ELF64 validation.
+* **Graphics Profiles & Visual Quality:** *Recommended* (SoC-matched) through *Very High* presets + Quick Menu presets (*Battery*, *Smooth 60*); scaling (`0.5x`–`2.0x`), **Dynamic Resolution**, **SGSR2**, **AMD FSR 1.0**, Vulkan shadow, color, and shader compilation improvements, draw/LOD up to `10x`, FPS cap (`30`–`120`, Adaptive, Uncapped), FXAA, AF (`1x`–`16x`).
+* **ARM64 Performance, Shaders & Stability:** native ARM64 optimizations, shader wait modes (*Async* / *Opaque* / *Sync*), prewarm & portable `.zip` shader caches, **ADPF**, background **Adreno Turbo** release, **Auto Thermal Guard**, low-latency **Final D Mode**, and automatic GPU fault logging.
 * **Files, 2-Column DLC Grid & Quick Menu:** direct ISO/Update/`NPUB31251` DLC/mod VFS, **Original vs. Non-original** dump verifier, in-place DLC card grid (`.pkg`/`.disabled`), timestamped `.zip` backups, `.ini` profile sharing, live **`GRAPHICS`** Quick Menu tab, **Touch Camera (`0.40×–2.50×`)** on the right drag zone, **Clean PNG Screenshot** (`Pictures/PDG3Android`), 1-click Restart (`↻`), `Zero` touch template + controller auto-hide (OEM sensor filter), **42-entry Glossary**, PS3 Trophies (`NPWR04682`), and optional update notifications.
-* **[EXPERIMENTAL] Experimental Zone:** `libadrenotools` **Adreno Turnip / Mali PanVK** (`TU_DEBUG` sysmem/noubwc + Stock fallback), **Graphics Auto-Checker**, and **Experimental Cheats**.
+* **[EXPERIMENTAL] Experimental Zone:** **Adreno Turnip / Mali PanVK** custom GPU drivers (with compatibility options and automatic Stock fallback), **Graphics Auto-Checker**, and **Experimental Cheats**.
 
 > [!WARNING]
 > **Experimental Zone (`Drivers GPU (Exp.)`, `Graphics Auto-Checker` & `Experimental Cheats`):** results vary by SoC, ROM, Android API level, and selected Vulkan driver. If Turnip shows black flickering in GMEM, enable **`Turnip Sysmem Mode`**; if a custom driver fails on boot, the launcher automatically reverts to **Stock**.
@@ -201,11 +202,11 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
 ## Version History
 
 * **`v0.7.5` (Current):**
-  * **Advanced Vulkan Defaults & Lower Stutter:** smart defaults enabling **`VK_EXT_graphics_pipeline_library`** on Turnip (eliminating cold-boot pipeline compile hitches), hardware shadows (**`hw_shadow`**), and **`_SRGB`** texture views (**`hw_srgb`**); bounded `#0047` present hold (`≤2` frames, async mode only) and `Choreographer`-anchored `RSX_PRESENT_PACE=vsync`.
-  * **Touch Camera, Smart Turbo & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and auto-OFF *audio stretch* in **Final D Mode** for lowest latency.
-  * **ARM64 CPU + Fresh PGO & Diagnostics:** 20 additional **ARM64 NEON** VMX ops, 3-phase adaptive `SYS_futex` + Android FIFO wrap wakeup, bit-exact native `appStricmp`, fresh **PGO** profile re-captured on POCO F3, Turnip detection via `driverID`, combined `TU_DEBUG` (`sysmem`/`noubwc`), `gpu_hang.txt` with `DEVICE_LOST` notice, strict ELF64 validation, and removal of unused desktop upstream files.
+  * **Vulkan Graphics & Smoothness:** reduced wait times and fewer hitches during shader compilation on Turnip, along with shadow, color, and frame-pacing improvements.
+  * **Touch Camera, Background Power Saving & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and lower audio latency in **Final D Mode**.
+  * **Performance, Diagnostics & Protection:** general ARM64 CPU/GPU optimizations, improved Turnip driver detection and compatibility, automatic GPU hang logging, and hardened release APK builds.
 * **`v0.7.4` / `v0.7.4.1`:**
-  * **Full Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide Bink cinematic cropping (`>16:9`), OEM internal-sensor controller filter (`Razer`/`Xbox`/`PS`), OTA **SHA-256** verification, **14 GPU driver repos**, non-Adreno SGSR2 startup guard, default `eds=0` on Adreno 8xx Stock, `80 ms/frame` shader wait cap in *Opaque* mode, and full device info in logs.
+  * **Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide cinematic cropping (`>16:9`), controller sensor filter (`Razer`/`Xbox`/`PS`), **SHA-256** OTA verification, **14 GPU driver repos**, Adreno 8xx compatibility fixes, and full device summary in logs.
 
 *For `v0.7.3`, `v0.7.1`, and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
@@ -214,6 +215,10 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
 ## Build & Development Guide
 
 Technical build instructions (NDK cross-compilation for `libdod3.so`, `Debug` vs signed `Release` APKs, and repository layout) are documented in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+### License & Attribution
+
+The Android port and its original additions are licensed under **[GNU GPL v3.0](LICENSE)**, preserving the upstream MIT notices and third-party library terms listed in **[NOTICE](NOTICE)**. Any reuse or derivative work must preserve attribution and license terms.
 
 ---
 

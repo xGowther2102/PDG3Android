@@ -14,6 +14,7 @@
   <a href="https://github.com/xGowther2102/PDG3Android/stargazers"><img src="https://img.shields.io/github/stars/xGowther2102/PDG3Android?label=stars&color=007ec6&style=flat" alt="Stars" /></a>
   <a href="https://github.com/xGowther2102/PDG3Android/commits"><img src="https://img.shields.io/github/last-commit/xGowther2102/PDG3Android?label=last%20commit&color=4c1" alt="Last Commit" /></a>
   <a href="https://github.com/xGowther2102/PDG3Android/issues"><img src="https://img.shields.io/github/issues/xGowther2102/PDG3Android?label=issues&color=dfb317" alt="Issues" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="License GPL-3.0" /></a>
   <a href="https://ko-fi.com/xGowther2102"><img src="https://img.shields.io/badge/Ko--fi-apoyar-FF5E5B?logo=ko-fi&logoColor=white" alt="Ko-fi" /></a>
   <br />
   <img src="https://img.shields.io/badge/Android-10%2B%20(arm64--v8a)-3DDC84?logo=android&logoColor=white" alt="Android 10+ arm64-v8a" />
@@ -54,7 +55,7 @@
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
-| Núcleo nativo ARM64 y motor Vulkan | Funcional | Jugable en **Adreno**, **Mali** y **PowerVR**; PGO + NEON + futex, **`hw_shadow` / `hw_srgb`**, **`gpl`** en Turnip, **SGSR2**, **Resolución Dinámica** y caché `.bin`. |
+| Núcleo nativo ARM64 y motor Vulkan | Funcional | Jugable en **Adreno**, **Mali** y **PowerVR**; optimizaciones nativas ARM64/Vulkan, **SGSR2**, **Resolución Dinámica** y caché de shaders. |
 | Audio, VFS, DLCs, Mods y Traducción ES | Funcional | Lectura directa sin descomprimir, cuadrícula de DLCs con activar/desactivar (`.pkg`/`.disabled`), verificador y gestión de mods. |
 | Controles táctiles, Cámara táctil, Menú Rápido y Trofeos | Funcional | Plantilla `Zero`, **Cámara táctil (`0.40×–2.50×`)**, auto-ocultar con mando, launcher navegable con mando, Glosario (42 fichas), captura PNG y backups `.zip`. |
 | `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK) | Experimental | Depende de SoC, versión de Android y driver; incluye reversión automática a Stock y liberación de Adreno Turbo en segundo plano. |
@@ -112,8 +113,8 @@
 
 ### Motor nativo y renderizado Vulkan
 * **Perfiles gráficos rápidos:** *Recomendado* (auto-configuración según SoC), *6 GB / Gama baja* (`0.5x · 30 FPS`, cachés reducidas en RAM), *Baja*, *Media*, *Alta*, *Muy Alta* y *Personalizado* en *Inicio* / *Gráficos*, además de presets de 1 toque en el Menú Rápido (*Batería* y *Fluido 60*).
-* **Escalado móvil, SGSR2, GPL y sombras HW:** resolución configurable (`0.5x`–`2.0x`), **Resolución Dinámica** (`RSX_DYN_RES`), **SGSR2** (`RSX_FSR=3`), **AMD FSR 1.0** (`EASU + RCAS` / `RCAS`), **`VK_EXT_graphics_pipeline_library`** en Turnip, sombras hardware (`hw_shadow`) y vistas `_SRGB` (`hw_srgb`), distancia de dibujado / LOD (`10x`), FPS (`30`–`120`, *Adaptativo*, *Sin límite*), FXAA y AF (`1x`–`16x`).
-* **Rendimiento ARM64, Shaders y Estabilidad:** **PGO ARM64**, **NEON** en vértices/índices RSX y ops VMX, `SYS_futex` adaptativo, `DOD3_SHADER_WAIT` (*Async* / *Opacos* con tope `80 ms/frame` / *Sync*), pre-calentamiento y caché portable `.zip`, **ADPF**, liberación de **Adreno Turbo** al ir a segundo plano, **Thermal Guard**, **Modo Final D** (~10.6 ms + *audio stretch* auto-OFF), `Choreographer` VSync pacing y registro `gpu_hang.txt` / aviso `DEVICE_LOST`.
+* **Escalado móvil y calidad visual:** resolución configurable (`0.5x`–`2.0x`), **Resolución Dinámica**, **SGSR2**, **AMD FSR 1.0**, mejoras en sombras, color y compilación de shaders en Vulkan, distancia de dibujado / LOD (`10x`), FPS (`30`–`120`, *Adaptativo*, *Sin límite*), FXAA y AF (`1x`–`16x`).
+* **Rendimiento ARM64, Shaders y Estabilidad:** optimizaciones nativas para ARM64, modos de espera de shaders (*Async* / *Opacos* / *Sync*), pre-calentamiento y caché portable `.zip`, **ADPF**, liberación de **Adreno Turbo** al ir a segundo plano, **Thermal Guard**, **Modo Final D** de baja latencia y registro automático ante fallos de GPU.
 
 ### Gestor de archivos, DLCs y Mods
 * **Lectura directa y Verificador:** lee `.iso` USA `BLUS31197`, Update `1.01`, los 20 DLCs `NPUB31251` y mods `.pkg` / `.zip` sin descomprimir; distingue copias *Original* vs. *No original*.
@@ -122,7 +123,7 @@
 ### Menú rápido, Controles, Cámara táctil y Drivers GPU
 * **Menú Rápido y Reinicio 1-clic (`Atrás`):** pestaña **`GRÁFICOS`** con escena/presets en vivo, opacidad y lado (`Izquierda`/`Derecha`), **Cámara táctil (`0.40×–2.50×`)** deslizando el lado derecho, **Captura PNG limpia** (`Pictures/PDG3Android`), cambio en vivo de **Botones del juego** (`Auto`, `Zero`, `PS3`, `PS4`, `PS5`, `Xbox`, `Switch`) y **Botones táctiles**, y botón de reinicio rápido (`↻`).
 * **Controles `Zero`, Mandos y Launcher accesible:** plantilla **`Zero` (por defecto)** con auto-ocultamiento al conectar mando USB-C/Bluetooth (filtro de sensores OEM), launcher 100% navegable con mando, **Glosario (42 fichas)**, avisos opcionales de actualización, **Trofeos (`NPWR04682`)** y captura de fallos `.txt` en `/sdcard/Drakengard3/logs/`.
-* **[EXPERIMENTAL] Zona Experimental:** drivers **Adreno Turnip / Mali PanVK** (`libadrenotools`, `TU_DEBUG` sysmem/noubwc y reversión automática a Stock), **Auto-Checador de Gráficos** y **Trucos Experimentales**.
+* **[EXPERIMENTAL] Zona Experimental:** drivers **Adreno Turnip / Mali PanVK** (con opciones de compatibilidad y reversión automática a Stock), **Auto-Checador de Gráficos** y **Trucos Experimentales**.
 
 > [!WARNING]
 > **Zona Experimental (`Drivers GPU (Exp.)`, `Auto-Checador de Gráficos` y `Trucos Experimentales`):** resultados dependientes de SoC, ROM, Android y driver Vulkan. En Mesa Turnip, activa **`Modo Turnip Sysmem`** si ves parpadeos negros; ante fallo al iniciar, el launcher revierte al driver **Stock**.
@@ -210,11 +211,11 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 ## Historial de versiones
 
 * **`v0.7.5` (Actual):**
-  * **Gráficos Vulkan avanzados y menos hitches:** activación inteligente por defecto de **`VK_EXT_graphics_pipeline_library`** en Turnip (sin hitches largos al compilar shaders en frío), sombras hardware (**`hw_shadow`**) y vistas **`_SRGB`** (**`hw_srgb`**); retención `#0047` acotada (`≤2` frames, solo en modo asíncrono) y `RSX_PRESENT_PACE=vsync` anclado a `Choreographer`.
-  * **Cámara táctil, Turbo inteligente y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano, y *audio stretch* auto-desactivado en **Modo Final D** para priorizar latencia mínima.
-  * **CPU ARM64 + PGO fresco y diagnóstico:** 20 ops VMX adicionales vectorizadas con **ARM64 NEON**, espera adaptativa `SYS_futex` de 3 fases + desbloqueo de FIFO wrap en Android, *lift* nativo bit-exacto de `appStricmp`, perfil **PGO** recapturado en POCO F3, detección Turnip por `driverID`, `TU_DEBUG` combinado (`sysmem`/`noubwc`), `gpu_hang.txt` con aviso `DEVICE_LOST`, validación estricta ELF64 y limpieza de archivos upstream sin uso en Android.
+  * **Gráficos Vulkan y fluidez:** menor tiempo de espera y menos tirones al compilar shaders en Turnip, junto con mejoras de sombras, color y sincronización de cuadros.
+  * **Cámara táctil, ahorro en segundo plano y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano y menor latencia de audio en **Modo Final D**.
+  * **Rendimiento, diagnóstico y protección:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip, registro automático ante bloqueos de GPU y endurecimiento del APK release.
 * **`v0.7.4` / `v0.7.4.1`:**
-  * **Menú Rápido completo y compatibilidad Adreno 8xx:** pestaña **`GRÁFICOS`** en vivo + opacidad/lado + reinicio rápido (`↻`), recorte panorámico de cinemáticas Bink (`>16:9`), filtro de sensores OEM en mandos (`Razer`/`Xbox`/`PS`), OTA **SHA-256**, **14 repositorios GPU**, guarda SGSR2 fuera de Adreno, `eds=0` por defecto en Adreno 8xx Stock, presupuesto `80 ms/frame` en *Opacos* y resumen de dispositivo en logs.
+  * **Menú Rápido y compatibilidad Adreno 8xx:** pestaña **`GRÁFICOS`** en vivo + opacidad/lado + reinicio rápido (`↻`), recorte panorámico de cinemáticas (`>16:9`), filtro de sensores en mandos (`Razer`/`Xbox`/`PS`), OTA con **SHA-256**, **14 repositorios GPU**, mejoras de compatibilidad en Adreno 8xx y resumen de dispositivo en logs.
 
 *Para versiones anteriores (`v0.7.3`, `v0.7.1` y previas), revisa **[CHANGELOG.md](CHANGELOG.md)** y **[Releases](../../releases)**.*
 
@@ -223,6 +224,10 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 ## Compilación y estructura técnica
 
 Las instrucciones detalladas para compilar el motor nativo (`libdod3.so`) y las variantes **Debug** / **Release** se encuentran en **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+
+### Licencia y atribución
+
+El port Android y sus mejoras originales están licenciados bajo **[GNU GPL v3.0](LICENSE)**, manteniendo los avisos MIT originales de *upstream* y las licencias de componentes de terceros documentados en **[NOTICE](NOTICE)**. Cualquier reutilización o derivado debe conservar la atribución y los términos de la licencia.
 
 ---
 
