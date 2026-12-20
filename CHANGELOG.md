@@ -8,6 +8,23 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.6`:**
+  * **Generación de fotogramas, HDR10 y SMAA:** 3 modos seleccionables (*Rendimiento*, *Equilibrado* y *Calidad*) compatibles con drivers Stock y Turnip (pausa automática en cinemáticas y secuencias de ritmo), soporte **HDR10** en pantallas compatibles, nuevo suavizado **SMAA** y mejoras de encuadre panorámico en cinemáticas.
+  * **Controles y experiencia móvil:** stick izquierdo flotante opcional, soporte de giroscopio, vibración háptica, control de frecuencia de pantalla (**Hz**) y gestión automática de **AudioFocus**.
+  * **Carpeta personalizada y tarjeta SD externa:** selector de carpeta base del juego (incluida memoria SD externa) desde el asistente inicial o la pestaña *Archivos*.
+  * **Exportar logs en `.zip`:** botón de 1 toque para guardar un paquete de diagnóstico limpio mediante el explorador de archivos del sistema.
+  * **Catálogo de Drivers GPU mejorado:** detección automática de GPU para filtrar repositorios compatibles y soporte experimental añadido para GPUs **Samsung Xclipse** (junto a Adreno y Mali).
+  * **Perfiles y Glosario actualizados:** más perfiles de dispositivos en *Auto-Checador de Gráficos* y Glosario ampliado a **50 fichas** (ES/EN).
+  * **Rendimiento y estabilidad:** optimizaciones adicionales en CPU/GPU ARM64, arranque más rápido, APK más ligero, correcciones en vegetación (Cap. 3) / Resolución Dinámica, mejoras de compatibilidad en GPUs Mali y escritura más segura de partidas guardadas y trofeos.
+
+* **`v0.7.5`:**
+  * **Gráficos Vulkan y fluidez:** menor tiempo de espera y menos tirones al compilar shaders en Turnip, junto con mejoras de sombras, color y sincronización de cuadros.
+  * **Cámara táctil, ahorro en segundo plano y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano y menor latencia de audio en **Modo Final D**.
+  * **Rendimiento y diagnóstico:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip y registro automático ante bloqueos de GPU.
+
+* **`v0.7.4` / `v0.7.4.1`:**
+  * **Menú Rápido y compatibilidad Adreno 8xx:** pestaña **`GRÁFICOS`** en vivo + opacidad/lado + reinicio rápido (`↻`), recorte panorámico de cinemáticas (`>16:9`), filtro de sensores en mandos (`Razer`/`Xbox`/`PS`), OTA con **SHA-256**, **14 repositorios GPU**, mejoras de compatibilidad en Adreno 8xx y resumen de dispositivo en logs.
+
 * **`v0.7.1`:**
   * **Corrección de físicas, cajas y botín:** restaurado el comportamiento correcto de gravedad, destrucción de cajas y suelta de ítems de enemigos y escenarios.
   * **Bloqueos en puertas rojas y estabilidad general:** corregido el bloqueo en lecturas interrumpidas (`EINTR`) del VFS, liberadas correctamente las páginas vigiladas al descargar texturas/memoria y eliminadas esperas bloqueantes en recuperación de superficie Vulkan y guardado del caché de pipelines.

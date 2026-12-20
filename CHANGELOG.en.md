@@ -8,6 +8,23 @@ Archive of previous releases of the Android port of *Drakengard 3* (for the curr
 
 ---
 
+* **`v0.7.6`:**
+  * **Frame Generation, HDR10 & SMAA:** 3 selectable modes (*Performance*, *Balanced*, and *Quality*) compatible with Stock and Turnip drivers (auto-bypass during movies and rhythm sequences), **HDR10** support on compatible displays, **SMAA** anti-aliasing, and improved ultrawide cinematic framing.
+  * **Controls & Mobile Experience:** optional floating left stick, gyro support, haptic rumble, display refresh rate (**Hz**) selector, and automatic **AudioFocus** handling.
+  * **Custom Game Folder & External SD Card:** selectable base game folder (including external SD storage) from the setup wizard or the *Files* tab.
+  * **1-Click `.zip` Log Export:** save a clean diagnostic log bundle directly using the system file picker.
+  * **Upgraded GPU Driver Catalog:** automatic GPU detection to recommend compatible repositories and experimental support added for **Samsung Xclipse** GPUs (alongside Adreno and Mali).
+  * **Updated Profiles & Glossary:** additional device profiles in *Graphics Auto-Checker* and an expanded **50-entry Glossary** (ES/EN).
+  * **Performance & Stability:** additional ARM64/Vulkan optimizations, faster startup, smaller APK size, vegetation (Ch. 3) / Dynamic Resolution fixes, Mali compatibility improvements, and safer savedata and trophy writes.
+
+* **`v0.7.5`:**
+  * **Vulkan Graphics & Smoothness:** reduced wait times and fewer hitches during shader compilation on Turnip, along with shadow, color, and frame-pacing improvements.
+  * **Touch Camera, Background Power Saving & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and lower audio latency in **Final D Mode**.
+  * **Performance & Diagnostics:** general ARM64 CPU/GPU optimizations, improved Turnip driver detection and compatibility, and automatic GPU hang logging.
+
+* **`v0.7.4` / `v0.7.4.1`:**
+  * **Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide cinematic cropping (`>16:9`), controller sensor filter (`Razer`/`Xbox`/`PS`), **SHA-256** OTA verification, **14 GPU driver repos**, Adreno 8xx compatibility fixes, and full device summary in logs.
+
 * **`v0.7.1`:**
   * **Physics, Crates & Enemy Drops Fix:** restored proper gravity, breakable crate destruction, and item/material drops from enemies and props.
   * **Red-Door Freezes & General Stability:** fixed VFS interrupted-read (`EINTR`) stalls, properly unarmed memory write-watch pages on evicted textures and freed memory, and removed blocking waits during Vulkan surface recovery and pipeline cache saving.
