@@ -32,7 +32,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.6` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.7` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -51,7 +51,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.7.6` — **Active Development (Playable)**
+**Current Version:** `v0.7.7` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -201,7 +201,11 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
 
 ## Version History
 
-* **`v0.7.6` (Current):**
+* **`v0.7.7` (Current):**
+  * **Mobile texture compression (ETC2) & OOM defense:** on Mali/Immortalis and stock Adreno drivers without native BC support, textures are converted to mobile compressed storage with a local cache to cut RAM and bandwidth, paired with dynamic handling under memory pressure.
+  * **Automatic recovery & graphics fixes:** 2-stage fallback if a custom driver or setting fails on launch (without overwriting `dod3.ini`), **Mali `r32p1`** startup crash fix, **white-square particle** fix, mobile TBDR optimizations, and improved **Turnip Vulkan 1.4** support.
+  * **Pacing, thermals, audio & Launcher:** smoother **90/120 Hz** pacing, RAM-only stepped **Thermal Guard**, cleaner audio after returning from background, filtered false freeze warnings on loading screens, SD-card picker crash fix, more reliable Quick Menu, and unified `.zip` log export.
+* **`v0.7.6`:**
   * **Frame Generation, HDR10 & SMAA:** 3 selectable modes (*Performance*, *Balanced*, and *Quality*) compatible with Stock and Turnip drivers (auto-bypass in movies and rhythm sequences), **HDR10** support, **SMAA** anti-aliasing, and improved ultrawide cinematic framing.
   * **Controls, External SD & Diagnostics:** optional floating left stick, gyro, haptic rumble, **AudioFocus**, display refresh rate (**Hz**) selector, **custom game folder / external SD card**, **1-click `.zip` log export** via the system file picker, automatic GPU repo filtering with experimental **Samsung Xclipse** catalog, and an expanded **50-entry Glossary**.
   * **Performance & Stability:** additional ARM64/Vulkan optimizations, faster startup, smaller APK size, vegetation (Ch. 3) / Dynamic Resolution fixes, Mali compatibility improvements, and safer savedata and trophy writes.
@@ -209,10 +213,8 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
   * **Vulkan Graphics & Smoothness:** reduced wait times and fewer hitches during shader compilation on Turnip, along with shadow, color, and frame-pacing improvements.
   * **Touch Camera, Background Power Saving & Audio:** free **Touch Camera (`0.40×–2.50×`)** dragging the right side of the screen, automatic **Adreno Turbo** release on background, and lower audio latency in **Final D Mode**.
   * **Performance & Diagnostics:** general ARM64 CPU/GPU optimizations, improved Turnip driver detection and compatibility, and automatic GPU hang logging.
-* **`v0.7.4` / `v0.7.4.1`:**
-  * **Quick Menu & Adreno 8xx Compatibility:** live **`GRAPHICS`** tab + opacity/side + 1-click restart (`↻`), ultrawide cinematic cropping (`>16:9`), controller sensor filter (`Razer`/`Xbox`/`PS`), **SHA-256** OTA verification, **14 GPU driver repos**, Adreno 8xx compatibility fixes, and full device summary in logs.
 
-*For `v0.7.3`, `v0.7.1`, and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
+*For `v0.7.4`, `v0.7.3`, `v0.7.1`, and earlier releases, see **[CHANGELOG.en.md](CHANGELOG.en.md)** and **[Releases](../../releases)**.*
 
 ---
 

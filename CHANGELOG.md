@@ -8,6 +8,14 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.7`:**
+  * **Compresión móvil de texturas (ETC2) y menor uso de RAM:** en GPUs sin soporte nativo de texturas BC (Mali/Immortalis y drivers Stock de Adreno), las texturas se convierten a formato comprimido móvil con caché local en lugar de quedar sin comprimir, bajando el consumo de RAM y el ancho de banda.
+  * **Defensa activa contra OOM / cierres por memoria:** gestión dinámica de memoria en Vulkan y respuesta a presión de RAM en Android para liberar búferes y reducir cierres en equipos con poca memoria.
+  * **Recuperación automática de driver y renderizador:** sistema en 2 etapas que revierte automáticamente al driver del sistema o arranca en modo seguro temporal (sin modificar `dod3.ini`) si un driver personalizado o configuración falla al iniciar.
+  * **Correcciones gráficas y optimizaciones Vulkan móvil:** solucionado el cierre al arrancar en GPUs **Mali antiguos (`r32p1`)**, corregidos los **cuadros blancos en partículas**, mejoras específicas para GPUs móviles (TBDR) y compatibilidad ampliada con drivers **Turnip Vulkan 1.4**.
+  * **Pacing, temperatura y audio:** mejor sincronización de fotogramas en paneles de **90/120 Hz**, **Thermal Guard escalonado** en RAM (sin sobreescribir `dod3.ini`), limpieza automática del audio al volver de segundo plano y eliminación de falsos reportes de bloqueo en pantallas de carga.
+  * **Launcher y Menú Rápido:** corregido el cierre al seleccionar carpeta en tarjeta SD, aplicación fiable de ajustes en vivo desde el Menú Rápido (Hz, HDR, PostFX y avisos de reinicio), sincronización Launcher ↔ Juego y exportación `.zip` de diagnóstico unificada.
+
 * **`v0.7.6`:**
   * **Generación de fotogramas, HDR10 y SMAA:** 3 modos seleccionables (*Rendimiento*, *Equilibrado* y *Calidad*) compatibles con drivers Stock y Turnip (pausa automática en cinemáticas y secuencias de ritmo), soporte **HDR10** en pantallas compatibles, nuevo suavizado **SMAA** y mejoras de encuadre panorámico en cinemáticas.
   * **Controles y experiencia móvil:** stick izquierdo flotante opcional, soporte de giroscopio, vibración háptica, control de frecuencia de pantalla (**Hz**) y gestión automática de **AudioFocus**.

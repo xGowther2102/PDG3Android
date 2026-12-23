@@ -32,7 +32,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.7.6` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.7` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -51,7 +51,7 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.7.6` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.7.7` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
@@ -210,7 +210,11 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 
 ## Historial de versiones
 
-* **`v0.7.6` (Actual):**
+* **`v0.7.7` (Actual):**
+  * **Compresión móvil de texturas (ETC2) y defensa OOM:** en GPUs Mali/Immortalis y drivers Stock de Adreno sin soporte nativo BC, las texturas se convierten a formato comprimido móvil con caché local para reducir RAM y ancho de banda, junto con gestión dinámica bajo presión de memoria.
+  * **Recuperación automática y correcciones gráficas:** recuperación en 2 etapas si un driver personalizado o ajuste falla al arrancar (sin alterar `dod3.ini`), fix de cierre en **Mali `r32p1`**, corrección de **cuadros blancos en partículas**, mejoras TBDR y soporte ampliado para **Turnip Vulkan 1.4**.
+  * **Pacing, térmica, audio y Launcher:** mejor cadencia en pantallas **90/120 Hz**, **Thermal Guard** escalonado en RAM, limpieza de audio al volver de segundo plano, fin de falsos avisos de bloqueo en cargas, fix de carpeta en tarjeta SD, Menú Rápido más fiable y exportación `.zip` unificada.
+* **`v0.7.6`:**
   * **Generación de fotogramas, HDR10 y SMAA:** 3 modos seleccionables (*Rendimiento*, *Equilibrado* y *Calidad*) compatibles con drivers Stock y Turnip (pausa automática en cinemáticas y secuencias de ritmo), soporte **HDR10**, suavizado **SMAA** y mejoras de encuadre panorámico en cinemáticas.
   * **Controles, SD externa y diagnóstico:** stick izquierdo flotante opcional, giroscopio, vibración háptica, **AudioFocus**, control de frecuencia de pantalla (**Hz**), **carpeta personalizada / tarjeta SD externa**, **exportación 1-clic de logs `.zip`** con selector de archivos del sistema, autofiltro de GPU con catálogo experimental **Samsung Xclipse** y Glosario ampliado a **50 fichas**.
   * **Rendimiento y estabilidad:** optimizaciones adicionales ARM64/Vulkan, arranque más rápido, APK más ligero, correcciones en vegetación (Cap. 3) / Resolución Dinámica, compatibilidad Mali y guardado más seguro de partidas y trofeos.
@@ -218,10 +222,8 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
   * **Gráficos Vulkan y fluidez:** menor tiempo de espera y menos tirones al compilar shaders en Turnip, junto con mejoras de sombras, color y sincronización de cuadros.
   * **Cámara táctil, ahorro en segundo plano y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano y menor latencia de audio en **Modo Final D**.
   * **Rendimiento y diagnóstico:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip y registro automático ante bloqueos de GPU.
-* **`v0.7.4` / `v0.7.4.1`:**
-  * **Menú Rápido y compatibilidad Adreno 8xx:** pestaña **`GRÁFICOS`** en vivo + opacidad/lado + reinicio rápido (`↻`), recorte panorámico de cinemáticas (`>16:9`), filtro de sensores en mandos (`Razer`/`Xbox`/`PS`), OTA con **SHA-256**, **14 repositorios GPU**, mejoras de compatibilidad en Adreno 8xx y resumen de dispositivo en logs.
 
-*Para versiones anteriores (`v0.7.3`, `v0.7.1` y previas), revisa **[CHANGELOG.md](CHANGELOG.md)** y **[Releases](../../releases)**.*
+*Para versiones anteriores (`v0.7.4`, `v0.7.3`, `v0.7.1` y previas), revisa **[CHANGELOG.md](CHANGELOG.md)** y **[Releases](../../releases)**.*
 
 ---
 

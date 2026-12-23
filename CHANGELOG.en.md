@@ -8,6 +8,14 @@ Archive of previous releases of the Android port of *Drakengard 3* (for the curr
 
 ---
 
+* **`v0.7.7`:**
+  * **Mobile texture compression (ETC2) & lower RAM usage:** on GPUs without native BC texture support (Mali/Immortalis and stock Adreno drivers), textures are converted to mobile compressed storage with a local cache instead of staying uncompressed, lowering RAM usage and bandwidth.
+  * **Active OOM / low-memory crash defense:** dynamic Vulkan memory handling and Android memory-pressure response to release buffers and reduce crashes on memory-constrained devices.
+  * **Automatic driver & renderer recovery:** 2-stage fallback that automatically reverts to the system driver or boots into temporary safe mode (without modifying `dod3.ini`) if a custom driver or setting fails on launch.
+  * **Graphics fixes & mobile Vulkan optimizations:** fixed startup crashes on older **Mali (`r32p1`)** GPUs, fixed **white-square particle glitches**, mobile TBDR optimizations, and expanded **Turnip Vulkan 1.4** compatibility.
+  * **Pacing, thermals & audio:** improved frame pacing on **90/120 Hz** displays, RAM-only stepped **Thermal Guard** (without overwriting `dod3.ini`), automatic audio cleanup when returning from background, and filtered false freeze reports during loading screens.
+  * **Launcher & Quick Menu:** fixed SD-card folder picker crash, reliable live Quick Menu updates (Hz, HDR, PostFX, and restart indicators), Launcher ↔ Game sync, and unified diagnostic `.zip` export.
+
 * **`v0.7.6`:**
   * **Frame Generation, HDR10 & SMAA:** 3 selectable modes (*Performance*, *Balanced*, and *Quality*) compatible with Stock and Turnip drivers (auto-bypass during movies and rhythm sequences), **HDR10** support on compatible displays, **SMAA** anti-aliasing, and improved ultrawide cinematic framing.
   * **Controls & Mobile Experience:** optional floating left stick, gyro support, haptic rumble, display refresh rate (**Hz**) selector, and automatic **AudioFocus** handling.
