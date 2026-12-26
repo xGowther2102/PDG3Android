@@ -8,6 +8,11 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.8`:**
+  * **Rendimiento en zonas densas y combates:** reducción drástica de llamadas de dibujo innecesarias y recorte de carga en sombras, vegetación y efectos pesados (gran mejora en puertas rojas y escenas densas).
+  * **Generación de Fotogramas y Resolución Dinámica:** sincronización por hardware en pantallas **90/120 Hz** para una cadencia más suave, recuperación correcta de la resolución dinámica al estabilizarse el rendimiento y control de FPS en vivo.
+  * **Estabilidad, RAM y compatibilidad de drivers:** caché de texturas comprimidas más holgada en dispositivos de **6 GB RAM**, mayor compatibilidad con **Turnip** en Adreno 6xx/8xx, menor uso de RAM en Vulkan, menos despertares de CPU con FPS fijos, arranque más rápido, **notificaciones de actualización en segundo plano** (fuera de la app) y perfiles recomendados recalibrados en el Launcher (con aviso inicial resaltado de 5 segundos y agradecimientos).
+
 * **`v0.7.7`:**
   * **Compresión móvil de texturas (ETC2) y menor uso de RAM:** en GPUs sin soporte nativo de texturas BC (Mali/Immortalis y drivers Stock de Adreno), las texturas se convierten a formato comprimido móvil con caché local en lugar de quedar sin comprimir, bajando el consumo de RAM y el ancho de banda.
   * **Defensa activa contra OOM / cierres por memoria:** gestión dinámica de memoria en Vulkan y respuesta a presión de RAM en Android para liberar búferes y reducir cierres en equipos con poca memoria.

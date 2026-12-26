@@ -32,7 +32,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-guide-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Current Version:** `v0.7.7` · **Android Port Creator:** `xGowther2102`  
+> **Current Version:** `v0.7.8` · **Android Port Creator:** `xGowther2102`  
 > Built upon static recompilation work from [dod3-recomp](https://github.com/soyjxck/dod3-recomp) and [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** is a native Android port of **Drakengard 3 (BLUS31197)** built with **PPU/SPU static recompilation to ARM64** rather than traditional emulation. Original PlayStation 3 executable functions are statically lifted to 64-bit native C++ running on a custom HLE runtime, **native Vulkan**, **SPIR-V**, MP3/PCM audio, and a direct virtual filesystem reading `.iso`, `.pkg`, and mod archives without unpacking.
@@ -51,7 +51,7 @@
 
 ## Project Status
 
-**Current Version:** `v0.7.7` — **Active Development (Playable)**
+**Current Version:** `v0.7.8` — **Active Development (Playable)**
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
@@ -61,6 +61,12 @@
 | `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK / Xclipse) | Experimental | Automatic GPU detection to filter compatible repos; automatic fallback to Stock driver and background Adreno Turbo release. |
 | `Graphics Auto-Checker` & `Experimental Cheats` | Experimental | SoC/RAM-based presets in *Device Info* and separated experimental cheats. |
 | Ultrawide Aspect Ratios (`20:9` / `21:9`) | Partial | Minor HUD offset on some elements (`16:9` keeps original alignment). |
+
+> [!IMPORTANT]
+> **Key recommendations for `v0.7.8` (new & returning players):**
+> * **Apply Recommended:** open *Settings → Device Info* (or tap the startup notice button) to apply the recalibrated shadows, **Dynamic Resolution**, and upscaler profiles for this release.
+> * **Smoothness & Frame Generation:** on mid-range **120 Hz** devices, use **`30 FPS` + Frame Generation** for steady pacing; on flagship devices (**Adreno 8xx / Snapdragon 8 Gen 3+**), use native **`60 FPS`**.
+> * **Drivers & thermals:** if **Turnip** flickers, enable **`Turnip Sysmem Mode`**; if the device warms up, lower the scale or enable **Dynamic Resolution**.
 
 ---
 
@@ -201,7 +207,11 @@ Open FreeCam and run live UE3 console commands from the on-screen **`CAM`** butt
 
 ## Version History
 
-* **`v0.7.7` (Current):**
+* **`v0.7.8` (Current):**
+  * **Performance in dense areas & combat:** drastically reduced unnecessary draw calls and trimmed overhead from shadows, vegetation, and heavy effects, greatly improving red-door areas and crowded encounters.
+  * **Frame Generation & Dynamic Resolution:** hardware pacing on **90/120 Hz** displays for smoother cadence, proper dynamic-resolution recovery once performance stabilizes, and live FPS-cap sync.
+  * **Stability, RAM & Launcher:** roomier compressed-texture cache on **6 GB RAM** devices, improved **Turnip** compatibility on Adreno 6xx/8xx, lower Vulkan RAM usage, fewer CPU wakeups under locked FPS, faster boot, **background update notifications**, and recalibrated recommended presets with a **5-second** startup notice and credits.
+* **`v0.7.7`:**
   * **Mobile texture compression (ETC2) & OOM defense:** on Mali/Immortalis and stock Adreno drivers without native BC support, textures are converted to mobile compressed storage with a local cache to cut RAM and bandwidth, paired with dynamic handling under memory pressure.
   * **Automatic recovery & graphics fixes:** 2-stage fallback if a custom driver or setting fails on launch (without overwriting `dod3.ini`), **Mali `r32p1`** startup crash fix, **white-square particle** fix, mobile TBDR optimizations, and improved **Turnip Vulkan 1.4** support.
   * **Pacing, thermals, audio & Launcher:** smoother **90/120 Hz** pacing, RAM-only stepped **Thermal Guard**, cleaner audio after returning from background, filtered false freeze warnings on loading screens, SD-card picker crash fix, more reliable Quick Menu, and unified `.zip` log export.
@@ -231,7 +241,12 @@ The Android port and its original additions are licensed under **[GNU GPL v3.0](
 ## Acknowledgments
 
 * **[TraduSquare](https://tradusquare.es/proyectos/drakengard-3/) & Traducciones Vacuno:** Spanish fan translation of *Drakengard 3* (story, menus, DLC chapters, and subtitled cinematics), supported via `/sdcard/Drakengard3/mods/`.
-* **[Yougplat](https://github.com/yugplat)**, **`@Utzimo`**, **`@ecxeedmasters`**, **`@sussyidk`**, **`@Sizor90`**, **`@NilsSchoovaerts`**, **`@athinconnu-creator`**, **Esteban Recio Hernández** *(Adreno 840)*, **Leo Mike Valtimer** *(Razer Kishi V2)*, and **Codebreaker Ps** *(tester)* for bug reports, logs, and feedback.
+* **[GitHub Issues](https://github.com/xGowther2102/PDG3Android/issues) reporters & community testers:**
+  * **Victor Barragán C Hok** *(Samsung SM-A525M — reported Turnip startup crash and texture cache pressure on 6 GB RAM devices)*.
+  * **Olaf Chr** *(nubia NX799J — continuous tester and report of `900p → 0.75×` resolution drops and gameplay thermals)*.
+  * **Leo Mike Valtimer** *(Tester · Razer Kishi V2)*.
+  * **Esteban Recio Hernández** *(Tester · Adreno 840)*.
+* **[Yougplat](https://github.com/yugplat)**, **`@Utzimo`**, **`@ecxeedmasters`**, **`@sussyidk`**, **`@Sizor90`**, **`@NilsSchoovaerts`**, **`@athinconnu-creator`**, and **Codebreaker Ps** *(tester)* for bug reports, logs, and feedback.
 * **[recompa.app](https://recompa.app/port/pdg3android/)** and **[Android Ports](https://www.androidports.games/)** for featuring and distributing the port.
 
 <p align="center">
