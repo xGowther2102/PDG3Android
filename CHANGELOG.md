@@ -8,6 +8,11 @@ Registro de versiones anteriores del port Android de *Drakengard 3* (para la ver
 
 ---
 
+* **`v0.7.9`:**
+  * **Modo Foto con Poses de Zero y Guía de Rama D:** selector nativo de poses desde la barra `CAM` con categorías (*Combate / Movimiento / Esquive / Daño / Evento / Otros*), buscador, línea de tiempo, bucle y velocidad (`0.25x/0.5x/1.0x`), funcional incluso con el mundo congelado; además de **guía visual de ritmo** opcional para la Canción Final (Rama D).
+  * **Motor Vulkan, Frame Gen y correcciones gráficas:** corregidos los **cuadros oscuros/opacos en la sangre**, fusión directa de **SGSR2** al *swapchain*, ahorro de ancho de banda TBDR, pausa automática de **Generación de Fotogramas** en menús 2D, pausa y Modo Foto (sin *ghosting*), soporte **Frame Gen en 45 FPS**, mejoras de precisión en shaders/stencil y **10 repositorios adicionales para Mali**.
+  * **Memoria, CPU, Mandos y Base de SoCs:** liberación proactiva de memoria al cambiar de app (reduce cierres LMK en equipos de **6 GB RAM**), mejoras de CPU/descompresión y **ADPF**, **remapeo nativo de mandos físicos** conservando `L2`/`R2` analógicos, menos ruido en logs y base ampliada a **29 perfiles / 85 SoCs** (incluyendo Snapdragon G2/G3, XRING O1, Dimensity 9400+/9400e/8450/8350, Exynos 1680, Kirin 8020 y Unisoc T820/T760).
+
 * **`v0.7.8`:**
   * **Rendimiento en zonas densas y combates:** reducción drástica de llamadas de dibujo innecesarias y recorte de carga en sombras, vegetación y efectos pesados (gran mejora en puertas rojas y escenas densas).
   * **Generación de Fotogramas y Resolución Dinámica:** sincronización por hardware en pantallas **90/120 Hz** para una cadencia más suave, recuperación correcta de la resolución dinámica al estabilizarse el rendimiento y control de FPS en vivo.

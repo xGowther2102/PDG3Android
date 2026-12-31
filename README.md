@@ -32,7 +32,7 @@
   <a href="https://www.androidports.games/how-to-obtainium"><img src="https://img.shields.io/badge/Obtainium-gu%C3%ADa-4C1D95?logo=obtainium&logoColor=white" alt="Obtainium" /></a>
 </p>
 
-> **Versión actual:** `v0.7.8` · **Creador del port Android:** `xGowther2102`  
+> **Versión actual:** `v0.7.9` · **Creador del port Android:** `xGowther2102`  
 > Basado en el trabajo original de recompilación [dod3-recomp](https://github.com/soyjxck/dod3-recomp) y [ps3recomp](https://github.com/soyjxck/ps3recomp).
 
 **PDG3Android** es un port nativo de **Drakengard 3 (BLUS31197)** para Android mediante **recompilación estática PPU/SPU a ARM64** en lugar de emulación tradicional. Las funciones originales del ejecutable de PlayStation 3 se traducen a C++ nativo de 64 bits sobre una implementación propia HLE, **Vulkan nativo**, **SPIR-V**, audio MP3/PCM y sistema de archivos virtual con lectura directa de ISO, `.pkg` y mods sin descomprimir.
@@ -51,21 +51,21 @@
 
 ## Estado del proyecto
 
-**Versión actual:** `v0.7.8` — **En desarrollo activo (Jugable)**
+**Versión actual:** `v0.7.9` — **En desarrollo activo (Jugable)**
 
 | Área | Estado | Notas |
 | :--- | :--- | :--- |
-| Núcleo nativo ARM64 y motor Vulkan | Funcional | Jugable en **Adreno**, **Mali**, **Xclipse** y **PowerVR**; **Generación de Fotogramas (3 modos)**, **HDR10**, **SMAA**, **SGSR2**, **Resolución Dinámica** y caché de shaders. |
+| Núcleo nativo ARM64 y motor Vulkan | Funcional | Jugable en **Adreno**, **Mali**, **Xclipse** y **PowerVR**; **Generación de Fotogramas (3 modos + 45 FPS)**, **HDR10**, **SMAA**, **SGSR2 fusionado**, **Resolución Dinámica** y caché de shaders. |
 | Audio, VFS, DLCs, Mods y Traducción ES | Funcional | Lectura directa sin descomprimir, **carpeta personalizada / SD externa**, cuadrícula de DLCs (`.pkg`/`.disabled`), verificador y gestión de mods. |
-| Controles táctiles, Cámara táctil, Menú Rápido y Trofeos | Funcional | Plantilla `Zero`, **stick izquierdo flotante**, **giroscopio**, **vibración**, **Cámara táctil (`0.40×–2.50×`)**, **AudioFocus**, control de **Hz**, Glosario (50 fichas), captura PNG y exportación `.zip`. |
-| `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK / Xclipse) | Experimental | Detección automática de GPU para filtrar repositorios compatibles; incluye reversión automática a Stock y liberación de Adreno Turbo en segundo plano. |
-| `Auto-Checador de Gráficos` y `Trucos Experimentales` | Experimental | Perfil recomendado según SoC/RAM en *Info Dispositivo* y trucos experimentales separados. |
+| Controles táctiles, Modo Foto (Poses), Menú Rápido y Trofeos | Funcional | Plantilla `Zero`, **stick izquierdo flotante**, **giroscopio**, **vibración**, **remapeo nativo de mando**, **Poses de Zero por categorías**, **guía visual de Rama D**, control de **Hz**, Glosario (50 fichas), captura PNG y exportación `.zip`. |
+| `Drivers GPU (Exp.)` (Adreno Turnip / Mali PanVK / Xclipse) | Experimental | Detección automática de GPU con catálogo ampliado para **Mali** (+10 repositorios); incluye reversión automática a Stock y liberación de Adreno Turbo en segundo plano. |
+| `Auto-Checador de Gráficos` y `Trucos Experimentales` | Experimental | **29 perfiles / 85 SoCs** recalibrados (incl. portátiles Snapdragon G2/G3, XRING O1 y Exynos 1680) en *Info Dispositivo* y trucos experimentales separados. |
 | Relación de aspecto panorámica (`20:9` / `21:9`) | Parcial | Desplazamiento leve en algunos elementos del HUD (`16:9` conserva alineación exacta). |
 
 > [!IMPORTANT]
-> **Recomendaciones clave para `v0.7.8` (jugadores nuevos y existentes):**
-> * **Aplicar Recomendado:** entra en *Ajustes → Info Dispositivo* (o pulsa el botón del aviso inicial) para cargar los perfiles recalibrados de sombras, **Resolución Dinámica** y escalador de esta versión.
-> * **Fluidez y Generación de Fotogramas:** en gama media con pantalla **120 Hz**, usa **`30 FPS` + Generación de Fotogramas** para un ritmo estable; en gama alta (**Adreno 8xx / Snapdragon 8 Gen 3+**), usa **`60 FPS` nativo**.
+> **Recomendaciones clave para `v0.7.9` (jugadores nuevos y existentes):**
+> * **Aplicar Recomendado:** entra en *Ajustes → Info Dispositivo* para cargar los perfiles actualizados de **85 SoCs**, sombras, **Resolución Dinámica** y escalador de esta versión.
+> * **Fluidez y Generación de Fotogramas:** en gama media con pantalla **120 Hz**, usa **`30` o `45 FPS` + Generación de Fotogramas** (ahora se pausa sola en menús 2D, pausa y Modo Foto para evitar *ghosting*); en gama alta (**Adreno 8xx / Snapdragon 8 Gen 3+**), usa **`60 FPS` nativo**.
 > * **Drivers y temperatura:** si usas **Turnip** y notas parpadeos, activa **`Modo Turnip Sysmem`**; si el equipo se calienta, baja la escala o activa **Resolución Dinámica**.
 
 ---
@@ -119,8 +119,8 @@
 
 ### Motor nativo y renderizado Vulkan
 * **Perfiles gráficos rápidos:** *Recomendado* (auto-configuración según SoC), *6 GB / Gama baja* (`0.5x · 30 FPS`, cachés reducidas en RAM), *Baja*, *Media*, *Alta*, *Muy Alta* y *Personalizado* en *Inicio* / *Gráficos*, además de presets de 1 toque en el Menú Rápido (*Batería* y *Fluido 60*).
-* **Escalado móvil y calidad visual:** resolución configurable (`0.5x`–`2.0x`), **Generación de Fotogramas** (*Rendimiento / Equilibrado / Calidad*, pausa automática en cinemáticas y momentos de precisión), **HDR10** en pantallas compatibles, **Resolución Dinámica**, **SGSR2**, **AMD FSR 1.0**, **SMAA**, **FXAA**, mejoras en sombras/color, distancia de dibujado / LOD (`10x`), FPS (`30`–`120`, *Adaptativo*, *Sin límite*) y AF (`1x`–`16x`).
-* **Rendimiento ARM64, Shaders y Estabilidad:** optimizaciones nativas para ARM64, arranque más rápido, modos de espera de shaders (*Async* / *Opacos* / *Sync*), pre-calentamiento y caché portable `.zip`, **ADPF**, liberación de **Adreno Turbo** al ir a segundo plano, **Thermal Guard**, **Modo Final D** de baja latencia y registro automático ante fallos de GPU.
+* **Escalado móvil y calidad visual:** resolución configurable (`0.5x`–`2.0x`), **Generación de Fotogramas** (*Rendimiento / Equilibrado / Calidad*, soporte **45 FPS** y pausa automática en cinemáticas, menús 2D, pausa, Modo Foto y secuencias de ritmo), **HDR10** en pantallas compatibles, **Resolución Dinámica**, **SGSR2 fusionado**, **AMD FSR 1.0**, **SMAA**, **FXAA**, mejoras en sombras/color, distancia de dibujado / LOD (`10x`), FPS (`30`–`120`, *Adaptativo*, *Sin límite*) y AF (`1x`–`16x`).
+* **Rendimiento ARM64, Shaders y Estabilidad:** optimizaciones nativas para ARM64, arranque y descompresión más rápidos, liberación proactiva de memoria al pasar a segundo plano (reduce cierres en **6 GB RAM**), modos de espera de shaders (*Async* / *Opacos* / *Sync*), pre-calentamiento y caché portable `.zip`, **ADPF** mejorado, liberación de **Adreno Turbo** al ir a segundo plano, **Thermal Guard**, **Modo Final D** de baja latencia, **Guía visual de ritmo para la Canción Final (Rama D)** y registro automático ante fallos de GPU.
 
 ### Gestor de archivos, DLCs y Mods
 * **Lectura directa, SD externa y Verificador:** **carpeta de juego personalizada / tarjeta SD externa**, lectura directa de `.iso` USA `BLUS31197`, Update `1.01`, los 20 DLCs `NPUB31251` y mods `.pkg` / `.zip` sin descomprimir; distingue copias *Original* vs. *No original*.
@@ -128,8 +128,8 @@
 
 ### Menú rápido, Controles, Cámara táctil y Drivers GPU
 * **Menú Rápido y Reinicio 1-clic (`Atrás`):** pestaña **`GRÁFICOS`** con escena/presets en vivo, opacidad y lado (`Izquierda`/`Derecha`), **Cámara táctil (`0.40×–2.50×`)** deslizando el lado derecho, **Captura PNG limpia** (`Pictures/PDG3Android`), cambio en vivo de **Botones del juego** (`Auto`, `Zero`, `PS3`, `PS4`, `PS5`, `Xbox`, `Switch`) y **Botones táctiles**, y botón de reinicio rápido (`↻`).
-* **Controles `Zero`, Mandos y Launcher accesible:** plantilla **`Zero` (por defecto)** con **stick izquierdo flotante**, **giroscopio**, **vibración háptica**, **AudioFocus**, selector de **frecuencia de pantalla (Hz)**, auto-ocultamiento al conectar mando USB-C/Bluetooth (filtro de sensores OEM), launcher 100% navegable con mando, **Glosario (50 fichas)**, avisos opcionales de actualización, **Trofeos (`NPWR04682`)** y diagnóstico en `/sdcard/Drakengard3/logs/`.
-* **[EXPERIMENTAL] Zona Experimental:** drivers **Adreno Turnip / Mali PanVK / Samsung Xclipse** con detección automática de GPU para filtrar repositorios compatibles y reversión automática a Stock, **Auto-Checador de Gráficos** y **Trucos Experimentales**.
+* **Controles `Zero`, Mandos y Launcher accesible:** plantilla **`Zero` (por defecto)** con **stick izquierdo flotante**, **giroscopio**, **vibración háptica**, **remapeo nativo de mando físico** (conserva gatillos analógicos `L2`/`R2`), **AudioFocus**, selector de **frecuencia de pantalla (Hz)**, auto-ocultamiento al conectar mando USB-C/Bluetooth (filtro de sensores OEM), launcher 100% navegable con mando, **Glosario (50 fichas)**, avisos opcionales de actualización, **Trofeos (`NPWR04682`)** y diagnóstico en `/sdcard/Drakengard3/logs/`.
+* **[EXPERIMENTAL] Zona Experimental:** drivers **Adreno Turnip / Mali PanVK (+10 repositorios) / Samsung Xclipse** con detección automática de GPU para filtrar repositorios compatibles y reversión automática a Stock, **Auto-Checador de Gráficos (85 SoCs)** y **Trucos Experimentales**.
 
 > [!WARNING]
 > **Zona Experimental (`Drivers GPU (Exp.)`, `Auto-Checador de Gráficos` y `Trucos Experimentales`):** resultados dependientes de SoC, ROM, Android y driver Vulkan. En Mesa Turnip, activa **`Modo Turnip Sysmem`** si ves parpadeos negros; ante fallo al iniciar, el launcher revierte al driver **Stock**.
@@ -141,7 +141,7 @@
 
 Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Menú Rápido:
 
-* **Barra táctil `CAM`:** accesos rápidos a **Congelar** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), velocidad (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teletransportar a Zero), **Ocultar UI** y **Salir**.
+* **Barra táctil `CAM`:** accesos rápidos a **Congelar** (`PlayersOnly`), **HUD** (`Sqex03_DebugDrawHUD`), velocidad (**`1.0x` / `0.5x` / `0.25x`**), **`FOV-` / `FOV+`**, **TP** (teletransportar a Zero), **Poses** (selector nativo de animaciones de Zero por categorías — *Combate / Movimiento / Esquive / Daño / Evento / Otros* — con buscador, línea de tiempo, Play/Pausa, bucle, velocidad `0.25x/0.5x/1.0x` y Restaurar, funcional incluso con el mundo congelado), **Ocultar UI** y **Salir**.
 
 #### Combos en Gamepad (mantener `SELECT` + botón)
 | Combinación | Acción |
@@ -192,6 +192,7 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 * **¿Funciona en Mali / Dimensity / PowerVR?** Sí, usando el driver Vulkan **Stock** (con `FSR 1.0`, ya que `SGSR2` es exclusivo de Adreno y el launcher hace fallback automático).
 * **¿Cómo cambio de arma?** Con **`Cruceta Izquierda / Derecha`** en combate (también visible en el pad táctil `Zero`; si no ves las flechas, ajusta opacidad/escala o usa `✎`).
 * **¿Cuál driver usar si tengo Snapdragon?** En *Drivers GPU (Exp.)* puedes probar **Turnip**; si ves parpadeos activa *Modo Turnip Sysmem*, o usa **Stock** si prefieres estabilidad inmediata.
+* **¿Cómo instalo un driver `.zip` que ya tengo descargado?** Cierra el juego, abre **Drivers GPU (Exp.) → Instalar .zip Local** y elige el `.zip` compatible sin descomprimirlo (quedará seleccionado automáticamente). Para volver al driver de fábrica, selecciona **Driver Vulkan del Sistema (Predeterminado)**.
 
 </details>
 
@@ -216,7 +217,11 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
 
 ## Historial de versiones
 
-* **`v0.7.8` (Actual):**
+* **`v0.7.9` (Actual):**
+  * **Modo Foto con Poses de Zero y Guía de Rama D:** selector nativo de poses desde la barra `CAM` con categorías (*Combate / Movimiento / Esquive / Daño / Evento / Otros*), buscador, línea de tiempo, bucle y velocidad (`0.25x/0.5x/1.0x`), funcional incluso con el mundo congelado; además de **guía visual de ritmo** opcional para la Canción Final (Rama D).
+  * **Motor Vulkan, Frame Gen y correcciones gráficas:** corregidos los **cuadros oscuros/opacos en la sangre**, fusión directa de **SGSR2** al *swapchain*, ahorro de ancho de banda TBDR, pausa automática de **Generación de Fotogramas** en menús 2D, pausa y Modo Foto (sin *ghosting*), soporte **Frame Gen en 45 FPS**, mejoras de precisión de shaders/stencil y **10 repositorios adicionales para Mali**.
+  * **Memoria, CPU, Mandos y Base de SoCs:** liberación proactiva de memoria al cambiar de app (reduce cierres LMK en equipos de **6 GB RAM**), mejoras de CPU/descompresión y **ADPF**, **remapeo nativo de mandos físicos** conservando `L2`/`R2` analógicos, menos ruido en logs y base ampliada a **29 perfiles / 85 SoCs** (incluyendo Snapdragon G2/G3, XRING O1, Dimensity 9400+/9400e/8450/8350, Exynos 1680, Kirin 8020 y Unisoc T820/T760).
+* **`v0.7.8`:**
   * **Rendimiento en zonas densas y combates:** reducción drástica de llamadas de dibujo innecesarias y recorte de carga en sombras, vegetación y efectos pesados, con gran mejora en puertas rojas y escenas con muchos enemigos.
   * **Generación de Fotogramas y Resolución Dinámica:** sincronización por hardware en pantallas **90/120 Hz** para una cadencia más suave, recuperación correcta de la resolución dinámica al estabilizarse el rendimiento y control de FPS en vivo.
   * **Estabilidad, RAM y Launcher:** caché de texturas comprimidas más holgada en dispositivos de **6 GB RAM**, mejor compatibilidad con **Turnip** en Adreno 6xx/8xx, menor uso de RAM en Vulkan, menos despertares de CPU con FPS fijos, arranque más rápido, **notificaciones de actualización en segundo plano** y perfiles recomendados recalibrados con aviso inicial de **5 segundos** y agradecimientos.
@@ -228,12 +233,8 @@ Desde **`CAM`** en pantalla o **Herramientas EBOOT 1.01 y Modo Foto** en el Men�
   * **Generación de fotogramas, HDR10 y SMAA:** 3 modos seleccionables (*Rendimiento*, *Equilibrado* y *Calidad*) compatibles con drivers Stock y Turnip (pausa automática en cinemáticas y secuencias de ritmo), soporte **HDR10**, suavizado **SMAA** y mejoras de encuadre panorámico en cinemáticas.
   * **Controles, SD externa y diagnóstico:** stick izquierdo flotante opcional, giroscopio, vibración háptica, **AudioFocus**, control de frecuencia de pantalla (**Hz**), **carpeta personalizada / tarjeta SD externa**, **exportación 1-clic de logs `.zip`** con selector de archivos del sistema, autofiltro de GPU con catálogo experimental **Samsung Xclipse** y Glosario ampliado a **50 fichas**.
   * **Rendimiento y estabilidad:** optimizaciones adicionales ARM64/Vulkan, arranque más rápido, APK más ligero, correcciones en vegetación (Cap. 3) / Resolución Dinámica, compatibilidad Mali y guardado más seguro de partidas y trofeos.
-* **`v0.7.5`:**
-  * **Gráficos Vulkan y fluidez:** menor tiempo de espera y menos tirones al compilar shaders en Turnip, junto con mejoras de sombras, color y sincronización de cuadros.
-  * **Cámara táctil, ahorro en segundo plano y Audio:** **Cámara táctil libre (`0.40×–2.50×`)** deslizando en el lado derecho de la pantalla, liberación automática de **Adreno Turbo** al salir a segundo plano y menor latencia de audio en **Modo Final D**.
-  * **Rendimiento y diagnóstico:** optimizaciones generales en CPU/GPU ARM64, mejor detección y compatibilidad con drivers Turnip y registro automático ante bloqueos de GPU.
 
-*Para versiones anteriores (`v0.7.4`, `v0.7.3`, `v0.7.1` y previas), revisa **[CHANGELOG.md](CHANGELOG.md)** y **[Releases](../../releases)**.*
+*Para versiones anteriores (`v0.7.5`, `v0.7.4`, `v0.7.3`, `v0.7.1` y previas), revisa **[CHANGELOG.md](CHANGELOG.md)** y **[Releases](../../releases)**.*
 
 ---
 

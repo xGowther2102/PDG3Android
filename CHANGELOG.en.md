@@ -8,6 +8,11 @@ Archive of previous releases of the Android port of *Drakengard 3* (for the curr
 
 ---
 
+* **`v0.7.9`:**
+  * **Photo Mode Zero Poses & Branch D Rhythm Guide:** native pose picker from the `CAM` bar with categories (*Combat / Move / Dodge / Damage / Event / Other*), search filter, timeline scrubber, loop, and speed (`0.25x/0.5x/1.0x`), working even while world time is frozen; plus an optional visual rhythm guide for the Final Song (Branch D).
+  * **Vulkan Renderer, Frame Generation & Graphics Fixes:** fixed **opaque dark blood squares**, fused **SGSR2** directly into the swapchain, TBDR bandwidth savings, auto-bypass for **Frame Generation** in 2D menus, pause, and Photo Mode (no ghosting), **45 FPS Frame Generation** support, shader/stencil precision fixes, and **10 additional Mali driver repositories**.
+  * **Memory, CPU, Controllers & SoC Database:** proactive background memory trimming (fewer LMK kills on **6 GB RAM** devices), CPU/decompression and **ADPF** improvements, **native physical gamepad remapping** preserving analog `L2`/`R2`, quieter logs, and an expanded **29-profile / 85-SoC** database (including Snapdragon G2/G3 handhelds, XRING O1, Dimensity 9400+/9400e/8450/8350, Exynos 1680, Kirin 8020, and Unisoc T820/T760).
+
 * **`v0.7.8`:**
   * **Performance in dense areas & combat:** drastically reduced unnecessary draw calls and trimmed overhead from shadows, vegetation, and heavy effects (major gains in red-door areas and crowded fights).
   * **Frame Generation & Dynamic Resolution:** hardware pacing on **90/120 Hz** displays for smoother cadence, proper dynamic-resolution recovery once performance stabilizes, and live FPS-cap sync.
